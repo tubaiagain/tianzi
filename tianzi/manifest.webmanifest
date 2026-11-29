@@ -1,0 +1,10 @@
+{
+  "name": "天资 · 私人空间",
+  "short_name": "天资",
+  "description": "私人知识、技能、生活与创作空间",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f5f4ef",
+  "theme_color": "#f5f4ef",
+  "lang": "zh-CN"
+}
