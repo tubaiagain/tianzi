@@ -11,7 +11,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./styles.css?v=todo-lists-tags-1" />
+    <link rel="stylesheet" href="./styles.css?v=notes-richtext-1" />
   </head>
   <body>
     <div class="app-shell">
@@ -68,11 +68,23 @@
             <label class="field" id="value-field" hidden><span>当前估值</span><input name="value" type="number" min="0" step="0.01" placeholder="0" /></label>
             <label class="field" id="currency-field" hidden><span>币种</span><select name="currency"><option value="CNY">人民币 CNY</option><option value="USD">美元 USD</option><option value="JPY">日元 JPY</option><option value="EUR">欧元 EUR</option></select></label>
             <label class="field" id="progress-field" hidden><span>掌握进度 <b id="progress-value">0%</b></span><input name="progress" type="range" min="0" max="100" value="0" /></label>
-            <label class="field full"><span id="body-label">内容</span><textarea name="content" rows="9" placeholder="从一个念头开始…"></textarea></label>
+            <label class="field full" id="content-textarea-field"><span id="body-label">内容</span><textarea name="content" rows="9" placeholder="从一个念头开始…"></textarea></label>
+            <div class="field full" id="note-rich-field" hidden>
+              <div class="note-modal-editor">
+                <div class="note-rich-toolbar" id="modal-note-toolbar" role="toolbar" aria-label="小记格式工具栏">
+                  <button type="button" data-note-format="bold" title="加粗 (Ctrl/Cmd+B)" aria-label="加粗"><b>B</b></button>
+                  <button type="button" data-note-format="insertOrderedList" title="序号排列 (Ctrl/Cmd+Shift+7)" aria-label="序号排列"><svg viewBox="0 0 18 18" width="15" height="15" aria-hidden="true"><text x="1.5" y="6.2" font-size="5.5" font-weight="700" fill="currentColor">1</text><text x="1.5" y="11" font-size="5.5" font-weight="700" fill="currentColor">2</text><text x="1.5" y="15.8" font-size="5.5" font-weight="700" fill="currentColor">3</text><path d="M7.5 4.5h8M7.5 9.2h8M7.5 14h8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
+                  <button type="button" data-note-format="insertUnorderedList" title="点排列 (Ctrl/Cmd+Shift+8)" aria-label="点排列"><svg viewBox="0 0 18 18" width="15" height="15" aria-hidden="true"><circle cx="3.2" cy="4.5" r="1.3" fill="currentColor"/><circle cx="3.2" cy="9.2" r="1.3" fill="currentColor"/><circle cx="3.2" cy="14" r="1.3" fill="currentColor"/><path d="M7.5 4.5h8M7.5 9.2h8M7.5 14h8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
+                  <button type="button" data-note-format="italic" title="斜体 (Ctrl/Cmd+I)" aria-label="斜体"><i>I</i></button>
+                  <button type="button" data-note-format="strikeThrough" title="中间划线 (Ctrl/Cmd+Shift+X)" aria-label="中间划线"><s>S</s></button>
+                </div>
+                <div id="modal-note-content" class="note-rich-editor" contenteditable="true" role="textbox" aria-multiline="true" aria-label="小记正文" data-placeholder="此刻想记下什么？"></div>
+              </div>
+            </div>
             <label class="field full" id="free-tags-field"><span>标签 <small>用逗号分隔</small></span><input name="tags" placeholder="灵感, 阅读, 待整理" /></label>
             <div class="field full note-tags-field" id="note-tags-field" hidden><span>标签 <small>可多选；不选时自动归为随笔</small></span><div class="note-tag-picker" id="note-tag-picker"></div></div>
           </div>
-          <div class="modal-actions"><button type="button" class="button quiet delete-entry" id="delete-entry" hidden>删除</button><span class="modal-action-spacer"></span><button type="button" class="button quiet" data-close="entry-modal">取消</button><button type="submit" class="button primary">保存记录 <span>↗</span></button></div>
+          <div class="modal-actions"><button type="button" class="button quiet delete-entry" id="delete-entry" hidden>删除</button><span class="modal-action-spacer"></span><span class="note-autosave-hint" id="note-autosave-hint" hidden>退出自动保存</span><button type="button" class="button quiet" id="entry-cancel-button" data-close="entry-modal">取消</button><button type="submit" class="button primary" id="entry-submit-button">保存记录 <span>↗</span></button></div>
         </form>
       </section>
     </div>
@@ -133,6 +145,6 @@
       </section>
     </div>
     <div class="toast" id="toast" role="status"></div>
-    <script type="module" src="./app.js?v=todo-lists-tags-1"></script>
+    <script type="module" src="./app.js?v=notes-richtext-1"></script>
   </body>
 </html>
