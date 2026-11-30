@@ -2001,6 +2001,7 @@ function renderMobileTopbarMenu() {
 
 document.querySelector("#mobile-search-toggle")?.addEventListener("click", (event) => {
   event.stopPropagation();
+  closeMobileSidebar();
   closeMobileTopbarMenu();
   const topbar = document.querySelector(".topbar");
   const opening = !topbar.classList.contains("search-open");
@@ -2010,6 +2011,7 @@ document.querySelector("#mobile-search-toggle")?.addEventListener("click", (even
 
 document.querySelector("#mobile-topbar-menu-btn")?.addEventListener("click", (event) => {
   event.stopPropagation();
+  closeMobileSidebar();
   document.querySelector(".topbar")?.classList.remove("search-open");
   const menu = document.querySelector("#mobile-topbar-menu");
   const btn = document.querySelector("#mobile-topbar-menu-btn");
