@@ -295,7 +295,7 @@ function setView(view) {
   document.body.classList.toggle("notes-view", currentView === "notes");
   document.querySelectorAll(".nav-item").forEach((item) => item.classList.toggle("active", item.dataset.view === currentView));
   document.querySelector("#crumb-current").textContent = names[currentView];
-  document.querySelector("#sidebar").classList.remove("open");
+  closeMobileSidebar();
   render();
 }
 function searchable(entry) {
