@@ -13,7 +13,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./styles.css?v=todo-mobile-2" />
+    <link rel="stylesheet" href="./styles.css?v=mobile-topbar-1" />
   </head>
   <body>
     <div class="app-shell">
@@ -50,6 +50,11 @@
           <div class="breadcrumb"><span>我的空间</span><span class="crumb-sep">/</span><b id="crumb-current">总览</b></div>
           <div class="top-actions">
             <label class="search-box"><span>⌕</span><input id="global-search" type="search" placeholder="搜索内容…" aria-label="搜索内容" /><kbd>⌘ K</kbd></label>
+            <button type="button" class="mobile-topbar-icon" id="mobile-search-toggle" aria-label="搜索">⌕</button>
+            <div class="mobile-topbar-menu-wrap" id="mobile-topbar-menu-wrap">
+              <button type="button" class="mobile-topbar-icon" id="mobile-topbar-menu-btn" aria-label="更多操作" aria-expanded="false">···</button>
+              <div class="mobile-topbar-menu" id="mobile-topbar-menu" hidden></div>
+            </div>
             <button class="icon-button" id="export-button" title="导出备份" aria-label="导出备份">⇩</button>
           </div>
         </header>
@@ -217,6 +222,6 @@
       </section>
     </div>
     <div class="toast" id="toast" role="status"></div>
-    <script type="module" src="./app.js?v=todo-mobile-2"></script>
+    <script type="module" src="./app.js?v=mobile-topbar-1"></script>
   </body>
 </html>

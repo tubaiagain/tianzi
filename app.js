@@ -752,6 +752,7 @@ function renderCollection(kind) {
 function render() {
   document.body.classList.toggle("novel-fullscreen", Boolean(activeNovelBookId && novelFullscreen));
   updateCounts();
+  renderMobileTopbarMenu();
   content.innerHTML = currentView === "home" ? renderHome() : renderCollection(currentView);
   bindTodo();
   document.querySelectorAll("[data-view-link]").forEach((el) => el.addEventListener("click", (event) => { event.preventDefault(); setView(el.dataset.viewLink); }));
@@ -1947,7 +1948,72 @@ document.addEventListener("selectionchange", () => {
   const anchorEl = sel.anchorNode?.nodeType === Node.ELEMENT_NODE ? sel.anchorNode : sel.anchorNode?.parentElement;
   if (anchorEl?.closest?.(".note-card")) sel.removeAllRanges();
 });
-document.addEventListener("keydown", (event) => { if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") { event.preventDefault(); document.querySelector("#global-search").focus(); } if (event.key === "Escape") { closeAllNoteMenus(); const openModal = document.querySelector(".modal-backdrop:not([hidden])"); if (openModal) closeModal(openModal.id); else if (novelFullscreen) { novelFullscreen = false; render(); } } });
+function closeMobileTopbarMenu() {
+  const menu = document.querySelector("#mobile-topbar-menu");
+  const btn = document.querySelector("#mobile-topbar-menu-btn");
+  if (menu) menu.hidden = true;
+  if (btn) btn.setAttribute("aria-expanded", "false");
+}
+
+function renderMobileTopbarMenu() {
+  const menu = document.querySelector("#mobile-topbar-menu");
+  if (!menu) return;
+  let items = [];
+  if (currentView === "notes") {
+    const trashCount = trashedNotes().length;
+    items = [
+      { label: `回收箱${trashCount ? ` (${trashCount})` : ""}`, action: () => openNoteTrashModal() },
+      { label: "管理标签", action: () => openTagManager() }
+    ];
+  } else if (currentView === "todos") {
+    items = [
+      { label: "＋ 新建任务", action: () => openTodoDialog("task") },
+      { label: "＋ 新建清单", action: () => openTodoDialog("list") }
+    ];
+  } else if (currentView === "novels") {
+    items = activeNovelBookId
+      ? [{ label: "返回书架", action: () => { void handleNovelAction("back"); } }]
+      : [{ label: "＋ 新建作品", action: () => { void handleNovelAction("new-book"); } }];
+  } else if (currentView === "home") {
+    items = [
+      { label: "写一则小记", action: () => startNoteCapture() },
+      { label: "导出备份", action: () => exportBackupFile() }
+    ];
+  } else {
+    items = [{ label: "＋ 新建记录", action: () => openEntry(null, currentView) }];
+  }
+  menu.innerHTML = items.map((item, idx) => `<button type="button" data-mobile-top-item="${idx}">${esc(item.label)}</button>`).join("");
+  menu.querySelectorAll("[data-mobile-top-item]").forEach((btn) => {
+    btn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      closeMobileTopbarMenu();
+      items[Number(btn.dataset.mobileTopItem)]?.action();
+    });
+  });
+}
+
+document.querySelector("#mobile-search-toggle")?.addEventListener("click", (event) => {
+  event.stopPropagation();
+  closeMobileTopbarMenu();
+  const topbar = document.querySelector(".topbar");
+  const opening = !topbar.classList.contains("search-open");
+  topbar.classList.toggle("search-open", opening);
+  if (opening) document.querySelector("#global-search")?.focus();
+});
+
+document.querySelector("#mobile-topbar-menu-btn")?.addEventListener("click", (event) => {
+  event.stopPropagation();
+  document.querySelector(".topbar")?.classList.remove("search-open");
+  const menu = document.querySelector("#mobile-topbar-menu");
+  const btn = document.querySelector("#mobile-topbar-menu-btn");
+  if (!menu) return;
+  const opening = menu.hidden;
+  if (opening) renderMobileTopbarMenu();
+  menu.hidden = !opening;
+  btn?.setAttribute("aria-expanded", String(opening));
+});
+
+document.addEventListener("keydown", (event) => { if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") { event.preventDefault(); document.querySelector("#global-search").focus(); } if (event.key === "Escape") { closeAllNoteMenus(); closeMobileTopbarMenu(); document.querySelector(".topbar")?.classList.remove("search-open"); const openModal = document.querySelector(".modal-backdrop:not([hidden])"); if (openModal) closeModal(openModal.id); else if (novelFullscreen) { novelFullscreen = false; render(); } } });
 document.querySelectorAll("[data-close]").forEach((el) => el.addEventListener("click", () => closeModal(el.dataset.close)));
 document.querySelectorAll(".modal-backdrop").forEach((el) => el.addEventListener("click", (event) => { if (event.target === el) closeModal(el.id); }));
 const sidebarEl = document.querySelector("#sidebar");
@@ -1959,6 +2025,8 @@ mobileMenuButton.addEventListener("click", () => {
 document.querySelector(".brand")?.addEventListener("click", (event) => { event.preventDefault(); setView("home"); });
 document.addEventListener("click", (event) => {
   if (!event.target.closest(".note-menu-wrap")) closeAllNoteMenus();
+  if (!event.target.closest("#mobile-topbar-menu-wrap")) closeMobileTopbarMenu();
+  if (!event.target.closest(".topbar")) document.querySelector(".topbar")?.classList.remove("search-open");
   if (!sidebarEl.classList.contains("open")) return;
   if (event.target.closest(".modal-backdrop")) return;
   if (sidebarEl.contains(event.target) || mobileMenuButton.contains(event.target)) return;
