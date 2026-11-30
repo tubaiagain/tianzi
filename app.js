@@ -726,6 +726,7 @@ function renderHome() {
   const assets = entries.filter((e) => e.kind === "assets");
   const note = entries.filter((e) => e.kind === "notes" && !e.data?.trashedAt).sort((a, b) => new Date(b.createdAt || b.updatedAt) - new Date(a.createdAt || a.updatedAt))[0];
   return `${pageHeading("你好，欢迎回来。", "这是你的私人空间，把知识、生活与创作慢慢安放在这里。")}
+  <p class="mobile-home-greeting">你好，欢迎回来。</p>
   <div class="overview-top"><section class="welcome-card"><span class="eyebrow">A LITTLE SPACE FOR YOU</span><h2>让每个念头<br>都有自己的位置。</h2><p>收藏值得回看的知识，记下生活的小片刻，也给正在生长的故事留一盏灯。</p><div class="welcome-actions"><button class="button primary" data-new="notes">写一则小记 <span>↗</span></button><a class="text-link" href="#" data-view-link="knowledge">浏览知识库 →</a></div></section><section class="quote-card"><span class="quote-mark">“</span><blockquote>${note ? preview(notePlainText(note.content, note.data?.richText), 125) : "今天的想法，也值得被好好收起来。"}</blockquote><small>${note ? `最近的小记 · ${shortDate(note.createdAt || note.updatedAt)}` : "A NOTE TO SELF"}</small></section></div>
   <div class="section-line"><h3>你的工作空间</h3><span class="eyebrow">FIVE AREAS</span></div><div class="module-grid">${Object.keys(descriptions).map((kind) => `<a class="module-card" href="#${kind}" data-view-link="${kind}"><span class="module-card-top"><i class="module-symbol">${symbols[kind]}</i><span class="arr">↗</span></span><strong>${names[kind]}</strong><small>${countForKind(kind)} 条记录</small></a>`).join("")}</div>
   <div class="section-line"><h3>最近整理</h3><a href="#" data-view-link="knowledge">查看全部 →</a></div>${recent.length ? `<div class="recent-list">${recent.map((entry) => `<button class="recent-card" data-edit="${esc(entry.id)}"><span class="recent-meta"><span>${symbols[entry.kind]} ${names[entry.kind]}</span><span>${shortDate(entry.updatedAt)}</span></span>${entry.kind === "notes" ? `<p>${preview(notePlainText(entry.content, entry.data?.richText) || entry.title, 100)}</p>` : `<strong>${esc(entry.title)}</strong><p>${preview(entry.content, 100)}</p>`}</button>`).join("")}</div>` : `<div class="empty-state"><div class="empty-illustration">✧</div><h3>从一条记录开始</h3><p>你可以先记下一点想法，之后再慢慢整理。</p><button class="button primary" data-new="notes">写一则小记 <span>↗</span></button></div>`}
@@ -751,6 +752,7 @@ function renderCollection(kind) {
 }
 function render() {
   document.body.classList.toggle("novel-fullscreen", Boolean(activeNovelBookId && novelFullscreen));
+  document.body.classList.toggle("mobile-fab-view", ["notes", "knowledge", "skills", "assets", "todos"].includes(currentView) || (currentView === "novels" && !activeNovelBookId));
   updateCounts();
   renderMobileTopbarMenu();
   content.innerHTML = currentView === "home" ? renderHome() : renderCollection(currentView);
@@ -1836,7 +1838,12 @@ document.querySelector("#note-to-todo-button").addEventListener("click", (event)
 document.querySelector("#note-to-knowledge-button").addEventListener("click", (event) => {
   void openNoteActionModal("to-knowledge", event.currentTarget.dataset.entryId);
 });
-document.querySelector("#mobile-note-add").addEventListener("click", () => openEntry(null, "notes"));
+document.querySelector("#mobile-note-add").addEventListener("click", () => {
+  if (currentView === "todos") openTodoDialog("task");
+  else if (currentView === "novels") void handleNovelAction("new-book");
+  else if (["knowledge", "skills", "assets"].includes(currentView)) openEntry(null, currentView);
+  else openEntry(null, "notes");
+});
 document.querySelector("#tag-create-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const input = event.currentTarget.elements.tag;
