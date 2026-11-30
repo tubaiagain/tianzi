@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f5f4ef" />
+    <meta name="description" content="私人知识与创作空间" />
+    <title>天资 · 私人空间</title>
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="./styles.css?v=novel-five-pane-4" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar" id="sidebar">
+        <a class="brand" href="#home" aria-label="天资首页">
+          <span class="brand-mark">天</span>
+          <span><b>天资</b><small>持续创造，竭尽完美</small></span>
+        </a>
+        <div class="side-label">工作空间</div>
+        <nav class="primary-nav" aria-label="主导航">
+          <button class="nav-item active" data-view="home"><span class="nav-icon">⌂</span>总览</button>
+          <button class="nav-item" data-view="knowledge"><span class="nav-icon">▤</span>知识库 <span class="nav-count" data-count="knowledge">0</span></button>
+          <button class="nav-item" data-view="notes"><span class="nav-icon">✎</span>小记 <span class="nav-count" data-count="notes">0</span></button>
+          <button class="nav-item" data-view="skills"><span class="nav-icon">◈</span>技能点 <span class="nav-count" data-count="skills">0</span></button>
+          <button class="nav-item" data-view="assets"><span class="nav-icon">◉</span>财产管理 <span class="nav-count" data-count="assets">0</span></button>
+          <button class="nav-item" data-view="novels"><span class="nav-icon">▧</span>小说创作 <span class="nav-count" data-count="novels">0</span></button>
+        </nav>
+        <div class="sidebar-bottom">
+          <div class="privacy-card">
+            <span class="privacy-icon">⌑</span>
+            <div><strong>只属于你的空间</strong><p id="privacy-copy">内容保存在当前设备</p></div>
+          </div>
+          <button class="account-button" id="account-button"><span class="avatar">我</span><span class="account-text"><b id="account-label">本地空间</b><small id="account-subtitle">点击连接云端同步</small></span><span class="more">···</span></button>
+        </div>
+      </aside>
+
+      <main class="main-area">
+        <header class="topbar">
+          <button class="mobile-menu" id="mobile-menu" aria-label="打开菜单">☰</button>
+          <div class="breadcrumb"><span>我的空间</span><span class="crumb-sep">/</span><b id="crumb-current">总览</b></div>
+          <div class="top-actions">
+            <label class="search-box"><span>⌕</span><input id="global-search" type="search" placeholder="搜索内容…" aria-label="搜索内容" /><kbd>⌘ K</kbd></label>
+            <button class="icon-button" id="export-button" title="导出备份" aria-label="导出备份">⇩</button>
+          </div>
+        </header>
+        <section class="content" id="content" aria-live="polite"></section>
+        <footer class="footer"><span>持续创造，竭尽完美</span><span class="sync-state"><i></i><span id="sync-label">本机保存</span></span></footer>
+      </main>
+    </div>
+
+    <button type="button" class="mobile-note-add" id="mobile-note-add" aria-label="写一则小记">＋</button>
+
+    <div class="modal-backdrop" id="entry-modal" hidden>
+      <section class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+        <header class="modal-header"><div><span class="eyebrow" id="modal-eyebrow">新建记录</span><h2 id="modal-title">写下一点什么</h2></div><button class="close-button" data-close="entry-modal" aria-label="关闭">×</button></header>
+        <form id="entry-form">
+          <input type="hidden" name="id" />
+          <div class="form-grid">
+            <label class="field full" id="title-field"><span>标题</span><input name="title" required maxlength="120" placeholder="给这条记录起个名字" /></label>
+            <label class="field full" id="project-field" hidden><span>作品名称</span><input name="project" placeholder="小说或系列名称" /></label>
+            <label class="field" id="chapter-field" hidden><span>章节 / 段落</span><input name="chapter" placeholder="例如：第一章" /></label>
+            <label class="field" id="category-field" hidden><span>分类</span><input name="category" placeholder="例如：现金、房产、投资" /></label>
+            <label class="field" id="value-field" hidden><span>当前估值</span><input name="value" type="number" min="0" step="0.01" placeholder="0" /></label>
+            <label class="field" id="currency-field" hidden><span>币种</span><select name="currency"><option value="CNY">人民币 CNY</option><option value="USD">美元 USD</option><option value="JPY">日元 JPY</option><option value="EUR">欧元 EUR</option></select></label>
+            <label class="field" id="progress-field" hidden><span>掌握进度 <b id="progress-value">0%</b></span><input name="progress" type="range" min="0" max="100" value="0" /></label>
+            <label class="field full"><span id="body-label">内容</span><textarea name="content" rows="9" placeholder="从一个念头开始…"></textarea></label>
+            <label class="field full" id="free-tags-field"><span>标签 <small>用逗号分隔</small></span><input name="tags" placeholder="灵感, 阅读, 待整理" /></label>
+            <div class="field full note-tags-field" id="note-tags-field" hidden><span>标签 <small>可多选；不选时自动归为随笔</small></span><div class="note-tag-picker" id="note-tag-picker"></div></div>
+          </div>
+          <div class="modal-actions"><button type="button" class="button quiet delete-entry" id="delete-entry" hidden>删除</button><span class="modal-action-spacer"></span><button type="button" class="button quiet" data-close="entry-modal">取消</button><button type="submit" class="button primary">保存记录 <span>↗</span></button></div>
+        </form>
+      </section>
+    </div>
+
+    <div class="modal-backdrop novel-dialog-backdrop" id="novel-dialog" hidden>
+      <section class="modal novel-dialog" role="dialog" aria-modal="true" aria-labelledby="novel-dialog-title">
+        <header class="modal-header"><div><span class="eyebrow">小说创作</span><h2 id="novel-dialog-title">编辑</h2></div><button class="close-button" data-close="novel-dialog" aria-label="关闭">×</button></header>
+        <form id="novel-dialog-form"><div id="novel-dialog-fields" class="novel-dialog-fields"></div><div class="modal-actions"><button type="button" class="button quiet" data-close="novel-dialog">取消</button><button type="submit" class="button primary">确定</button></div></form>
+      </section>
+    </div>
+
+    <div class="modal-backdrop" id="tag-manager-modal" hidden>
+      <section class="modal auth-modal" role="dialog" aria-modal="true" aria-labelledby="tag-manager-title">
+        <header class="modal-header"><div><span class="eyebrow">小记标签</span><h2 id="tag-manager-title">创建与管理标签</h2></div><button class="close-button" data-close="tag-manager-modal" aria-label="关闭">×</button></header>
+        <form id="tag-create-form" class="tag-create-form">
+          <label class="field"><span>新标签名称</span><input name="tag" maxlength="24" required placeholder="例如：灵感、生活" /></label>
+          <button class="button primary" type="submit">添加标签</button>
+        </form>
+        <p class="auth-footnote">“随笔”是默认标签，不能删除。删除其他标签会从已有小记中移除。</p>
+        <div class="tag-manager-list" id="tag-manager-list"></div>
+      </section>
+    </div>
+
+    <div class="modal-backdrop" id="auth-modal" hidden>
+      <section class="modal auth-modal" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+        <header class="modal-header"><div><span class="eyebrow">你的私人空间</span><h2 id="auth-title">连接云端同步</h2></div><button class="close-button" data-close="auth-modal" aria-label="关闭">×</button></header>
+        <div id="auth-config-warning" class="notice" hidden>还没有配置云端服务。你可以先在本机使用；配置说明请查看项目 README。</div>
+        <form id="auth-form">
+          <label class="field"><span>邮箱</span><input type="email" name="email" autocomplete="username" required placeholder="you@example.com" /></label>
+          <label class="field"><span>密码</span><input type="password" name="password" autocomplete="current-password" required minlength="8" placeholder="至少 8 位" /></label>
+          <div class="auth-error" id="auth-error" role="alert"></div>
+          <div class="modal-actions"><button type="button" class="button quiet" data-close="auth-modal">稍后</button><button class="button primary" type="submit" id="auth-submit">登录并同步</button></div>
+          <p class="auth-footnote">首次使用？先在你的云端服务后台创建账号。私人空间不开放公开注册。</p>
+        </form>
+        <button type="button" class="text-link forgot-password" id="forgot-password">忘记密码 / 重新设置密码</button>
+        <p class="auth-error reset-status" id="reset-status" role="status" aria-live="polite"></p>
+        <button class="button quiet password-change-button" id="password-change-button" hidden>设置 / 修改登录密码</button>
+        <button class="signout-link" id="signout-button" hidden>退出登录</button>
+      </section>
+    </div>
+    <div class="modal-backdrop" id="password-modal" hidden>
+      <section class="modal auth-modal" role="dialog" aria-modal="true" aria-labelledby="password-title">
+        <header class="modal-header"><div><span class="eyebrow">账号安全</span><h2 id="password-title">设置登录密码</h2></div><button class="close-button" data-close="password-modal" aria-label="关闭">×</button></header>
+        <form id="password-form">
+          <label class="field"><span>新密码</span><input type="password" name="password" autocomplete="new-password" required minlength="8" placeholder="至少 8 位" /></label>
+          <label class="field"><span>确认新密码</span><input type="password" name="confirm" autocomplete="new-password" required minlength="8" placeholder="再输入一次" /></label>
+          <div class="auth-error" id="password-error" role="alert"></div>
+          <div class="modal-actions"><button type="button" class="button quiet" data-close="password-modal">取消</button><button class="button primary" type="submit" id="password-submit">保存密码</button></div>
+        </form>
+        <p class="auth-footnote">密码由 Supabase 账号管理。请勿把密码发给我。</p>
+      </section>
+    </div>
+    <div class="toast" id="toast" role="status"></div>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
