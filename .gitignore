@@ -1,0 +1,10 @@
+.DS_Store
+Thumbs.db
+android-app/.gradle/
+android-app/.idea/
+android-app/local.properties
+android-app/**/build/
+*.apk
+!downloads/tianzi-latest.apk
+*.keystore
+*.jks

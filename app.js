@@ -1,28 +1,40 @@
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from "./config.js";
 
+const APP_WEB_VERSION = "2026.11.30.1";
+const DEFAULT_VIEW_KEY = "tianzi.default-view.v1";
+const NAV_ORDER_KEY = "tianzi.nav-order.v1";
+const NOTE_DELETE_AFTER_CONVERT_KEY = "tianzi.note-delete-after-convert.v1";
 const STORAGE_KEY = "shipage.entries.v1";
 const PRE_CLOUD_KEY = `${STORAGE_KEY}.pre-cloud`;
 const MODE_KEY = "shipage.mode.v1";
 const NOTE_TAGS_KEY = "tianzi.note-tags.v1";
+const NOTE_DRAFT_KEY = "tianzi.note-draft.v1";
+const NOTE_PENDING_SYNC_KEY = "tianzi.note-pending-sync.v1";
 const DEFAULT_NOTE_TAG = "随笔";
+const DRAFT_NOTE_TAG = "草稿";
+const DEFAULT_NOTE_TAGS = [DEFAULT_NOTE_TAG, DRAFT_NOTE_TAG];
 const names = { home: "总览", knowledge: "知识库", notes: "小记", skills: "技能点", assets: "财产管理", novels: "小说创作", todos: "待办" };
 const symbols = { knowledge: "▤", notes: "✎", skills: "◈", assets: "◉", novels: "▧", todos: "☑" };
 const descriptions = { knowledge: "收藏知识，让思考彼此连接。", notes: "随手记下正在发生的想法。", skills: "记录正在练习与掌握的能力。", assets: "轻量整理个人资产概览。", novels: "收纳故事、章节与灵感。" };
 const form = document.querySelector("#entry-form");
 const content = document.querySelector("#content");
 const toastElement = document.querySelector("#toast");
-let entries = localStorage.getItem(MODE_KEY) === "cloud" ? [] : readLocal();
+let entries = readLocal();
 let noteTags = readNoteTags();
-let currentView = "home";
+let currentView = names[localStorage.getItem(DEFAULT_VIEW_KEY)] ? localStorage.getItem(DEFAULT_VIEW_KEY) : "home";
 let searchQuery = "";
 let cloud = null;
 let session = null;
 let realtimeChannel = null;
+let lastCloudSyncAt = 0;
+let cloudSyncPromise = null;
 let toastTimer;
 let supabaseModule;
 let passwordSetupPending = ["invite", "recovery"].includes(new URLSearchParams(window.location.hash.slice(1)).get("type"));
 let inlineNoteDraft = "";
 let inlineNoteTags = [];
+let activeModalNoteState = null;
+let modalNoteBound = false;
 let activeNovelBookId = "";
 let activeNovelChapterId = "";
 let activeNovelReferenceId = "";
@@ -59,14 +71,14 @@ function readLocal() {
 }
 function normalizeNoteTags(tags = []) {
   const cleaned = (Array.isArray(tags) ? tags : []).map((tag) => String(tag).trim().slice(0, 24)).filter(Boolean);
-  return [DEFAULT_NOTE_TAG, ...new Set(cleaned.filter((tag) => tag !== DEFAULT_NOTE_TAG))];
+  return [...DEFAULT_NOTE_TAGS, ...new Set(cleaned.filter((tag) => !DEFAULT_NOTE_TAGS.includes(tag)))];
 }
 function readNoteTags() {
   try {
     const stored = JSON.parse(localStorage.getItem(NOTE_TAGS_KEY) || "[]");
-    const used = entries.filter((entry) => entry.kind === "notes").flatMap((entry) => entry.tags || []);
+    const used = entries.filter((entry) => entry.kind === "notes" && !entry.data?.trashedAt).flatMap((entry) => entry.tags || []);
     return normalizeNoteTags([...stored, ...used]);
-  } catch { return [DEFAULT_NOTE_TAG]; }
+  } catch { return [...DEFAULT_NOTE_TAGS]; }
 }
 function persistNoteTagsLocal() { localStorage.setItem(NOTE_TAGS_KEY, JSON.stringify(noteTags)); }
 function persistLocal() { localStorage.setItem(STORAGE_KEY, JSON.stringify(entries)); localStorage.setItem(MODE_KEY, cloud && session ? "cloud" : "local"); }
@@ -82,10 +94,189 @@ function flushScheduledPersist() {
   cancelAnimationFrame(localPersistFrame); clearTimeout(localPersistTimer);
   localPersistFrame = 0; localPersistTimer = 0; persistLocal();
 }
-window.addEventListener("pagehide", flushScheduledPersist);
+window.addEventListener("pagehide", () => {
+  flushNotesOnExit();
+  flushScheduledPersist();
+});
+window.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") {
+    syncNoteDraftsSnapshot();
+  } else if (document.visibilityState === "visible") {
+    void handleAppResume();
+  }
+});
+window.addEventListener("focus", () => { void handleAppResume(); });
+window.addEventListener("online", () => { void handleAppResume(true); });
+window.addEventListener("pageshow", (event) => { if (event.persisted) void handleAppResume(true); });
 function configured() { return Boolean(SUPABASE_URL && SUPABASE_PUBLISHABLE_KEY); }
 function esc(value = "") { return String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]); }
 function safeReferenceUrl(value) { try { const url = new URL(value); return ["http:", "https:"].includes(url.protocol) ? url.href : ""; } catch { return ""; } }
+const NOTE_RICH_TAG_PATTERN = /<\/?(?:strong|b|em|i|s|strike|del|ul|ol|li|br|p|div)\b/i;
+function sanitizeNoteHtml(html = "") {
+  const parsed = new DOMParser().parseFromString(`<div>${html}</div>`, "text/html");
+  const root = parsed.body.firstElementChild;
+  const allowed = new Set(["B", "STRONG", "I", "EM", "S", "STRIKE", "DEL", "UL", "OL", "LI", "BR", "P", "DIV"]);
+  const ignored = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"]);
+  const clean = (node) => {
+    [...node.childNodes].forEach((child) => {
+      if (child.nodeType !== Node.ELEMENT_NODE) return;
+      if (ignored.has(child.tagName)) { child.remove(); return; }
+      if (!allowed.has(child.tagName)) {
+        clean(child);
+        const frag = parsed.createDocumentFragment();
+        while (child.firstChild) frag.appendChild(child.firstChild);
+        child.replaceWith(frag);
+        return;
+      }
+      [...child.attributes].forEach((attribute) => child.removeAttribute(attribute.name));
+      clean(child);
+    });
+  };
+  clean(root);
+  if (!root.querySelector("ul, ol") && !root.textContent.replace(/\u200B/g, "").trim()) return "";
+  return root.innerHTML;
+}
+function notePlainText(value = "", richText = false) {
+  const raw = String(value || "");
+  if (!raw) return "";
+  if (!richText && !NOTE_RICH_TAG_PATTERN.test(raw)) return raw;
+  const parsed = new DOMParser().parseFromString(`<div>${raw}</div>`, "text/html");
+  const root = parsed.body.firstElementChild;
+  const blocks = new Set(["P", "DIV", "LI", "UL", "OL"]);
+  let out = "";
+  const walk = (node) => {
+    node.childNodes.forEach((child) => {
+      if (child.nodeType === Node.TEXT_NODE) { out += child.textContent.replace(/\u200B/g, ""); return; }
+      if (child.nodeType !== Node.ELEMENT_NODE) return;
+      if (child.tagName === "BR") { out += "\n"; return; }
+      const isBlock = blocks.has(child.tagName);
+      if (isBlock && out && !out.endsWith("\n")) out += "\n";
+      walk(child);
+      if (isBlock && out && !out.endsWith("\n")) out += "\n";
+    });
+  };
+  walk(root);
+  return out.replace(/\n{3,}/g, "\n\n").trim();
+}
+function noteDisplayHtml(entry) {
+  const raw = String(entry?.content || "");
+  if (!raw) return esc(entry?.title || "");
+  if (entry?.data?.richText || NOTE_RICH_TAG_PATTERN.test(raw)) return sanitizeNoteHtml(raw) || esc(notePlainText(raw, true));
+  return esc(raw).replace(/\n/g, "<br>");
+}
+function hasNoteContent(html = "") {
+  return Boolean(notePlainText(html, true).trim());
+}
+function noteToolbarMarkup(id = "") {
+  return `<div class="note-rich-toolbar"${id ? ` id="${id}"` : ""} role="toolbar" aria-label="小记格式工具栏">
+    <button type="button" data-note-format="bold" title="加粗 (Ctrl/Cmd+B)" aria-label="加粗"><b>B</b></button>
+    <button type="button" data-note-format="insertOrderedList" title="序号排列 (Ctrl/Cmd+Shift+7)" aria-label="序号排列"><svg viewBox="0 0 18 18" width="15" height="15" aria-hidden="true"><text x="1.5" y="6.2" font-size="5.5" font-weight="700" fill="currentColor">1</text><text x="1.5" y="11" font-size="5.5" font-weight="700" fill="currentColor">2</text><text x="1.5" y="15.8" font-size="5.5" font-weight="700" fill="currentColor">3</text><path d="M7.5 4.5h8M7.5 9.2h8M7.5 14h8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
+    <button type="button" data-note-format="insertUnorderedList" title="点排列 (Ctrl/Cmd+Shift+8)" aria-label="点排列"><svg viewBox="0 0 18 18" width="15" height="15" aria-hidden="true"><circle cx="3.2" cy="4.5" r="1.3" fill="currentColor"/><circle cx="3.2" cy="9.2" r="1.3" fill="currentColor"/><circle cx="3.2" cy="14" r="1.3" fill="currentColor"/><path d="M7.5 4.5h8M7.5 9.2h8M7.5 14h8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
+    <button type="button" data-note-format="italic" title="斜体 (Ctrl/Cmd+I)" aria-label="斜体"><i>I</i></button>
+    <button type="button" data-note-format="strikeThrough" title="中间划线 (Ctrl/Cmd+Shift+X)" aria-label="中间划线"><s>S</s></button>
+  </div>`;
+}
+function normalizeEmptyRichEditor(editor) {
+  if (!editor || editor.querySelector("ul, ol")) return;
+  if (!editor.textContent.replace(/\u200B/g, "").trim()) editor.innerHTML = "";
+}
+function isEmptyListItem(li) {
+  return Boolean(li && !li.textContent.replace(/\u200B/g, "").trim());
+}
+function bindNoteRichEditor(editor, toolbar, { onChange, onSubmitShortcut } = {}) {
+  if (!editor || !toolbar) return;
+  const updateToolbarState = () => {
+    if (document.activeElement !== editor && !toolbar.contains(document.activeElement)) return;
+    toolbar.querySelectorAll("[data-note-format]").forEach((button) => {
+      let active = false;
+      try { active = document.queryCommandState(button.dataset.noteFormat); } catch { active = false; }
+      button.classList.toggle("active", Boolean(active));
+      button.setAttribute("aria-pressed", String(Boolean(active)));
+    });
+  };
+  const runFormat = (command) => {
+    editor.focus();
+    try { document.execCommand("defaultParagraphSeparator", false, "div"); } catch {}
+    document.execCommand(command, false, null);
+    normalizeEmptyRichEditor(editor);
+    updateToolbarState();
+    onChange?.();
+  };
+  toolbar.querySelectorAll("[data-note-format]").forEach((button) => {
+    button.addEventListener("mousedown", (event) => event.preventDefault());
+    button.addEventListener("click", () => runFormat(button.dataset.noteFormat));
+  });
+  editor.addEventListener("input", () => {
+    normalizeEmptyRichEditor(editor);
+    updateToolbarState();
+    onChange?.();
+  });
+  editor.addEventListener("keyup", updateToolbarState);
+  editor.addEventListener("mouseup", updateToolbarState);
+  editor.addEventListener("focus", updateToolbarState);
+  editor.addEventListener("paste", (event) => {
+    const clipboard = event.clipboardData;
+    if (!clipboard) return;
+    event.preventDefault();
+    const html = clipboard.getData("text/html");
+    const text = clipboard.getData("text/plain");
+    const payload = html ? sanitizeNoteHtml(html) : esc(text).replace(/\r\n|\r|\n/g, "<br>");
+    if (payload) document.execCommand("insertHTML", false, payload);
+    normalizeEmptyRichEditor(editor);
+    updateToolbarState();
+    onChange?.();
+  });
+  editor.addEventListener("keydown", (event) => {
+    if (event.isComposing || event.keyCode === 229) return;
+    const mod = event.metaKey || event.ctrlKey;
+    const key = event.key.toLowerCase();
+    if (mod && event.key === "Enter" && onSubmitShortcut) {
+      event.preventDefault();
+      onSubmitShortcut();
+      return;
+    }
+    if (mod && !event.shiftKey && !event.altKey && key === "b") { event.preventDefault(); runFormat("bold"); return; }
+    if (mod && !event.shiftKey && !event.altKey && key === "i") { event.preventDefault(); runFormat("italic"); return; }
+    if ((mod && event.shiftKey && key === "x") || (event.altKey && event.shiftKey && key === "5")) { event.preventDefault(); runFormat("strikeThrough"); return; }
+    if (mod && event.shiftKey && (key === "7" || event.code === "Digit7")) { event.preventDefault(); runFormat("insertOrderedList"); return; }
+    if (mod && event.shiftKey && (key === "8" || event.code === "Digit8")) { event.preventDefault(); runFormat("insertUnorderedList"); return; }
+    if (event.key === "Enter" && !event.shiftKey && !mod && !event.altKey) {
+      const sel = window.getSelection();
+      const anchor = sel?.rangeCount ? sel.anchorNode : null;
+      const anchorEl = anchor?.nodeType === Node.ELEMENT_NODE ? anchor : anchor?.parentElement;
+      const li = anchorEl?.closest("li");
+      if (li && editor.contains(li) && isEmptyListItem(li)) {
+        event.preventDefault();
+        const list = li.closest("ol, ul");
+        const cmd = list?.tagName === "OL" ? "insertOrderedList" : "insertUnorderedList";
+        runFormat(cmd);
+        const stillInLi = window.getSelection()?.anchorNode?.parentElement?.closest("li");
+        if (stillInLi && editor.contains(stillInLi)) {
+          const line = document.createElement("div");
+          line.appendChild(document.createElement("br"));
+          if (list?.parentNode) list.after(line); else editor.appendChild(line);
+          stillInLi.remove();
+          if (list && !list.querySelector("li")) list.remove();
+          const range = document.createRange();
+          range.setStart(line, 0);
+          range.collapse(true);
+          sel.removeAllRanges();
+          sel.addRange(range);
+          updateToolbarState();
+          onChange?.();
+        }
+        return;
+      }
+      requestAnimationFrame(() => { updateToolbarState(); onChange?.(); });
+    }
+  });
+  if (!editor.dataset.selectionListenerBound) {
+    editor.dataset.selectionListenerBound = "true";
+    document.addEventListener("selectionchange", () => {
+      if (document.activeElement === editor) updateToolbarState();
+    });
+  }
+}
 function sanitizeNovelHtml(html) {
   const parsed = new DOMParser().parseFromString(`<div>${html}</div>`, "text/html");
   const root = parsed.body.firstElementChild; const allowed = new Set(["B","STRONG","I","EM","BR","P","DIV"]);
@@ -95,17 +286,22 @@ function sanitizeNovelHtml(html) {
 function shortDate(value) { return new Intl.DateTimeFormat("zh-CN", { month: "short", day: "numeric" }).format(new Date(value)); }
 function showToast(message) { toastElement.textContent = message; toastElement.classList.add("visible"); clearTimeout(toastTimer); toastTimer = setTimeout(() => toastElement.classList.remove("visible"), 2400); }
 function setSyncLabel(text, state = "ok") { document.querySelector("#sync-label").textContent = text; document.querySelector(".sync-state i").style.background = state === "busy" ? "#d39b56" : state === "error" ? "#c56f62" : "#7a9a79"; }
-function countForKind(kind) { return kind === "novels" ? novelBooks().length : kind === "todos" ? todoTasks().filter((task) => !task.data?.trashedAt && task.data?.status !== "completed").length : entries.filter((entry) => entry.kind === kind).length; }
+function countForKind(kind) { return kind === "novels" ? novelBooks().length : kind === "todos" ? todoTasks().filter((task) => !task.data?.trashedAt && task.data?.status !== "completed").length : kind === "notes" ? entries.filter((entry) => entry.kind === "notes" && !entry.data?.trashedAt).length : entries.filter((entry) => entry.kind === kind).length; }
 function updateCounts() { for (const [kind] of Object.entries(names)) { if (kind === "home") continue; const el = document.querySelector(`[data-count="${kind}"]`); if (el) el.textContent = countForKind(kind); } }
 function setView(view) {
-  currentView = names[view] ? view : "home";
+  const nextView = names[view] ? view : "home";
+  if (currentView === "notes" && nextView !== "notes") void flushInlineNoteDraftAsDraft();
+  currentView = nextView;
   document.body.classList.toggle("notes-view", currentView === "notes");
   document.querySelectorAll(".nav-item").forEach((item) => item.classList.toggle("active", item.dataset.view === currentView));
   document.querySelector("#crumb-current").textContent = names[currentView];
   document.querySelector("#sidebar").classList.remove("open");
   render();
 }
-function searchable(entry) { return `${entry.title} ${entry.content} ${(entry.tags || []).join(" ")} ${entry.data?.project || ""} ${entry.data?.category || ""}`.toLowerCase().includes(searchQuery.toLowerCase()); }
+function searchable(entry) {
+  const body = entry.kind === "notes" ? notePlainText(entry.content, entry.data?.richText) : entry.content;
+  return `${entry.title} ${body} ${(entry.tags || []).join(" ")} ${entry.data?.project || ""} ${entry.data?.category || ""}`.toLowerCase().includes(searchQuery.toLowerCase());
+}
 function novelType(entry) {
   const type = entry.data?.entityType;
   if (["book", "volume", "chapter", "reference"].includes(type)) return type;
@@ -152,7 +348,13 @@ function createNovelRecord({ title, content = "", data }) {
   return { id: crypto.randomUUID(), kind: "novels", title, content, tags: [], data, createdAt: now, updatedAt: now };
 }
 function insertNovelRecord(entry) { entries.unshift(entry); persistLocal(); if (cloud && session) saveRemote(entry); }
-function filtered(kind) { return entries.filter((entry) => entry.kind === kind && searchable(entry)).sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt)); }
+function trashedNotes() {
+  return entries.filter((entry) => entry.kind === "notes" && Boolean(entry.data?.trashedAt)).sort((a, b) => new Date(b.data.trashedAt) - new Date(a.data.trashedAt));
+}
+function filtered(kind) {
+  const dateField = kind === "notes" ? (entry) => entry.createdAt || entry.updatedAt : (entry) => entry.updatedAt;
+  return entries.filter((entry) => entry.kind === kind && (kind !== "notes" || !entry.data?.trashedAt) && searchable(entry)).sort((a, b) => new Date(dateField(b)) - new Date(dateField(a)));
+}
 function preview(text, max = 110) { const plain = String(text || "").replace(/\s+/g, " ").trim(); return esc(plain.length > max ? `${plain.slice(0, max)}…` : plain || "还没有写下内容"); }
 function currencySummary(list) {
   const totals = new Map();
@@ -167,9 +369,70 @@ function card(entry) {
   const meta = entry.kind === "assets" ? `${esc(entry.data?.category || "资产")} · ${esc(entry.data?.currency || "CNY")} ${Number(entry.data?.value || 0).toLocaleString("zh-CN")}` : entry.kind === "skills" ? `掌握进度 ${Number(entry.data?.progress || 0)}%` : entry.kind === "novels" ? `${esc(entry.data?.project || "未命名作品")} · ${esc(entry.data?.chapter || "章节")}` : `${esc(names[entry.kind])} · ${shortDate(entry.updatedAt)}`;
   return `<button class="entry-card" data-edit="${esc(entry.id)}"><div class="entry-meta"><span class="entry-kind"><i></i>${meta}</span><span>${shortDate(entry.updatedAt)}</span></div><strong>${esc(entry.title)}</strong><p>${preview(entry.content)}</p><span class="entry-tags">${(entry.tags || []).slice(0, 4).map((tag) => `<i class="tag">${esc(tag)}</i>`).join("")}</span></button>`;
 }
+function noteHistorySnapshots(entry) {
+  if (Array.isArray(entry?.data?.history) && entry.data.history.length) return entry.data.history;
+  if (!entry) return [];
+  return [{
+    savedAt: entry.createdAt || entry.updatedAt || new Date().toISOString(),
+    action: "create",
+    content: noteDisplayHtml(entry),
+    richText: true,
+    tags: [...(entry.tags || [])]
+  }];
+}
+function closeAllNoteMenus(exceptMenu = null) {
+  document.querySelectorAll(".note-card-menu").forEach((menu) => {
+    const card = menu.closest(".note-card");
+    if (menu === exceptMenu) {
+      card?.classList.add("is-menu-open");
+      return;
+    }
+    menu.hidden = true;
+    menu.previousElementSibling?.setAttribute("aria-expanded", "false");
+    card?.classList.remove("is-menu-open");
+  });
+}
 function noteCard(entry) {
-  const body = String(entry.content || "").trim() || String(entry.title || "").trim();
-  return `<button class="note-card" data-edit="${esc(entry.id)}"><p class="note-card-body">${esc(body)}</p><div class="note-card-footer"><span class="note-card-tags">${(entry.tags || []).map((tag) => `<i class="tag">${esc(tag)}</i>`).join("")}</span><time>${shortDate(entry.updatedAt)}</time></div></button>`;
+  const bodyHtml = noteDisplayHtml(entry) || esc(entry.title || "");
+  const created = entry.createdAt || entry.updatedAt;
+  const historyCount = noteHistorySnapshots(entry).length;
+  return `<article class="note-card" data-note-card="${esc(entry.id)}" tabindex="0"><div class="note-card-top"><div class="note-card-body">${bodyHtml}</div><div class="note-menu-wrap"><button type="button" class="note-menu-trigger" data-note-menu-toggle aria-label="小记操作菜单" aria-expanded="false">···</button><div class="note-card-menu" hidden><button type="button" class="note-card-menu-item" data-note-action="history" data-note-id="${esc(entry.id)}"><span>查看历史版本</span>${historyCount > 1 ? `<small>${historyCount}</small>` : ""}</button><button type="button" class="note-card-menu-item" data-note-action="to-todo" data-note-id="${esc(entry.id)}"><span>转为待办</span></button><button type="button" class="note-card-menu-item" data-note-action="to-knowledge" data-note-id="${esc(entry.id)}"><span>转为知识库</span></button><button type="button" class="note-card-menu-item danger" data-note-action="delete" data-note-id="${esc(entry.id)}"><span>删除</span></button></div></div></div><div class="note-card-footer"><span class="note-card-tags">${(entry.tags || []).map((tag) => `<i class="tag">${esc(tag)}</i>`).join("")}</span><time title="${esc(formatFullDate(created))}">${shortDate(created)}</time></div></article>`;
+}
+function bindNoteCardEdit(cardEl) {
+  if (!cardEl || cardEl.dataset.noteEditBound) return;
+  cardEl.dataset.noteEditBound = "true";
+  cardEl.addEventListener("dblclick", (event) => {
+    if (event.target.closest(".note-menu-wrap")) return;
+    const entry = entries.find((item) => item.id === cardEl.dataset.noteCard);
+    if (entry) openEntry(entry);
+  });
+  cardEl.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.target !== cardEl) return;
+    const entry = entries.find((item) => item.id === cardEl.dataset.noteCard);
+    if (entry) openEntry(entry);
+  });
+  const menuTrigger = cardEl.querySelector("[data-note-menu-toggle]");
+  const menu = cardEl.querySelector(".note-card-menu");
+  menuTrigger?.addEventListener("click", (event) => {
+    event.stopPropagation();
+    const opening = Boolean(menu?.hidden);
+    closeAllNoteMenus(opening ? menu : null);
+    if (!menu) return;
+    menu.hidden = !opening;
+    menuTrigger.setAttribute("aria-expanded", String(opening));
+    cardEl.classList.toggle("is-menu-open", opening);
+  });
+  cardEl.querySelectorAll("[data-note-action]").forEach((button) => {
+    button.addEventListener("click", (event) => {
+      event.stopPropagation();
+      closeAllNoteMenus();
+      const { noteAction, noteId } = button.dataset;
+      if (noteAction === "history") openNoteHistory(noteId);
+      else if (noteAction === "to-todo" || noteAction === "to-knowledge" || noteAction === "delete") {
+        void openNoteActionModal(noteAction, noteId);
+      }
+    });
+  });
 }
 function bindEntryCardEdit(button) {
   if (!button || button.dataset.editBound) return;
@@ -184,7 +447,8 @@ function empty(kind) {
   return `<div class="empty-state"><div class="empty-illustration">${symbols[kind]}</div><h3>${searchQuery ? "没有找到相关记录" : `开始你的${names[kind]}`}</h3><p>${searchQuery ? "试试其他关键词，或清空搜索条件。" : descriptions[kind]}</p>${searchQuery ? `<button class="button quiet" data-clear-search>清空搜索</button>` : `<button class="button primary" data-new="${kind}">创建第一条 <span>↗</span></button>`}</div>`;
 }
 function pageHeading(title, desc, kind = null) {
-  return `<div class="page-heading"><div><span class="eyebrow">PERSONAL ARCHIVE</span><h1>${title}</h1><p>${desc}</p></div>${kind ? `<div class="heading-actions">${kind === "notes" ? `<button class="button quiet" data-manage-tags>管理标签</button>` : `<button class="button primary" data-new="${kind}">＋ 新建记录</button>`}</div>` : ""}</div>`;
+  const noteTrashCount = kind === "notes" ? trashedNotes().length : 0;
+  return `<div class="page-heading"><div><span class="eyebrow">PERSONAL ARCHIVE</span><h1>${title}</h1><p>${desc}</p></div>${kind ? `<div class="heading-actions">${kind === "notes" ? `<button class="button quiet" data-note-trash>回收箱${noteTrashCount ? ` (${noteTrashCount})` : ""}</button><button class="button quiet" data-manage-tags>管理标签</button>` : `<button class="button primary" data-new="${kind}">＋ 新建记录</button>`}</div>` : ""}</div>`;
 }
 function todoTasks() { return entries.filter((entry) => entry.kind === "todos" && entry.data?.entityType === "task"); }
 function todoLists() { return entries.filter((entry) => entry.kind === "todos" && entry.data?.entityType === "list" && !entry.data?.trashedAt); }
@@ -454,13 +718,13 @@ function renderTodayTodoReminder() {
   return `<section class="todo-today-card"><div class="todo-today-heading"><div><span class="module-symbol">${symbols.todos}</span><div><h3>今日待办</h3><small>${tasks.length ? `${tasks.length} 项待完成` : "按截止日期汇总"}</small></div></div><a class="text-link" href="#todos" data-view-link="todos">打开待办 →</a></div>${items}</section>`;
 }
 function renderHome() {
-  const recent = entries.filter((entry) => entry.kind !== "todos" && searchable(entry)).sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt)).slice(0, 4);
+  const recent = entries.filter((entry) => entry.kind !== "todos" && !(entry.kind === "notes" && entry.data?.trashedAt) && searchable(entry)).sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt)).slice(0, 4);
   const assets = entries.filter((e) => e.kind === "assets");
-  const note = entries.find((e) => e.kind === "notes");
+  const note = entries.filter((e) => e.kind === "notes" && !e.data?.trashedAt).sort((a, b) => new Date(b.createdAt || b.updatedAt) - new Date(a.createdAt || a.updatedAt))[0];
   return `${pageHeading("你好，欢迎回来。", "这是你的私人空间，把知识、生活与创作慢慢安放在这里。")}
-  <div class="overview-top"><section class="welcome-card"><span class="eyebrow">A LITTLE SPACE FOR YOU</span><h2>让每个念头<br>都有自己的位置。</h2><p>收藏值得回看的知识，记下生活的小片刻，也给正在生长的故事留一盏灯。</p><div class="welcome-actions"><button class="button primary" data-new="notes">写一则小记 <span>↗</span></button><a class="text-link" href="#" data-view-link="knowledge">浏览知识库 →</a></div></section><section class="quote-card"><span class="quote-mark">“</span><blockquote>${note ? preview(note.content, 125) : "今天的想法，也值得被好好收起来。"}</blockquote><small>${note ? `最近的小记 · ${shortDate(note.updatedAt)}` : "A NOTE TO SELF"}</small></section></div>
+  <div class="overview-top"><section class="welcome-card"><span class="eyebrow">A LITTLE SPACE FOR YOU</span><h2>让每个念头<br>都有自己的位置。</h2><p>收藏值得回看的知识，记下生活的小片刻，也给正在生长的故事留一盏灯。</p><div class="welcome-actions"><button class="button primary" data-new="notes">写一则小记 <span>↗</span></button><a class="text-link" href="#" data-view-link="knowledge">浏览知识库 →</a></div></section><section class="quote-card"><span class="quote-mark">“</span><blockquote>${note ? preview(notePlainText(note.content, note.data?.richText), 125) : "今天的想法，也值得被好好收起来。"}</blockquote><small>${note ? `最近的小记 · ${shortDate(note.createdAt || note.updatedAt)}` : "A NOTE TO SELF"}</small></section></div>
   <div class="section-line"><h3>你的工作空间</h3><span class="eyebrow">FIVE AREAS</span></div><div class="module-grid">${Object.keys(descriptions).map((kind) => `<a class="module-card" href="#${kind}" data-view-link="${kind}"><span class="module-card-top"><i class="module-symbol">${symbols[kind]}</i><span class="arr">↗</span></span><strong>${names[kind]}</strong><small>${countForKind(kind)} 条记录</small></a>`).join("")}</div>
-  <div class="section-line"><h3>最近整理</h3><a href="#" data-view-link="knowledge">查看全部 →</a></div>${recent.length ? `<div class="recent-list">${recent.map((entry) => `<button class="recent-card" data-edit="${esc(entry.id)}"><span class="recent-meta"><span>${symbols[entry.kind]} ${names[entry.kind]}</span><span>${shortDate(entry.updatedAt)}</span></span>${entry.kind === "notes" ? `<p>${preview(entry.content || entry.title, 100)}</p>` : `<strong>${esc(entry.title)}</strong><p>${preview(entry.content, 100)}</p>`}</button>`).join("")}</div>` : `<div class="empty-state"><div class="empty-illustration">✧</div><h3>从一条记录开始</h3><p>你可以先记下一点想法，之后再慢慢整理。</p><button class="button primary" data-new="notes">写一则小记 <span>↗</span></button></div>`}
+  <div class="section-line"><h3>最近整理</h3><a href="#" data-view-link="knowledge">查看全部 →</a></div>${recent.length ? `<div class="recent-list">${recent.map((entry) => `<button class="recent-card" data-edit="${esc(entry.id)}"><span class="recent-meta"><span>${symbols[entry.kind]} ${names[entry.kind]}</span><span>${shortDate(entry.updatedAt)}</span></span>${entry.kind === "notes" ? `<p>${preview(notePlainText(entry.content, entry.data?.richText) || entry.title, 100)}</p>` : `<strong>${esc(entry.title)}</strong><p>${preview(entry.content, 100)}</p>`}</button>`).join("")}</div>` : `<div class="empty-state"><div class="empty-illustration">✧</div><h3>从一条记录开始</h3><p>你可以先记下一点想法，之后再慢慢整理。</p><button class="button primary" data-new="notes">写一则小记 <span>↗</span></button></div>`}
   <div class="section-line"><h3>轻量财产概览</h3><a href="#assets" data-view-link="assets">打开财产管理 →</a></div><div class="asset-total"><div><span>已记录资产估值（按币种）</span><strong>${currencySummary(assets)}</strong></div><small>${assets.length} 项 · 手动记录</small></div>${renderTodayTodoReminder()}`;
 }
 function renderCollection(kind) {
@@ -469,7 +733,7 @@ function renderCollection(kind) {
   if (kind === "novels") return activeNovelBookId ? renderNovelWriter(activeNovelBookId) : renderNovelShelf();
   if (kind === "notes") {
     const noteList = list.length ? list.map(noteCard).join("") : `<div class="note-empty">${searchQuery ? "没有找到相关小记。" : "你的小记会显示在这里。"}</div>`;
-    return `${pageHeading(names.notes, descriptions.notes, "notes")}<form id="inline-note-form" class="inline-note-composer"><textarea name="content" required rows="4" maxlength="20000" placeholder="此刻想记下什么？"></textarea><div class="inline-note-footer"><div class="inline-note-tools"><div class="note-tag-picker" id="note-tag-picker-inline"></div></div><button class="button primary" type="submit">保存小记</button></div></form><div class="notes-list">${noteList}</div>`;
+    return `${pageHeading(names.notes, descriptions.notes, "notes")}<form id="inline-note-form" class="inline-note-composer">${noteToolbarMarkup("inline-note-toolbar")}<div id="inline-note-content" class="note-rich-editor inline-note-rich-editor" contenteditable="true" role="textbox" aria-multiline="true" aria-label="小记正文" data-placeholder="此刻想记下什么？"></div><div class="inline-note-footer"><div class="inline-note-tools"><div class="note-tag-picker" id="note-tag-picker-inline"></div></div><button class="button primary" type="submit">保存小记</button></div></form><div class="notes-list">${noteList}</div>`;
   }
   let extra = "";
   if (kind === "assets") {
@@ -489,6 +753,7 @@ function render() {
   document.querySelectorAll("[data-view-link]").forEach((el) => el.addEventListener("click", (event) => { event.preventDefault(); setView(el.dataset.viewLink); }));
   document.querySelectorAll("[data-new]").forEach((el) => el.addEventListener("click", () => el.dataset.new === "notes" ? startNoteCapture() : openEntry(null, el.dataset.new)));
   document.querySelectorAll("[data-edit]").forEach(bindEntryCardEdit);
+  document.querySelectorAll("[data-note-card]").forEach(bindNoteCardEdit);
   document.querySelectorAll("[data-novel-action]").forEach((el) => el.addEventListener("click", () => handleNovelAction(el.dataset.novelAction, el.dataset.id || "")));
   document.querySelectorAll("[data-novel-book]").forEach((el) => el.addEventListener("click", () => openNovelBook(el.dataset.novelBook)));
   document.querySelectorAll("[data-novel-chapter]").forEach((el) => el.addEventListener("click", async () => { clearTimeout(novelSaveTimer); clearTimeout(novelProjectSaveTimer); await saveActiveNovelChapter(); await saveActiveNovelProject(); activeNovelChapterId = el.dataset.novelChapter; novelSaveState = "已保存"; render(); }));
@@ -499,16 +764,28 @@ function render() {
   document.querySelectorAll("[data-format]").forEach((el) => el.addEventListener("click", () => { document.querySelector("#novel-chapter-content")?.focus(); document.execCommand(el.dataset.format === "bold" ? "bold" : "italic"); document.querySelector("#novel-chapter-content")?.dispatchEvent(new Event("input", { bubbles: true })); }));
   bindNovelDragAndResize();
   bindNovelWriter();
+  document.querySelectorAll("[data-note-trash]").forEach((el) => el.addEventListener("click", openNoteTrashModal));
   document.querySelectorAll("[data-manage-tags]").forEach((el) => el.addEventListener("click", openTagManager));
   document.querySelectorAll("[data-clear-search]").forEach((el) => el.addEventListener("click", () => { searchQuery = ""; document.querySelector("#global-search").value = ""; render(); }));
   const inlineNoteForm = document.querySelector("#inline-note-form");
   if (inlineNoteForm) {
-    inlineNoteForm.elements.content.value = inlineNoteDraft;
+    const inlineEditor = document.querySelector("#inline-note-content");
+    const inlineToolbar = document.querySelector("#inline-note-toolbar");
+    inlineEditor.innerHTML = inlineNoteDraft ? sanitizeNoteHtml(inlineNoteDraft) : "";
     renderNoteTagPicker(inlineNoteTags, "note-tag-picker-inline");
-    inlineNoteForm.elements.content.addEventListener("input", () => { inlineNoteDraft = inlineNoteForm.elements.content.value; });
+    const submitInlineNote = async () => {
+      await saveNoteRecord(inlineEditor.innerHTML, selectedNoteTags("note-tag-picker-inline"));
+    };
+    bindNoteRichEditor(inlineEditor, inlineToolbar, {
+      onChange: () => {
+        inlineNoteDraft = sanitizeNoteHtml(inlineEditor.innerHTML);
+        syncNoteDraftsSnapshot();
+      },
+      onSubmitShortcut: submitInlineNote
+    });
     inlineNoteForm.addEventListener("submit", async (event) => {
       event.preventDefault();
-      await saveNoteRecord(inlineNoteForm.elements.content.value, selectedNoteTags("note-tag-picker-inline"));
+      await submitInlineNote();
     });
   }
 }
@@ -800,6 +1077,8 @@ function setKindForm(kind) {
   toggleField("title-field", kind !== "notes");
   toggleField("free-tags-field", kind !== "notes");
   toggleField("note-tags-field", kind === "notes");
+  toggleField("content-textarea-field", kind !== "notes");
+  toggleField("note-rich-field", kind === "notes");
   toggleField("project-field", kind === "novels");
   toggleField("chapter-field", kind === "novels");
   toggleField("category-field", kind === "assets");
@@ -809,17 +1088,28 @@ function setKindForm(kind) {
   document.querySelector("#body-label").hidden = kind === "notes";
   document.querySelector("#body-label").textContent = kind === "novels" ? "章节正文" : "内容";
   document.querySelector("[name=content]").rows = kind === "novels" ? 14 : 9;
-  document.querySelector("[name=content]").placeholder = kind === "notes" ? "此刻想记下什么？" : kind === "novels" ? "从这里开始写这一章…" : "从一个念头开始…";
-  document.querySelector("[name=content]").setAttribute("aria-label", kind === "notes" ? "小记正文" : kind === "novels" ? "小说章节正文" : "内容");
+  document.querySelector("[name=content]").placeholder = kind === "novels" ? "从这里开始写这一章…" : "从一个念头开始…";
+  document.querySelector("[name=content]").setAttribute("aria-label", kind === "novels" ? "小说章节正文" : "内容");
   form.elements.title.required = kind !== "notes";
-  form.elements.content.required = kind === "notes";
+  form.elements.content.required = false;
+  document.querySelector("#note-autosave-hint").hidden = kind !== "notes";
+}
+function ensureModalNoteEditorBound() {
+  if (modalNoteBound) return;
+  modalNoteBound = true;
+  const modalEditor = document.querySelector("#modal-note-content");
+  const modalToolbar = document.querySelector("#modal-note-toolbar");
+  bindNoteRichEditor(modalEditor, modalToolbar, {
+    onChange: syncNoteDraftsSnapshot,
+    onSubmitShortcut: () => form.requestSubmit()
+  });
 }
 function openEntry(entry = null, kind = "notes") {
   const selectedKind = entry?.kind || kind;
   form.reset(); setKindForm(selectedKind);
   form.elements.id.value = entry?.id || "";
   form.elements.title.value = entry?.title || "";
-  form.elements.content.value = entry?.content || (selectedKind === "notes" ? entry?.title || "" : "");
+  form.elements.content.value = entry?.content || "";
   form.elements.tags.value = (entry?.tags || []).join(", ");
   renderNoteTagPicker(entry?.tags || []);
   form.elements.project.value = entry?.data?.project || "";
@@ -833,14 +1123,39 @@ function openEntry(entry = null, kind = "notes") {
   document.querySelector("#modal-title").textContent = selectedKind === "notes" ? (entry ? "编辑小记" : "写一则小记") : entry ? "继续整理这条记录" : "写下一点什么";
   document.querySelector("#delete-entry").hidden = !entry;
   document.querySelector("#delete-entry").dataset.entryId = entry?.id || "";
+  const isExistingNote = Boolean(entry && selectedKind === "notes");
+  ["#note-history-button", "#note-to-todo-button", "#note-to-knowledge-button"].forEach((selector) => {
+    const button = document.querySelector(selector);
+    if (!button) return;
+    button.hidden = !isExistingNote;
+    button.dataset.entryId = entry?.id || "";
+  });
   document.querySelector("#entry-modal").classList.toggle("note-sheet-mode", selectedKind === "notes");
+  const cancelBtn = document.querySelector("#entry-cancel-button");
+  const submitBtn = document.querySelector("#entry-submit-button");
+  if (selectedKind === "notes") {
+    ensureModalNoteEditorBound();
+    const modalEditor = document.querySelector("#modal-note-content");
+    modalEditor.innerHTML = entry ? noteDisplayHtml(entry) : "";
+    const originalHtml = sanitizeNoteHtml(modalEditor.innerHTML);
+    const originalTags = entry?.tags ? [...entry.tags] : [];
+    activeModalNoteState = { id: entry?.id || "", isNew: !entry, originalHtml, originalTags };
+    cancelBtn.hidden = Boolean(entry);
+    cancelBtn.textContent = "关闭";
+    submitBtn.innerHTML = entry ? "完成 <span>✓</span>" : "保存小记 <span>↗</span>";
+  } else {
+    activeModalNoteState = null;
+    cancelBtn.hidden = false;
+    cancelBtn.textContent = "取消";
+    submitBtn.innerHTML = "保存记录 <span>↗</span>";
+  }
   showModal("entry-modal");
-  (selectedKind === "notes" ? form.elements.content : form.elements.title).focus();
+  (selectedKind === "notes" ? document.querySelector("#modal-note-content") : form.elements.title).focus();
 }
 function startNoteCapture() {
   if (window.matchMedia("(max-width: 700px)").matches) { openEntry(null, "notes"); return; }
   if (currentView !== "notes") setView("notes");
-  requestAnimationFrame(() => document.querySelector("#inline-note-form textarea")?.focus());
+  requestAnimationFrame(() => document.querySelector("#inline-note-content")?.focus());
 }
 function selectedNoteTags(pickerId = "note-tag-picker") {
   return [...document.querySelectorAll(`#${pickerId} [aria-pressed=true]`)].map((button) => button.dataset.tag);
@@ -854,6 +1169,7 @@ function renderNoteTagPicker(selected = [], pickerId = "note-tag-picker") {
     const active = button.getAttribute("aria-pressed") === "true";
     button.setAttribute("aria-pressed", String(!active)); button.classList.toggle("selected", !active);
     if (pickerId === "note-tag-picker-inline") inlineNoteTags = selectedNoteTags(pickerId);
+    syncNoteDraftsSnapshot();
   }));
   const input = picker.querySelector(".note-tag-add-input");
   input.addEventListener("keydown", (event) => {
@@ -871,12 +1187,13 @@ async function addAndSelectNoteTag(value, pickerId) {
   if (pickerId === "note-tag-picker-inline") inlineNoteTags = selected;
   persistNoteTagsLocal();
   renderNoteTagPicker(selected, pickerId);
+  syncNoteDraftsSnapshot();
   if (!existing) await saveNoteTagsRemote();
   showToast(existing ? "已选择这个标签" : "标签已添加并选中");
 }
 function renderTagManager() {
   const list = document.querySelector("#tag-manager-list");
-  list.innerHTML = noteTags.map((tag) => `<div class="tag-manager-row"><span class="tag">${esc(tag)}</span>${tag === DEFAULT_NOTE_TAG ? `<small>默认</small>` : `<button type="button" class="tag-delete" data-delete-tag="${esc(tag)}">删除</button>`}</div>`).join("");
+  list.innerHTML = noteTags.map((tag) => `<div class="tag-manager-row"><span class="tag">${esc(tag)}</span>${DEFAULT_NOTE_TAGS.includes(tag) ? `<small>默认</small>` : `<button type="button" class="tag-delete" data-delete-tag="${esc(tag)}">删除</button>`}</div>`).join("");
   list.querySelectorAll("[data-delete-tag]").forEach((button) => button.addEventListener("click", async () => {
     const tag = button.dataset.deleteTag;
     if (!window.confirm(`删除标签“${tag}”？它也会从已有小记中移除。`)) return;
@@ -895,15 +1212,77 @@ function renderTagManager() {
   }));
 }
 function openTagManager() { document.querySelector("#tag-create-form").reset(); renderTagManager(); showModal("tag-manager-modal"); }
-function makeNoteTitle(text, date) {
-  const body = String(text || "").trim();
+function makeNoteTitle(htmlOrText, date) {
+  const body = notePlainText(htmlOrText, true).replace(/\s+/g, " ").trim();
   return body ? body.slice(0, 120) : `小记 · ${shortDate(date)}`;
 }
 function formatFullDate(value) {
   return new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(value));
 }
+function readNoteDrafts() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(NOTE_DRAFT_KEY) || "null");
+    return parsed && typeof parsed === "object" ? parsed : { inline: null, modal: null };
+  } catch { return { inline: null, modal: null }; }
+}
+function writeNoteDrafts(drafts) {
+  if (!drafts?.inline && !drafts?.modal) localStorage.removeItem(NOTE_DRAFT_KEY);
+  else localStorage.setItem(NOTE_DRAFT_KEY, JSON.stringify(drafts));
+}
+function readPendingSyncIds() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(NOTE_PENDING_SYNC_KEY) || "[]");
+    return Array.isArray(parsed) ? parsed : [];
+  } catch { return []; }
+}
+function markPendingSync(id) {
+  if (!id) return;
+  const next = [...new Set([...readPendingSyncIds(), id])];
+  localStorage.setItem(NOTE_PENDING_SYNC_KEY, JSON.stringify(next));
+}
+function clearPendingSync(id) {
+  const next = readPendingSyncIds().filter((item) => item !== id);
+  if (next.length) localStorage.setItem(NOTE_PENDING_SYNC_KEY, JSON.stringify(next));
+  else localStorage.removeItem(NOTE_PENDING_SYNC_KEY);
+}
+function syncNoteDraftsSnapshot() {
+  const drafts = readNoteDrafts();
+  const cleanInline = sanitizeNoteHtml(inlineNoteDraft);
+  drafts.inline = hasNoteContent(cleanInline) ? { html: cleanInline, tags: [...inlineNoteTags], updatedAt: new Date().toISOString() } : null;
+  const entryModalOpen = !document.getElementById("entry-modal").hidden && activeModalNoteState;
+  if (entryModalOpen) {
+    const modalEditor = document.querySelector("#modal-note-content");
+    const cleanModal = sanitizeNoteHtml(modalEditor?.innerHTML || "");
+    const modalTags = selectedNoteTags("note-tag-picker");
+    const changed = activeModalNoteState.isNew
+      ? hasNoteContent(cleanModal)
+      : (cleanModal !== activeModalNoteState.originalHtml || JSON.stringify(modalTags) !== JSON.stringify(activeModalNoteState.originalTags));
+    drafts.modal = changed && hasNoteContent(cleanModal)
+      ? { id: activeModalNoteState.id, isNew: activeModalNoteState.isNew, html: cleanModal, tags: modalTags, updatedAt: new Date().toISOString() }
+      : null;
+  } else {
+    drafts.modal = null;
+  }
+  writeNoteDrafts(drafts);
+}
+function ensureDraftTagAvailable() {
+  if (noteTags.includes(DRAFT_NOTE_TAG)) return;
+  noteTags = normalizeNoteTags([...noteTags, DRAFT_NOTE_TAG]);
+  persistNoteTagsLocal();
+  void saveNoteTagsRemote();
+}
+function closeMobileSidebar() {
+  document.querySelector("#sidebar")?.classList.remove("open");
+  document.body.classList.remove("sidebar-open");
+}
 function showModal(id) { document.getElementById(id).hidden = false; }
-function closeModal(id) { document.getElementById(id).hidden = true; }
+function closeModal(id) {
+  if (id === "entry-modal" && activeModalNoteState && !document.getElementById(id).hidden) {
+    void exitEntryModal();
+    return;
+  }
+  document.getElementById(id).hidden = true;
+}
 function rowToEntry(row) { return { id: row.id, kind: row.kind, title: row.title, content: row.content || "", tags: row.tags || [], data: row.data || {}, createdAt: row.created_at, updatedAt: row.updated_at }; }
 function entryToRow(entry) { return { id: entry.id, user_id: session.user.id, kind: entry.kind, title: entry.title, content: entry.content, tags: entry.tags, data: entry.data, created_at: entry.createdAt, updated_at: entry.updatedAt }; }
 async function saveRemote(entry) {
@@ -920,30 +1299,157 @@ async function deleteRemote(id) {
   if (error) { setSyncLabel("同步失败", "error"); showToast(`删除云端记录失败：${error.message}`); }
   else setSyncLabel("已同步");
 }
-async function saveNoteRecord(text, tags, id = "") {
-  const body = String(text || "").trim();
-  if (!body) return;
+function buildNoteHistory(old, cleanHtml, finalTags, now, action) {
+  const snapshot = { savedAt: now, action, content: cleanHtml, richText: true, tags: [...finalTags] };
+  if (!old) return [snapshot];
+  const base = noteHistorySnapshots(old).map((item) => ({ ...item }));
+  const latest = base[base.length - 1];
+  const sameAsLatest = latest && sanitizeNoteHtml(latest.content || "") === cleanHtml && JSON.stringify(latest.tags || []) === JSON.stringify(finalTags);
+  if (sameAsLatest) return base;
+  const next = [...base, snapshot];
+  return next.length > 50 ? [next[0], ...next.slice(-49)] : next;
+}
+async function saveNoteRecord(htmlOrText, tags = [], id = "", { isDraft = false, silent = false, skipDomUpdate = false, immediatePersist = false, historyAction = "" } = {}) {
+  const cleanHtml = sanitizeNoteHtml(htmlOrText);
+  if (!hasNoteContent(cleanHtml)) return null;
+  if (isDraft) ensureDraftTagAvailable();
   const old = entries.find((entry) => entry.id === id);
   const now = new Date().toISOString();
-  const entry = { id: old?.id || crypto.randomUUID(), kind: "notes", title: makeNoteTitle(body, now), content: body, tags: tags.length ? tags : [DEFAULT_NOTE_TAG], data: old?.data || {}, createdAt: old?.createdAt || now, updatedAt: now };
+  const finalTags = isDraft
+    ? [...new Set([...(tags || []).filter((tag) => tag !== DEFAULT_NOTE_TAG), DRAFT_NOTE_TAG])]
+    : ((tags || []).length ? [...tags] : [DEFAULT_NOTE_TAG]);
+  const action = historyAction || (old ? "edit" : (isDraft ? "draft" : "create"));
+  const history = buildNoteHistory(old, cleanHtml, finalTags, now, action);
+  const entry = {
+    id: old?.id || crypto.randomUUID(),
+    kind: "notes",
+    title: makeNoteTitle(cleanHtml, now),
+    content: cleanHtml,
+    tags: finalTags,
+    data: { ...(old?.data || {}), richText: true, history },
+    createdAt: old?.createdAt || now,
+    updatedAt: now
+  };
   const index = entries.findIndex((item) => item.id === entry.id);
   if (index >= 0) entries[index] = entry; else entries.unshift(entry);
-  inlineNoteDraft = ""; inlineNoteTags = [];
-  closeModal("entry-modal");
-  if (currentView === "notes") {
-    const list = document.querySelector(".notes-list");
-    if (list) {
-      const oldCard = list.querySelector(`[data-edit="${CSS.escape(entry.id)}"]`);
-      const cardElement = document.createElement("div"); cardElement.innerHTML = noteCard(entry);
-      const nextCard = cardElement.firstElementChild;
-      if (oldCard) oldCard.replaceWith(nextCard); else { list.querySelector(".note-empty")?.remove(); list.prepend(nextCard); }
-      bindEntryCardEdit(nextCard);
+  if (!id) {
+    inlineNoteDraft = "";
+    inlineNoteTags = [];
+  }
+  activeModalNoteState = null;
+  if (!skipDomUpdate) {
+    document.getElementById("entry-modal").hidden = true;
+    if (currentView === "notes") {
+      const list = document.querySelector(".notes-list");
+      if (list) {
+        const oldCard = list.querySelector(`[data-note-card="${CSS.escape(entry.id)}"]`);
+        const cardElement = document.createElement("div"); cardElement.innerHTML = noteCard(entry);
+        const nextCard = cardElement.firstElementChild;
+        if (oldCard) oldCard.replaceWith(nextCard); else { list.querySelector(".note-empty")?.remove(); list.prepend(nextCard); }
+        bindNoteCardEdit(nextCard);
+      }
+      if (!id) {
+        const inlineEditor = document.querySelector("#inline-note-content");
+        if (inlineEditor) { inlineEditor.innerHTML = ""; renderNoteTagPicker([], "note-tag-picker-inline"); }
+      }
+      updateCounts();
+    } else render();
+  }
+  syncNoteDraftsSnapshot();
+  if (immediatePersist) persistLocal(); else schedulePersistLocal();
+  if (!silent) showToast(isDraft ? `未保存小记已自动存为「${DRAFT_NOTE_TAG}」` : old ? "小记已保存" : "小记已保存");
+  if (cloud && session) {
+    markPendingSync(entry.id);
+    void saveRemote(entry).then((ok) => { if (ok) clearPendingSync(entry.id); });
+  }
+  return entry;
+}
+async function flushInlineNoteDraftAsDraft() {
+  const cleanHtml = sanitizeNoteHtml(inlineNoteDraft);
+  if (!hasNoteContent(cleanHtml)) return;
+  const tags = [...inlineNoteTags];
+  inlineNoteDraft = "";
+  inlineNoteTags = [];
+  await saveNoteRecord(cleanHtml, tags, "", { isDraft: true, skipDomUpdate: true, immediatePersist: true });
+}
+async function exitEntryModal() {
+  const modal = document.getElementById("entry-modal");
+  const state = activeModalNoteState;
+  activeModalNoteState = null;
+  modal.hidden = true;
+  if (!state) return;
+  const modalEditor = document.querySelector("#modal-note-content");
+  const cleanHtml = sanitizeNoteHtml(modalEditor?.innerHTML || "");
+  const tags = selectedNoteTags("note-tag-picker");
+  if (state.isNew) {
+    if (hasNoteContent(cleanHtml)) {
+      await saveNoteRecord(cleanHtml, tags, "", { isDraft: true, immediatePersist: true });
+    } else {
+      syncNoteDraftsSnapshot();
     }
-    const composer = document.querySelector("#inline-note-form");
-    if (composer) { composer.elements.content.value = ""; renderNoteTagPicker([], "note-tag-picker-inline"); }
-  } else render();
-  schedulePersistLocal(); showToast("小记已保存");
-  void saveRemote(entry);
+    return;
+  }
+  const changed = cleanHtml !== state.originalHtml || JSON.stringify(tags) !== JSON.stringify(state.originalTags);
+  if (changed) {
+    if (hasNoteContent(cleanHtml)) {
+      await saveNoteRecord(cleanHtml, tags, state.id, { isDraft: false, silent: true, immediatePersist: true });
+      showToast("小记已自动保存");
+    } else {
+      showToast("内容为空，已保留原小记");
+    }
+  }
+  syncNoteDraftsSnapshot();
+}
+function flushNotesOnExit() {
+  const modal = document.getElementById("entry-modal");
+  if (activeModalNoteState && modal && !modal.hidden) {
+    const modalEditor = document.querySelector("#modal-note-content");
+    const cleanHtml = sanitizeNoteHtml(modalEditor?.innerHTML || "");
+    const tags = selectedNoteTags("note-tag-picker");
+    const state = activeModalNoteState;
+    activeModalNoteState = null;
+    if (state.isNew && hasNoteContent(cleanHtml)) {
+      void saveNoteRecord(cleanHtml, tags, "", { isDraft: true, silent: true, skipDomUpdate: true, immediatePersist: true });
+    } else if (!state.isNew && hasNoteContent(cleanHtml)) {
+      const changed = cleanHtml !== state.originalHtml || JSON.stringify(tags) !== JSON.stringify(state.originalTags);
+      if (changed) void saveNoteRecord(cleanHtml, tags, state.id, { isDraft: false, silent: true, skipDomUpdate: true, immediatePersist: true });
+    }
+  }
+  const cleanInline = sanitizeNoteHtml(inlineNoteDraft);
+  if (hasNoteContent(cleanInline)) {
+    const tags = [...inlineNoteTags];
+    inlineNoteDraft = "";
+    inlineNoteTags = [];
+    void saveNoteRecord(cleanInline, tags, "", { isDraft: true, silent: true, skipDomUpdate: true, immediatePersist: true });
+  }
+  writeNoteDrafts({ inline: null, modal: null });
+}
+async function recoverInterruptedNoteDrafts() {
+  const drafts = readNoteDrafts();
+  let recovered = 0;
+  if (drafts.modal && hasNoteContent(drafts.modal.html)) {
+    const saved = await saveNoteRecord(drafts.modal.html, drafts.modal.tags || [], drafts.modal.id || "", {
+      isDraft: Boolean(drafts.modal.isNew),
+      silent: true,
+      skipDomUpdate: true,
+      immediatePersist: true
+    });
+    if (saved) recovered += 1;
+  }
+  if (drafts.inline && hasNoteContent(drafts.inline.html)) {
+    const saved = await saveNoteRecord(drafts.inline.html, drafts.inline.tags || [], "", {
+      isDraft: true,
+      silent: true,
+      skipDomUpdate: true,
+      immediatePersist: true
+    });
+    if (saved) recovered += 1;
+  }
+  writeNoteDrafts({ inline: null, modal: null });
+  if (recovered) {
+    render();
+    showToast(`已自动恢复并保存 ${recovered} 条未完成小记`);
+  }
 }
 async function saveNoteTagsRemote() {
   persistNoteTagsLocal();
@@ -972,7 +1478,10 @@ form.addEventListener("submit", async (event) => {
   const old = entries.find((entry) => entry.id === form.elements.id.value);
   const kind = old?.kind || (currentView === "home" ? "notes" : currentView);
   if (kind === "notes") {
-    await saveNoteRecord(form.elements.content.value, selectedNoteTags(), old?.id || "");
+    const modalEditor = document.querySelector("#modal-note-content");
+    const html = modalEditor?.innerHTML || "";
+    if (!hasNoteContent(html)) { showToast("请先输入小记内容"); modalEditor?.focus(); return; }
+    await saveNoteRecord(html, selectedNoteTags(), old?.id || "");
     return;
   }
   const id = old?.id || crypto.randomUUID();
@@ -982,19 +1491,345 @@ form.addEventListener("submit", async (event) => {
   if (kind === "skills") data.progress = Number(form.elements.progress.value || 0);
   if (kind === "assets") { data.category = form.elements.category.value.trim(); data.value = Number(form.elements.value.value || 0); data.currency = form.elements.currency.value; }
   if (kind === "novels") { data.project = form.elements.project.value.trim(); data.chapter = form.elements.chapter.value.trim() || "正文"; }
-  const noteSelection = selectedNoteTags();
-  const entry = { id, kind, title: kind === "notes" ? makeNoteTitle(body, now) : form.elements.title.value.trim(), content: body, tags: kind === "notes" ? (noteSelection.length ? noteSelection : [DEFAULT_NOTE_TAG]) : form.elements.tags.value.split(",").map((tag) => tag.trim()).filter(Boolean), data, createdAt: old?.createdAt || now, updatedAt: now };
+  const entry = { id, kind, title: form.elements.title.value.trim(), content: body, tags: form.elements.tags.value.split(",").map((tag) => tag.trim()).filter(Boolean), data, createdAt: old?.createdAt || now, updatedAt: now };
   const index = entries.findIndex((item) => item.id === id);
   if (index >= 0) entries[index] = entry; else entries.unshift(entry);
   persistLocal(); render(); closeModal("entry-modal"); showToast("已保存到你的空间");
   if (cloud && session) await saveRemote(entry);
 });
-document.querySelector("#delete-entry").addEventListener("click", async (event) => {
-  const id = event.currentTarget.dataset.entryId;
+async function deleteEntryById(id, { skipConfirm = false, permanent = false } = {}) {
   const entry = entries.find((item) => item.id === id);
-  if (!entry || !window.confirm(`删除「${entry.title}」？此操作无法撤销。`)) return;
-  entries = entries.filter((item) => item.id !== id); persistLocal(); render(); closeModal("entry-modal"); showToast("记录已删除");
+  if (!entry) return false;
+  if (!skipConfirm && !window.confirm(`删除「${entry.title || "这条小记"}」？此操作无法撤销。`)) return false;
+  activeModalNoteState = null;
+  if (entry.kind === "notes" && !permanent && !entry.data?.trashedAt) {
+    const now = new Date().toISOString();
+    entry.data = { ...(entry.data || {}), trashedAt: now };
+    entry.updatedAt = now;
+    persistLocal();
+    syncNoteDraftsSnapshot();
+    if (!document.getElementById("entry-modal").hidden) document.getElementById("entry-modal").hidden = true;
+    render();
+    showToast("已移入小记回收箱");
+    if (cloud && session) {
+      markPendingSync(entry.id);
+      void saveRemote(entry).then((ok) => { if (ok) clearPendingSync(entry.id); });
+    }
+    return true;
+  }
+  clearPendingSync(id);
+  entries = entries.filter((item) => item.id !== id);
+  persistLocal();
+  syncNoteDraftsSnapshot();
+  if (!document.getElementById("entry-modal").hidden) document.getElementById("entry-modal").hidden = true;
+  render();
+  showToast("记录已彻底删除");
   await deleteRemote(id);
+  return true;
+}
+function renderNoteTrashList() {
+  const list = trashedNotes();
+  const container = document.querySelector("#note-trash-list");
+  const emptyBtn = document.querySelector("#note-trash-empty-btn");
+  document.querySelector("#note-trash-subtitle").textContent = list.length ? `共 ${list.length} 条已删除小记` : "已删除小记";
+  emptyBtn.hidden = !list.length;
+  if (!list.length) {
+    container.innerHTML = `<div class="note-trash-empty">回收箱是空的。删除的小记会暂时保存在这里，可随时恢复或彻底删除。</div>`;
+    return;
+  }
+  container.innerHTML = list.map((entry) => {
+    const bodyHtml = noteDisplayHtml(entry) || esc(entry.title || "");
+    const tagsHtml = (entry.tags || []).map((tag) => `<i class="tag">${esc(tag)}</i>`).join("");
+    return `<article class="note-history-item"><div class="note-history-head"><span class="note-history-badge">删除于<small>${formatFullDate(entry.data.trashedAt)}</small></span><div class="note-trash-actions"><button type="button" class="note-history-restore" data-trash-restore="${esc(entry.id)}">恢复</button><button type="button" class="note-card-action danger" data-trash-delete="${esc(entry.id)}">彻底删除</button></div></div><div class="note-history-body note-card-body">${bodyHtml}</div>${tagsHtml ? `<div class="note-history-tags">${tagsHtml}</div>` : ""}</article>`;
+  }).join("");
+  container.querySelectorAll("[data-trash-restore]").forEach((btn) => {
+    btn.addEventListener("click", () => { void restoreTrashedNote(btn.dataset.trashRestore); });
+  });
+  container.querySelectorAll("[data-trash-delete]").forEach((btn) => {
+    btn.addEventListener("click", () => { void permanentlyDeleteNote(btn.dataset.trashDelete); });
+  });
+}
+function openNoteTrashModal() {
+  renderNoteTrashList();
+  showModal("note-trash-modal");
+}
+async function restoreTrashedNote(id) {
+  const entry = entries.find((item) => item.id === id && item.kind === "notes");
+  if (!entry) return;
+  const nextData = { ...(entry.data || {}) };
+  delete nextData.trashedAt;
+  entry.data = nextData;
+  entry.updatedAt = new Date().toISOString();
+  persistLocal();
+  render();
+  renderNoteTrashList();
+  showToast("小记已恢复");
+  if (cloud && session) {
+    markPendingSync(entry.id);
+    void saveRemote(entry).then((ok) => { if (ok) clearPendingSync(entry.id); });
+  }
+}
+async function permanentlyDeleteNote(id) {
+  await deleteEntryById(id, { skipConfirm: true, permanent: true });
+  renderNoteTrashList();
+}
+document.querySelector("#note-trash-empty-btn").addEventListener("click", async () => {
+  const list = trashedNotes();
+  if (!list.length || !window.confirm(`确定彻底清空回收箱中的 ${list.length} 条小记？此操作无法撤销。`)) return;
+  for (const item of list) {
+    clearPendingSync(item.id);
+  }
+  const trashIds = new Set(list.map((item) => item.id));
+  entries = entries.filter((item) => !trashIds.has(item.id));
+  persistLocal();
+  render();
+  renderNoteTrashList();
+  showToast("小记回收箱已清空");
+  for (const id of trashIds) {
+    await deleteRemote(id);
+  }
+});
+async function flushActiveModalNoteEdits(id) {
+  if (document.getElementById("entry-modal").hidden || !activeModalNoteState || activeModalNoteState.id !== id) return;
+  const modalEditor = document.querySelector("#modal-note-content");
+  const cleanHtml = sanitizeNoteHtml(modalEditor?.innerHTML || "");
+  const tags = selectedNoteTags("note-tag-picker");
+  const changed = cleanHtml !== activeModalNoteState.originalHtml || JSON.stringify(tags) !== JSON.stringify(activeModalNoteState.originalTags);
+  if (changed && hasNoteContent(cleanHtml)) {
+    await saveNoteRecord(cleanHtml, tags, id, { isDraft: false, silent: true, skipDomUpdate: true, immediatePersist: true });
+  }
+}
+/**
+ * 判断小记是否仅由单一类型的列表（纯有序列表 <ol> 或纯无序列表 <ul>）构成。
+ * - 若只存在一种列表且列表外无非空文本，则将每一行 <li> 拆分为一条子任务；
+ * - 若为纯文本、文本与列表混排、或序号列表与圆点列表混排，则返回 null，按单条待办处理。
+ */
+function parseNoteListForTodo(entry) {
+  const html = noteDisplayHtml(entry);
+  if (!html) return null;
+  const parsed = new DOMParser().parseFromString(`<div>${html}</div>`, "text/html");
+  const root = parsed.body.firstElementChild;
+  if (!root) return null;
+
+  const olCount = root.querySelectorAll("ol").length;
+  const ulCount = root.querySelectorAll("ul").length;
+  // 必须严格只有一种列表类型（不能同时出现 ol 和 ul，也不能都没有）
+  if ((olCount > 0 && ulCount > 0) || (olCount === 0 && ulCount === 0)) return null;
+
+  // 检查列表之外是否存在非空文本（忽略纯空白和换行标签），防止“文本+列表混排”被误拆
+  const clone = root.cloneNode(true);
+  clone.querySelectorAll("ol, ul").forEach((listEl) => listEl.remove());
+  const outsideText = (clone.textContent || "").replace(/\u200B/g, "").trim();
+  if (outsideText) return null;
+
+  const items = [...root.querySelectorAll("li")]
+    .map((li) => (li.textContent || "").replace(/\u200B/g, "").trim())
+    .filter(Boolean);
+  return items.length ? items : null;
+}
+
+let pendingNoteAction = null;
+
+function syncNoteActionDefaultButton() {
+  const isDefaultOn = localStorage.getItem(NOTE_DELETE_AFTER_CONVERT_KEY) === "true";
+  const btn = document.querySelector("#note-action-default-toggle");
+  if (!btn) return;
+  btn.textContent = isDefaultOn ? "默认：删除" : "默认：不删除";
+  btn.classList.toggle("is-on", isDefaultOn);
+}
+
+async function openNoteActionModal(action, id) {
+  await flushActiveModalNoteEdits(id);
+  const entry = entries.find((item) => item.id === id);
+  if (!entry) return;
+  if (!document.getElementById("entry-modal").hidden) {
+    activeModalNoteState = null;
+    document.getElementById("entry-modal").hidden = true;
+  }
+  pendingNoteAction = { action, id };
+  const eyebrowEl = document.querySelector("#note-action-eyebrow");
+  const titleEl = document.querySelector("#note-action-title");
+  const descEl = document.querySelector("#note-action-desc");
+  const deleteWrap = document.querySelector("#note-action-delete-wrap");
+  const deleteCheckbox = document.querySelector("#note-action-delete-original");
+  const confirmBtn = document.querySelector("#note-action-confirm");
+
+  deleteCheckbox.checked = localStorage.getItem(NOTE_DELETE_AFTER_CONVERT_KEY) === "true";
+  syncNoteActionDefaultButton();
+
+  if (action === "to-todo") {
+    const listItems = parseNoteListForTodo(entry);
+    eyebrowEl.textContent = "小记转化";
+    titleEl.textContent = "转为待办";
+    descEl.textContent = listItems
+      ? `检测到纯列表格式，将新建总待办「小记转化（${listItems.length}项）」并拆分为 ${listItems.length} 条分待办，放入收集箱。`
+      : "将把这条小记转为收集箱中的 1 条待办。";
+    deleteWrap.hidden = false;
+    confirmBtn.textContent = "确认转为待办";
+    confirmBtn.className = "button primary";
+  } else if (action === "to-knowledge") {
+    eyebrowEl.textContent = "小记转化";
+    titleEl.textContent = "转为知识库";
+    descEl.textContent = "将把这条小记的正文与标签保存到知识库。";
+    deleteWrap.hidden = false;
+    confirmBtn.textContent = "确认转为知识库";
+    confirmBtn.className = "button primary";
+  } else {
+    eyebrowEl.textContent = entry.kind === "notes" ? "移入回收箱" : "删除确认";
+    titleEl.textContent = entry.kind === "notes" ? "删除这条小记" : `删除「${entry.title || "这条记录"}」`;
+    descEl.textContent = entry.kind === "notes"
+      ? "删除后将移入小记回收箱，可在回收箱中恢复或彻底删除。"
+      : "删除后将从本机与云端移除，此操作无法撤销。";
+    deleteWrap.hidden = true;
+    confirmBtn.textContent = entry.kind === "notes" ? "移入回收箱" : "确认删除";
+    confirmBtn.className = "button danger";
+  }
+  showModal("note-action-modal");
+}
+
+document.querySelector("#note-action-default-toggle").addEventListener("click", () => {
+  const nextDefault = localStorage.getItem(NOTE_DELETE_AFTER_CONVERT_KEY) !== "true";
+  localStorage.setItem(NOTE_DELETE_AFTER_CONVERT_KEY, String(nextDefault));
+  document.querySelector("#note-action-delete-original").checked = nextDefault;
+  syncNoteActionDefaultButton();
+  showToast(nextDefault ? "已设为默认删除原小记" : "已设为默认不删除原小记");
+});
+
+document.querySelector("#note-action-confirm").addEventListener("click", async () => {
+  const current = pendingNoteAction;
+  if (!current) return;
+  const deleteOriginal = Boolean(document.querySelector("#note-action-delete-original").checked);
+  pendingNoteAction = null;
+  closeModal("note-action-modal");
+  if (current.action === "delete") {
+    await deleteEntryById(current.id, { skipConfirm: true });
+  } else if (current.action === "to-todo") {
+    await convertNoteToTodo(current.id, { deleteOriginal });
+  } else if (current.action === "to-knowledge") {
+    await convertNoteToKnowledge(current.id, { deleteOriginal });
+  }
+});
+
+/**
+ * 将小记转为待办（放入收集箱）：
+ * - 单一类型列表：生成一个总待办「小记转化（N项）」，每行列表项作为分待办（subtasks）
+ * - 纯文本或混合格式：生成一条普通待办（首行为标题，其余为备注）
+ */
+async function convertNoteToTodo(id, { deleteOriginal = false } = {}) {
+  const entry = entries.find((item) => item.id === id && item.kind === "notes");
+  if (!entry) return;
+  const plain = notePlainText(entry.content, entry.data?.richText).trim();
+  if (!plain) { showToast("小记内容为空，无法转换"); return; }
+
+  const listItems = parseNoteListForTodo(entry);
+  const now = new Date().toISOString();
+  let title = "";
+  let contentText = "";
+  let subtasks = [];
+
+  if (listItems) {
+    title = `小记转化（${listItems.length}项）`;
+    subtasks = listItems.map((text) => ({ id: crypto.randomUUID(), title: text.slice(0, 160), completed: false }));
+  } else {
+    const lines = plain.split(/\n+/).map((line) => line.trim()).filter(Boolean);
+    title = (lines[0] || plain).slice(0, 120);
+    contentText = lines.length > 1 ? lines.slice(1).join("\n") : "";
+  }
+
+  const todoEntry = {
+    id: crypto.randomUUID(),
+    kind: "todos",
+    title,
+    content: contentText,
+    tags: [],
+    data: { entityType: "task", status: "pending", listId: TODO_INBOX_ID, tagId: "", dueStart: "", dueEnd: "", remindAt: "", subtasks, fromNoteId: entry.id },
+    createdAt: now,
+    updatedAt: now
+  };
+  entries.unshift(todoEntry);
+  persistLocal();
+  render();
+  if (cloud && session) await saveRemote(todoEntry);
+  const convertedLabel = listItems ? `已转为待办（含 ${listItems.length} 条分待办）` : "已转为待办（收集箱）";
+  if (deleteOriginal) {
+    await deleteEntryById(entry.id, { skipConfirm: true });
+  }
+  showToast(convertedLabel);
+}
+async function convertNoteToKnowledge(id, { deleteOriginal = false } = {}) {
+  const entry = entries.find((item) => item.id === id && item.kind === "notes");
+  if (!entry) return;
+  const plain = notePlainText(entry.content, entry.data?.richText).trim();
+  if (!plain) { showToast("小记内容为空，无法转换"); return; }
+  const now = new Date().toISOString();
+  const knowledgeEntry = {
+    id: crypto.randomUUID(),
+    kind: "knowledge",
+    title: makeNoteTitle(entry.content, entry.createdAt || now),
+    content: plain,
+    tags: [...(entry.tags || [])],
+    data: { fromNoteId: entry.id },
+    createdAt: now,
+    updatedAt: now
+  };
+  entries.unshift(knowledgeEntry);
+  persistLocal();
+  render();
+  if (cloud && session) await saveRemote(knowledgeEntry);
+  if (deleteOriginal) {
+    await deleteEntryById(entry.id, { skipConfirm: true });
+  }
+  showToast("已转为知识库条目");
+}
+function openNoteHistory(id) {
+  const entry = entries.find((item) => item.id === id && item.kind === "notes");
+  if (!entry) return;
+  const history = noteHistorySnapshots(entry);
+  const actionLabels = { create: "首次建立", draft: "首次草稿", edit: "修改后", restore: "恢复版本" };
+  document.querySelector("#note-history-subtitle").textContent = `共 ${history.length} 个版本`;
+  document.querySelector("#note-history-title").textContent = "小记历史版本";
+  const list = document.querySelector("#note-history-list");
+  list.innerHTML = [...history].map((item, idx) => ({ item, idx })).reverse().map(({ item, idx }) => {
+    const isLatest = idx === history.length - 1;
+    const label = idx === 0 ? "首次建立" : (actionLabels[item.action] || "修改后");
+    const bodyHtml = sanitizeNoteHtml(item.content || "") || esc(notePlainText(item.content || "", true));
+    const tagsHtml = (item.tags || []).map((tag) => `<i class="tag">${esc(tag)}</i>`).join("");
+    return `<article class="note-history-item"><div class="note-history-head"><span class="note-history-badge">第 ${idx + 1} 版 · ${label}${isLatest ? "（当前）" : ""}<small>${formatFullDate(item.savedAt)}</small></span>${isLatest ? "" : `<button type="button" class="note-history-restore" data-restore-note="${esc(entry.id)}" data-restore-index="${idx}">恢复此版本</button>`}</div><div class="note-history-body note-card-body">${bodyHtml}</div>${tagsHtml ? `<div class="note-history-tags">${tagsHtml}</div>` : ""}</article>`;
+  }).join("");
+  list.querySelectorAll("[data-restore-note]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const noteId = button.dataset.restoreNote;
+      const versionIndex = Number(button.dataset.restoreIndex);
+      await restoreNoteVersion(noteId, versionIndex);
+    });
+  });
+  showModal("note-history-modal");
+}
+async function restoreNoteVersion(noteId, versionIndex) {
+  const entry = entries.find((item) => item.id === noteId && item.kind === "notes");
+  if (!entry) return;
+  const history = noteHistorySnapshots(entry);
+  const target = history[versionIndex];
+  if (!target) return;
+  await saveNoteRecord(target.content || "", target.tags || [], entry.id, { isDraft: false, silent: true, immediatePersist: true, historyAction: "restore" });
+  closeModal("note-history-modal");
+  showToast(`已恢复到第 ${versionIndex + 1} 版`);
+}
+document.querySelector("#delete-entry").addEventListener("click", (event) => {
+  void openNoteActionModal("delete", event.currentTarget.dataset.entryId);
+});
+document.querySelector("#note-history-button").addEventListener("click", async (event) => {
+  const id = event.currentTarget.dataset.entryId;
+  await flushActiveModalNoteEdits(id);
+  activeModalNoteState = null;
+  document.getElementById("entry-modal").hidden = true;
+  openNoteHistory(id);
+});
+document.querySelector("#note-to-todo-button").addEventListener("click", (event) => {
+  void openNoteActionModal("to-todo", event.currentTarget.dataset.entryId);
+});
+document.querySelector("#note-to-knowledge-button").addEventListener("click", (event) => {
+  void openNoteActionModal("to-knowledge", event.currentTarget.dataset.entryId);
 });
 document.querySelector("#mobile-note-add").addEventListener("click", () => openEntry(null, "notes"));
 document.querySelector("#tag-create-form").addEventListener("submit", async (event) => {
@@ -1009,18 +1844,122 @@ document.querySelector("#tag-create-form").addEventListener("submit", async (eve
 });
 form.elements.progress.addEventListener("input", () => { document.querySelector("#progress-value").textContent = `${form.elements.progress.value}%`; });
 
-document.querySelectorAll(".nav-item").forEach((item) => item.addEventListener("click", () => setView(item.dataset.view)));
+let suppressNextNavClick = false;
+
+function applyNavOrder() {
+  const nav = document.querySelector(".primary-nav");
+  if (!nav) return;
+  let savedOrder = [];
+  try { savedOrder = JSON.parse(localStorage.getItem(NAV_ORDER_KEY) || "[]"); } catch { savedOrder = []; }
+  if (!Array.isArray(savedOrder) || !savedOrder.length) return;
+  const itemsByView = new Map([...nav.querySelectorAll(".nav-item")].map((el) => [el.dataset.view, el]));
+  savedOrder.forEach((view) => {
+    const el = itemsByView.get(view);
+    if (el) nav.appendChild(el);
+  });
+}
+
+function saveNavOrderFromDom(nav) {
+  const order = [...nav.querySelectorAll(".nav-item")].map((el) => el.dataset.view).filter(Boolean);
+  localStorage.setItem(NAV_ORDER_KEY, JSON.stringify(order));
+}
+
+function bindNavReorder() {
+  const nav = document.querySelector(".primary-nav");
+  if (!nav) return;
+  let longPressTimer = 0;
+  let draggingItem = null;
+  let startX = 0;
+  let startY = 0;
+
+  const stopDragging = () => {
+    clearTimeout(longPressTimer);
+    longPressTimer = 0;
+    if (!draggingItem) return;
+    draggingItem.classList.remove("is-dragging");
+    nav.classList.remove("is-reordering");
+    saveNavOrderFromDom(nav);
+    draggingItem = null;
+    window.setTimeout(() => { suppressNextNavClick = false; }, 60);
+  };
+
+  nav.querySelectorAll(".nav-item").forEach((item) => {
+    item.addEventListener("pointerdown", (event) => {
+      if (event.button !== undefined && event.button !== 0) return;
+      startX = event.clientX;
+      startY = event.clientY;
+      clearTimeout(longPressTimer);
+      longPressTimer = window.setTimeout(() => {
+        draggingItem = item;
+        suppressNextNavClick = true;
+        item.classList.add("is-dragging");
+        nav.classList.add("is-reordering");
+      }, 320);
+    });
+  });
+
+  // 绑定在 window 上，避免 insertBefore 重排 DOM 节点后丢失 pointerup/pointercancel
+  window.addEventListener("pointermove", (event) => {
+    if (!draggingItem) {
+      if (longPressTimer && (Math.abs(event.clientX - startX) > 8 || Math.abs(event.clientY - startY) > 8)) {
+        clearTimeout(longPressTimer);
+        longPressTimer = 0;
+      }
+      return;
+    }
+    event.preventDefault();
+    const siblings = [...nav.querySelectorAll(".nav-item")].filter((el) => el !== draggingItem);
+    for (const sibling of siblings) {
+      const rect = sibling.getBoundingClientRect();
+      if (event.clientY >= rect.top && event.clientY <= rect.bottom) {
+        const insertAfter = event.clientY > rect.top + rect.height / 2;
+        const nextSibling = insertAfter ? sibling.nextSibling : sibling;
+        if (nextSibling !== draggingItem) {
+          nav.insertBefore(draggingItem, nextSibling);
+          saveNavOrderFromDom(nav);
+        }
+        break;
+      }
+    }
+  });
+  window.addEventListener("pointerup", stopDragging);
+  window.addEventListener("pointercancel", stopDragging);
+  document.addEventListener("touchmove", (event) => {
+    if (draggingItem) event.preventDefault();
+  }, { passive: false });
+}
+
+applyNavOrder();
+bindNavReorder();
+document.querySelectorAll(".nav-item").forEach((item) => item.addEventListener("click", (event) => {
+  if (suppressNextNavClick) { event.preventDefault(); return; }
+  setView(item.dataset.view);
+}));
 document.querySelector("#global-search").addEventListener("input", (event) => { searchQuery = event.target.value.trim(); render(); });
 document.querySelector("#global-search").addEventListener("keydown", (event) => { if (event.key === "Escape") { event.target.value = ""; searchQuery = ""; render(); } });
-document.addEventListener("keydown", (event) => { if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") { event.preventDefault(); document.querySelector("#global-search").focus(); } if (event.key === "Escape") { const openModal = document.querySelector(".modal-backdrop:not([hidden])"); if (openModal) closeModal(openModal.id); else if (novelFullscreen) { novelFullscreen = false; render(); } } });
+document.addEventListener("keydown", (event) => { if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") { event.preventDefault(); document.querySelector("#global-search").focus(); } if (event.key === "Escape") { closeAllNoteMenus(); const openModal = document.querySelector(".modal-backdrop:not([hidden])"); if (openModal) closeModal(openModal.id); else if (novelFullscreen) { novelFullscreen = false; render(); } } });
 document.querySelectorAll("[data-close]").forEach((el) => el.addEventListener("click", () => closeModal(el.dataset.close)));
 document.querySelectorAll(".modal-backdrop").forEach((el) => el.addEventListener("click", (event) => { if (event.target === el) closeModal(el.id); }));
-document.querySelector("#mobile-menu").addEventListener("click", () => document.querySelector("#sidebar").classList.toggle("open"));
-document.querySelector("#export-button").addEventListener("click", () => {
+const sidebarEl = document.querySelector("#sidebar");
+const mobileMenuButton = document.querySelector("#mobile-menu");
+mobileMenuButton.addEventListener("click", () => {
+  const isOpen = sidebarEl.classList.toggle("open");
+  document.body.classList.toggle("sidebar-open", isOpen);
+});
+document.querySelector(".brand")?.addEventListener("click", (event) => { event.preventDefault(); setView("home"); });
+document.addEventListener("click", (event) => {
+  if (!event.target.closest(".note-menu-wrap")) closeAllNoteMenus();
+  if (!sidebarEl.classList.contains("open")) return;
+  if (event.target.closest(".modal-backdrop")) return;
+  if (sidebarEl.contains(event.target) || mobileMenuButton.contains(event.target)) return;
+  closeMobileSidebar();
+});
+function exportBackupFile() {
   const preCloudEntries = JSON.parse(localStorage.getItem(PRE_CLOUD_KEY) || "[]");
   const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), entries, noteTags, preCloudEntries }, null, 2)], { type: "application/json" });
   const url = URL.createObjectURL(blob); const link = document.createElement("a"); link.href = url; link.download = `shipage-backup-${new Date().toISOString().slice(0, 10)}.json`; link.click(); URL.revokeObjectURL(url); showToast("备份文件已导出");
-});
+}
+document.querySelector("#export-button").addEventListener("click", exportBackupFile);
 
 function authUi() {
   const label = document.querySelector("#account-label");
@@ -1034,9 +1973,10 @@ function authUi() {
     document.querySelector("#privacy-copy").textContent = "你的内容已登录保护";
     setSyncLabel("已连接云端"); signout.hidden = false;
   } else {
+    const cloudCached = configured() && localStorage.getItem(MODE_KEY) === "cloud";
     label.textContent = "本地空间"; subtitle.textContent = configured() ? "点击连接云端同步" : "点击查看同步设置";
     document.querySelector("#privacy-copy").textContent = configured() ? "内容保存在当前设备" : "当前为本机保存模式";
-    setSyncLabel("本机保存"); signout.hidden = true;
+    setSyncLabel(cloudCached ? "正在连接云端…" : "本机保存", cloudCached ? "busy" : "ok"); signout.hidden = true;
   }
   document.querySelector("#auth-form").hidden = Boolean(session);
   passwordChange.hidden = !session;
@@ -1045,35 +1985,93 @@ function authUi() {
   document.querySelector("#auth-submit").disabled = !configured();
 }
 async function connectCloud() {
-  if (!configured()) return;
+  if (!configured()) { await recoverInterruptedNoteDrafts(); return; }
   try {
     supabaseModule ||= await import("https://esm.sh/@supabase/supabase-js@2");
     cloud = supabaseModule.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
     const { data } = await cloud.auth.getSession();
     if (data.session) await activateSession(data.session);
+    else await recoverInterruptedNoteDrafts();
     cloud.auth.onAuthStateChange((_event, newSession) => { if (newSession) activateSession(newSession); else { session = null; authUi(); } });
-  } catch (error) { showToast(`云端连接初始化失败：${error.message}`); }
+  } catch (error) {
+    showToast(`云端连接初始化失败：${error.message}`);
+    await recoverInterruptedNoteDrafts();
+  }
+}
+function mergePendingLocalEntries(localEntries) {
+  const pendingIds = new Set(readPendingSyncIds());
+  if (!pendingIds.size) return;
+  for (const localEntry of localEntries) {
+    if (!pendingIds.has(localEntry.id)) continue;
+    const remoteIndex = entries.findIndex((item) => item.id === localEntry.id);
+    const remote = remoteIndex >= 0 ? entries[remoteIndex] : null;
+    if (!remote || new Date(localEntry.updatedAt) > new Date(remote.updatedAt)) {
+      if (remoteIndex >= 0) entries[remoteIndex] = localEntry; else entries.unshift(localEntry);
+      void saveRemote(localEntry).then((ok) => { if (ok) clearPendingSync(localEntry.id); });
+    } else {
+      clearPendingSync(localEntry.id);
+    }
+  }
+}
+async function syncCloudEntries({ silent = false, includeTags = false } = {}) {
+  if (!cloud || !session) return false;
+  if (cloudSyncPromise) return cloudSyncPromise;
+  cloudSyncPromise = (async () => {
+    if (!silent) setSyncLabel("正在读取云端…", "busy");
+    const previousEntries = [...entries];
+    const { data, error } = await cloud.from("entries").select("*").order("updated_at", { ascending: false });
+    if (error) {
+      if (!silent) { setSyncLabel("读取失败", "error"); showToast(`云端读取失败：${error.message}`); }
+      return false;
+    }
+    const prevSnapshot = JSON.stringify(entries);
+    entries = (data || []).map(rowToEntry);
+    mergePendingLocalEntries(previousEntries);
+    persistLocal();
+    lastCloudSyncAt = Date.now();
+    if (includeTags) await loadNoteTagsRemote();
+    if (JSON.stringify(entries) !== prevSnapshot || !silent) render();
+    setSyncLabel("已同步");
+    return true;
+  })().finally(() => { cloudSyncPromise = null; });
+  return cloudSyncPromise;
+}
+async function subscribeCloudRealtime() {
+  if (!cloud || !session) return;
+  if (realtimeChannel && ["joined", "joining"].includes(realtimeChannel.state)) return;
+  if (realtimeChannel) { await cloud.removeChannel(realtimeChannel); realtimeChannel = null; }
+  realtimeChannel = cloud.channel(`entries-${session.user.id}`).on("postgres_changes", { event: "*", schema: "public", table: "entries", filter: `user_id=eq.${session.user.id}` }, async () => {
+    await syncCloudEntries({ silent: true });
+  }).on("postgres_changes", { event: "*", schema: "public", table: "user_settings", filter: `user_id=eq.${session.user.id}` }, async () => {
+    const selected = selectedNoteTags();
+    await loadNoteTagsRemote(); renderNoteTagPicker(selected); renderTagManager();
+  }).subscribe();
+}
+async function handleAppResume(force = false) {
+  if (!cloud || !session || document.visibilityState === "hidden") return;
+  const channelDead = !realtimeChannel || !["joined", "joining"].includes(realtimeChannel.state);
+  if (channelDead) await subscribeCloudRealtime();
+  if (force || channelDead || Date.now() - lastCloudSyncAt > 3000) {
+    await syncCloudEntries({ silent: true, includeTags: true });
+  }
 }
 async function activateSession(newSession) {
   const alreadyActive = session?.user?.id === newSession?.user?.id;
   session = newSession;
   authUi();
-  if (alreadyActive) return;
+  if (alreadyActive) {
+    await subscribeCloudRealtime();
+    return;
+  }
   if (passwordSetupPending) showModal("password-modal");
+  const wasCloud = localStorage.getItem(MODE_KEY) === "cloud";
   const localEntries = readLocal();
-  if (localEntries.length && localStorage.getItem(MODE_KEY) !== "cloud" && !localStorage.getItem(PRE_CLOUD_KEY)) localStorage.setItem(PRE_CLOUD_KEY, JSON.stringify(localEntries));
-  setSyncLabel("正在读取云端…", "busy");
-  const { data, error } = await cloud.from("entries").select("*").order("updated_at", { ascending: false });
-  if (error) { setSyncLabel("读取失败", "error"); showToast(`云端读取失败：${error.message}`); return; }
-  entries = (data || []).map(rowToEntry); persistLocal(); await loadNoteTagsRemote(); render(); setSyncLabel("已同步"); checkTodoReminders();
-  if (realtimeChannel) await cloud.removeChannel(realtimeChannel);
-  realtimeChannel = cloud.channel(`entries-${session.user.id}`).on("postgres_changes", { event: "*", schema: "public", table: "entries", filter: `user_id=eq.${session.user.id}` }, async () => {
-    const { data: fresh, error: reloadError } = await cloud.from("entries").select("*").order("updated_at", { ascending: false });
-    if (!reloadError) { entries = (fresh || []).map(rowToEntry); persistLocal(); render(); setSyncLabel("已同步"); }
-  }).on("postgres_changes", { event: "*", schema: "public", table: "user_settings", filter: `user_id=eq.${session.user.id}` }, async () => {
-    const selected = selectedNoteTags();
-    await loadNoteTagsRemote(); renderNoteTagPicker(selected); renderTagManager();
-  }).subscribe();
+  if (localEntries.length && !wasCloud && !localStorage.getItem(PRE_CLOUD_KEY)) localStorage.setItem(PRE_CLOUD_KEY, JSON.stringify(localEntries));
+  const ok = await syncCloudEntries({ includeTags: true });
+  if (!ok) return;
+  if (wasCloud) mergePendingLocalEntries(localEntries);
+  persistLocal(); await recoverInterruptedNoteDrafts(); render(); setSyncLabel("已同步"); checkTodoReminders();
+  await subscribeCloudRealtime();
 }
 document.querySelector("#account-button").addEventListener("click", () => { document.querySelector("#auth-error").textContent = ""; document.querySelector("#auth-title").textContent = session ? "云端账号" : "连接云端同步"; showModal("auth-modal"); });
 document.querySelector("#auth-form").addEventListener("submit", async (event) => {
@@ -1085,7 +2083,7 @@ document.querySelector("#auth-form").addEventListener("submit", async (event) =>
   if (error) { document.querySelector("#auth-error").textContent = error.message; return; }
   await activateSession(data.session); closeModal("auth-modal"); showToast("已连接云端，内容同步完成");
 });
-document.querySelector("#signout-button").addEventListener("click", async () => { if (!cloud) return; await cloud.auth.signOut(); session = null; entries = []; localStorage.removeItem(STORAGE_KEY); localStorage.setItem(MODE_KEY, "local"); render(); authUi(); closeModal("auth-modal"); showToast("已退出云端账号"); });
+document.querySelector("#signout-button").addEventListener("click", async () => { if (!cloud) return; await cloud.auth.signOut(); session = null; entries = []; inlineNoteDraft = ""; inlineNoteTags = []; activeModalNoteState = null; localStorage.removeItem(STORAGE_KEY); localStorage.removeItem(NOTE_DRAFT_KEY); localStorage.removeItem(NOTE_PENDING_SYNC_KEY); localStorage.setItem(MODE_KEY, "local"); render(); authUi(); closeModal("auth-modal"); showToast("已退出云端账号"); });
 document.querySelector("#password-change-button").addEventListener("click", () => { document.querySelector("#password-form").reset(); document.querySelector("#password-error").textContent = ""; showModal("password-modal"); });
 document.querySelector("#forgot-password").addEventListener("click", async () => {
   const email = document.querySelector("#auth-form").elements.email.value.trim();
@@ -1120,4 +2118,160 @@ document.querySelector("#password-form").addEventListener("submit", async (event
   closeModal("password-modal"); closeModal("auth-modal"); showToast("登录密码已设置");
 });
 
-authUi(); render(); checkTodoReminders(); window.setInterval(checkTodoReminders, 60_000); connectCloud();
+let latestUpdateManifest = null;
+
+/**
+ * 读取原生安卓外壳版本信息（仅在 Android WebView 注入 TianziAndroid 桥接时可用）。
+ */
+function getAndroidBridgeInfo() {
+  const bridge = window.TianziAndroid;
+  if (!bridge) return null;
+  try {
+    return {
+      bridge,
+      versionCode: Number(bridge.getAppVersionCode?.() || 0),
+      versionName: String(bridge.getAppVersionName?.() || "")
+    };
+  } catch {
+    return null;
+  }
+}
+
+function openSettingsModal() {
+  const androidInfo = getAndroidBridgeInfo();
+  const versionInfoEl = document.querySelector("#settings-version-info");
+  versionInfoEl.textContent = androidInfo?.versionName
+    ? `当前网页版本：${APP_WEB_VERSION} · 安卓外壳 v${androidInfo.versionName}`
+    : `当前网页版本：${APP_WEB_VERSION}`;
+  const defaultViewSelect = document.querySelector("#settings-default-view");
+  defaultViewSelect.value = names[localStorage.getItem(DEFAULT_VIEW_KEY)] ? localStorage.getItem(DEFAULT_VIEW_KEY) : "home";
+  document.querySelector("#settings-sync-now").disabled = !(cloud && session);
+  document.querySelector("#settings-update-box").hidden = true;
+  showModal("settings-modal");
+}
+
+async function checkAppUpdate() {
+  const button = document.querySelector("#check-update-button");
+  const box = document.querySelector("#settings-update-box");
+  const messageEl = document.querySelector("#settings-update-message");
+  const applyButton = document.querySelector("#apply-update-button");
+  const apkLink = document.querySelector("#download-apk-link");
+  button.disabled = true;
+  button.textContent = "检查中…";
+  applyButton.hidden = true;
+  apkLink.hidden = true;
+  try {
+    const response = await fetch(`./version.json?t=${Date.now()}`, { cache: "no-store" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const manifest = await response.json();
+    latestUpdateManifest = manifest;
+    const androidInfo = getAndroidBridgeInfo();
+    const hasWebUpdate = Boolean(manifest.webVersion && manifest.webVersion !== APP_WEB_VERSION);
+    const hasApkUpdate = Boolean(
+      androidInfo &&
+      Number(manifest.androidVersionCode || 0) > androidInfo.versionCode &&
+      manifest.androidApkUrl
+    );
+    box.hidden = false;
+    if (hasApkUpdate) {
+      messageEl.textContent = `发现新版安卓安装包 v${manifest.androidVersionName || manifest.androidVersionCode}${manifest.androidNotes ? `：${manifest.androidNotes}` : ""}`;
+      applyButton.hidden = false;
+      applyButton.textContent = "自动下载并更新 APK";
+      applyButton.dataset.updateMode = "apk";
+      apkLink.href = manifest.androidApkUrl;
+      apkLink.hidden = false;
+    } else if (hasWebUpdate) {
+      messageEl.textContent = `发现新版网页 v${manifest.webVersion}${manifest.webNotes ? `：${manifest.webNotes}` : ""}`;
+      applyButton.hidden = false;
+      applyButton.textContent = "立即更新网页";
+      applyButton.dataset.updateMode = "web";
+    } else {
+      messageEl.textContent = androidInfo?.versionName
+        ? `当前已是最新版本（网页 ${APP_WEB_VERSION} · 安卓 v${androidInfo.versionName}）。`
+        : `当前已是最新版本（${APP_WEB_VERSION}）。`;
+    }
+  } catch (error) {
+    box.hidden = false;
+    messageEl.textContent = `检查更新失败：${error?.message || "请检查网络连接"}`;
+  } finally {
+    button.disabled = false;
+    button.textContent = "检查更新";
+  }
+}
+
+async function applyLatestUpdate() {
+  const applyButton = document.querySelector("#apply-update-button");
+  const mode = applyButton.dataset.updateMode;
+  if (mode === "apk" && latestUpdateManifest?.androidApkUrl) {
+    const androidInfo = getAndroidBridgeInfo();
+    if (androidInfo?.bridge?.downloadAndInstallApk) {
+      const started = androidInfo.bridge.downloadAndInstallApk(
+        latestUpdateManifest.androidApkUrl,
+        `tianzi-${latestUpdateManifest.androidVersionName || latestUpdateManifest.androidVersionCode || "latest"}.apk`
+      );
+      showToast(started ? "已开始下载最新安装包，完成后将自动调起安装" : "下载未能启动，请点击“下载最新安装包”手动安装");
+      return;
+    }
+    window.open(latestUpdateManifest.androidApkUrl, "_blank", "noopener,noreferrer");
+    return;
+  }
+  applyButton.disabled = true;
+  applyButton.textContent = "正在更新…";
+  if ("caches" in window) {
+    try {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((key) => caches.delete(key)));
+    } catch {}
+  }
+  const url = new URL(window.location.href);
+  url.searchParams.set("_u", String(Date.now()));
+  window.location.replace(url.toString());
+}
+
+document.querySelector("#settings-button").addEventListener("click", openSettingsModal);
+document.querySelector("#check-update-button").addEventListener("click", () => { void checkAppUpdate(); });
+document.querySelector("#apply-update-button").addEventListener("click", () => { void applyLatestUpdate(); });
+document.querySelector("#settings-default-view").addEventListener("change", (event) => {
+  const value = names[event.target.value] ? event.target.value : "home";
+  localStorage.setItem(DEFAULT_VIEW_KEY, value);
+  showToast(`已设「${names[value]}」为默认启动页面`);
+});
+document.querySelector("#settings-sync-now").addEventListener("click", async () => {
+  if (!cloud || !session) { showToast("请先登录云端账号"); return; }
+  const ok = await syncCloudEntries({ includeTags: true });
+  showToast(ok ? "云端数据已同步" : "云端同步失败");
+});
+document.querySelector("#settings-manage-tags").addEventListener("click", () => {
+  closeModal("settings-modal");
+  openTagManager();
+});
+document.querySelector("#settings-note-trash").addEventListener("click", () => {
+  closeModal("settings-modal");
+  openNoteTrashModal();
+});
+document.querySelector("#settings-export-backup").addEventListener("click", exportBackupFile);
+document.querySelector("#settings-clear-cache").addEventListener("click", async () => {
+  if (cloud && session) {
+    if (!window.confirm("清理本地缓存后将立即从云端重新拉取数据，确定继续吗？")) return;
+    localStorage.removeItem(STORAGE_KEY);
+    localStorage.removeItem(NOTE_TAGS_KEY);
+    entries = [];
+    render();
+    await syncCloudEntries({ includeTags: true });
+    showToast("本地缓存已重建");
+    return;
+  }
+  if (!window.confirm("当前处于本机保存模式，清理缓存将移除本机记录。建议先导出 JSON 备份，确定清理吗？")) return;
+  localStorage.removeItem(STORAGE_KEY);
+  localStorage.removeItem(NOTE_TAGS_KEY);
+  localStorage.removeItem(NOTE_DRAFT_KEY);
+  entries = [];
+  noteTags = [...DEFAULT_NOTE_TAGS];
+  render();
+  showToast("本地缓存已清理");
+});
+
+document.body.classList.toggle("notes-view", currentView === "notes");
+document.querySelectorAll(".nav-item").forEach((item) => item.classList.toggle("active", item.dataset.view === currentView));
+document.querySelector("#crumb-current").textContent = names[currentView];
+authUi(); if (localStorage.getItem(MODE_KEY) !== "cloud") void recoverInterruptedNoteDrafts(); render(); checkTodoReminders(); window.setInterval(checkTodoReminders, 60_000); connectCloud();

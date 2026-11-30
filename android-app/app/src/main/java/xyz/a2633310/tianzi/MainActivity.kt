@@ -1,12 +1,21 @@
 package xyz.a2633310.tianzi
 
 import android.annotation.SuppressLint
+import android.app.DownloadManager
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.view.View
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -15,16 +24,57 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.ProgressBar
 import android.widget.Toast
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import java.io.File
 
 class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private lateinit var progressBar: ProgressBar
+    private var pendingDownloadId: Long = -1L
+    private var pendingApkFile: File? = null
+    private var downloadReceiverRegistered = false
+
+    private val downloadReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
+            if (id != pendingDownloadId || id == -1L) return
+            pendingDownloadId = -1L
+            val file = pendingApkFile
+            if (file != null && file.exists()) {
+                installApkFile(file)
+            } else {
+                Toast.makeText(this@MainActivity, "安装包下载未完成，请重试", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+        )
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+
+        val rootContainer = findViewById<View>(R.id.root_container)
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, windowInsets ->
+            val systemBars = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
+            view.setPadding(
+                systemBars.left,
+                systemBars.top,
+                systemBars.right,
+                maxOf(systemBars.bottom, ime.bottom)
+            )
+            WindowInsetsCompat.CONSUMED
+        }
 
         webView = findViewById(R.id.web_view)
         progressBar = findViewById(R.id.loading_progress)
@@ -46,6 +96,8 @@ class MainActivity : AppCompatActivity() {
             setAcceptCookie(true)
             setAcceptThirdPartyCookies(webView, true)
         }
+
+        webView.addJavascriptInterface(AndroidBridge(), "TianziAndroid")
 
         webView.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
@@ -118,11 +170,94 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (downloadReceiverRegistered) {
+            unregisterReceiver(downloadReceiver)
+            downloadReceiverRegistered = false
+        }
         if (::webView.isInitialized) {
             webView.stopLoading()
             webView.destroy()
         }
         super.onDestroy()
+    }
+
+    private fun installApkFile(file: File) {
+        try {
+            val contentUri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", file)
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(contentUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(installIntent)
+        } catch (_: Exception) {
+            Toast.makeText(this, "无法调起安装界面，请在系统设置中允许安装未知应用", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private inner class AndroidBridge {
+        @JavascriptInterface
+        fun getAppVersionName(): String {
+            return try {
+                val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+                } else {
+                    @Suppress("DEPRECATION")
+                    packageManager.getPackageInfo(packageName, 0)
+                }
+                info.versionName ?: "1.0"
+            } catch (_: Exception) {
+                "1.0"
+            }
+        }
+
+        @JavascriptInterface
+        fun getAppVersionCode(): Long {
+            return try {
+                val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+                } else {
+                    @Suppress("DEPRECATION")
+                    packageManager.getPackageInfo(packageName, 0)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
+            } catch (_: Exception) {
+                1L
+            }
+        }
+
+        @JavascriptInterface
+        fun downloadAndInstallApk(url: String, fileName: String?): Boolean {
+            val uri = try { Uri.parse(url) } catch (_: Exception) { return false }
+            val allowedHosts = setOf("2633310.xyz", "www.2633310.xyz", "github.com", "objects.githubusercontent.com")
+            if (uri.scheme != "https" || uri.host !in allowedHosts) return false
+
+            val safeName = (fileName ?: "tianzi-latest.apk").replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            val targetDir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: return false
+            val targetFile = File(targetDir, safeName)
+            if (targetFile.exists()) targetFile.delete()
+
+            val dm = getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager ?: return false
+            if (!downloadReceiverRegistered) {
+                ContextCompat.registerReceiver(
+                    this@MainActivity,
+                    downloadReceiver,
+                    IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE),
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
+                downloadReceiverRegistered = true
+            }
+
+            val request = DownloadManager.Request(uri).apply {
+                setTitle("天资更新包")
+                setDescription("正在下载最新版本…")
+                setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                setDestinationInExternalFilesDir(this@MainActivity, Environment.DIRECTORY_DOWNLOADS, safeName)
+                setMimeType("application/vnd.android.package-archive")
+            }
+            pendingApkFile = targetFile
+            pendingDownloadId = dm.enqueue(request)
+            return true
+        }
     }
 
     private companion object {
