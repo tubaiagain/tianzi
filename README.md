@@ -1,6 +1,6 @@
 # 天资 · 私人空间
 
-天资是一个以文字为主的个人知识与创作空间，提供知识库、小记、技能点、财产概览和小说创作。网页适配桌面和手机；登录 Supabase 后可在网页和安卓外壳之间同步云端记录。
+天资是一个以文字为主的个人知识与创作空间，提供知识库、小记、技能点、财产概览、小说创作和待办。网页适配桌面和手机；登录 Supabase 后可在网页和安卓外壳之间同步云端记录。
 
 ## 当前功能
 
@@ -9,6 +9,7 @@
 - **技能点：** 记录技能及掌握进度。
 - **财产管理：** 手动记录资产分类、估值和币种，不连接银行账户。
 - **小说创作：** 书架管理作品；作品内管理卷、章节、顺序和范围。章节正文自动保存，支持加粗和斜体。大纲、章纲、灵感可以作为项目素材管理。
+- **待办：** 位于工作空间导航末尾，可管理任务、清单及子任务；支持收集箱、回收站、智能日期视图、列表/日历/看板、拖动排期、中文相对日期快速输入和站内提醒。总览首页只显示今天到期的未完成任务。提醒仅在网站或安卓应用打开时检查，不提供关闭后的后台通知。
 - **备份：** 网页可导出 JSON，包含记录、小记标签和切换到云端前的本机记录快照。请定期下载并安全保存备份。
 
 ## 网页运行与发布
@@ -52,7 +53,7 @@ python -m http.server 8000
 ### 首次配置或更改数据库结构
 
 1. 在 Supabase 创建项目。
-2. 在 Supabase SQL Editor 执行 [`supabase/schema.sql`](./supabase/schema.sql)。它创建 `entries`、`user_settings`、RLS 策略、索引及 Realtime 发布配置。
+2. 在 Supabase SQL Editor 执行 [`supabase/schema.sql`](./supabase/schema.sql)。它创建或更新 `entries`、`user_settings`、RLS 策略、索引及 Realtime 发布配置。待办功能加入新记录类型后，已有 Supabase 项目也必须重新执行此脚本，才能云端保存待办。
 3. 在 Supabase Auth 中为自己创建或邀请登录账号，并按需要关闭公开注册。
 4. 在 `config.js` 中填写 Supabase Project URL 与网页端 **publishable key**。该文件被网页加载，不能放管理员密钥。
 5. 在 Supabase **Authentication → URL Configuration** 配置正式 **Site URL**（当前为 `https://2633310.xyz`），并允许正式域名作为 Redirect URL。若用 `www` 域名登录，也应配置对应网址；本机开发时按需保留 `http://127.0.0.1:8000/**` 和 `http://localhost:8000/**`。
@@ -76,7 +77,7 @@ python -m http.server 8000
 |---|---|
 | `id` | 记录 UUID |
 | `user_id` | 所属 Supabase 用户 |
-| `kind` | 业务类型：`knowledge`、`notes`、`skills`、`assets`、`novels` |
+| `kind` | 业务类型：`knowledge`、`notes`、`skills`、`assets`、`novels`、`todos` |
 | `title`、`content` | 标题与正文 |
 | `tags` | 标签数组 |
 | `data` | 各模块扩展字段（JSONB） |
@@ -85,6 +86,8 @@ python -m http.server 8000
 技能进度、财产分类/估值/币种，以及小说结构等模块字段保存在 `data` 中。小说仍使用 `kind = 'novels'`，并由 `data.entityType` 区分 `book`、`volume`、`chapter` 和 `reference`；关联与顺序使用 `bookId`、`volumeId`、`sortOrder`，章节名称和卷范围等字段也存于 `data`。参考素材可记录文字或网址及大纲/章纲/灵感栏目。旧小说章节即使没有 `entityType` 也按章节读取，并可按旧作品名归入书架，不应在升级时删除正文。
 
 小记标签配置保存在 `public.user_settings` 的 `note_tags` 数组中。`entries` 与 `user_settings` 都启用 RLS 并加入 Supabase Realtime。
+
+待办继续使用 `kind = 'todos'`：`data.entityType` 区分 `task`、`list` 和 `tag`。任务标题和描述分别存于 `title`、`content`；任务清单归属、单个标签归属、状态、截止时间、提醒时间、子任务和回收站时间存于 `data`。标签记录通过 `data.listId` 归属于各自清单；系统收集箱以固定 ID `inbox` 表示，不单独创建清单记录，收集箱的标签也通过待办标签记录同步。待办页面顶部可切换清单，侧栏按当前清单管理和筛选标签；总览只显示今日未完成任务。小记新增和任务完成先局部更新界面，再延后写入本机存储并在后台同步云端；页面关闭时会立即写入待保存的本机数据。新增 `tag` 业务记录仍使用现有 `entries` 表，不新增 Supabase 表；旧 Supabase 项目无需因标签功能执行额外 schema 迁移。若日后新增业务类型或变更表结构，仍须在 SQL Editor 重新执行 `supabase/schema.sql` 并遵循下方迁移说明。
 
 新增或变更数据库结构时，先更新 `supabase/schema.sql`，再在 Supabase SQL Editor 执行相应 SQL，并在 README 记录执行步骤和兼容影响。不要只改线上数据库而不更新项目脚本。
 

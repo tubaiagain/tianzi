@@ -5,8 +5,8 @@ const PRE_CLOUD_KEY = `${STORAGE_KEY}.pre-cloud`;
 const MODE_KEY = "shipage.mode.v1";
 const NOTE_TAGS_KEY = "tianzi.note-tags.v1";
 const DEFAULT_NOTE_TAG = "随笔";
-const names = { home: "总览", knowledge: "知识库", notes: "小记", skills: "技能点", assets: "财产管理", novels: "小说创作" };
-const symbols = { knowledge: "▤", notes: "✎", skills: "◈", assets: "◉", novels: "▧" };
+const names = { home: "总览", knowledge: "知识库", notes: "小记", skills: "技能点", assets: "财产管理", novels: "小说创作", todos: "待办" };
+const symbols = { knowledge: "▤", notes: "✎", skills: "◈", assets: "◉", novels: "▧", todos: "☑" };
 const descriptions = { knowledge: "收藏知识，让思考彼此连接。", notes: "随手记下正在发生的想法。", skills: "记录正在练习与掌握的能力。", assets: "轻量整理个人资产概览。", novels: "收纳故事、章节与灵感。" };
 const form = document.querySelector("#entry-form");
 const content = document.querySelector("#content");
@@ -37,6 +37,21 @@ let novelProjectCategory = "ideas";
 let novelDialogAction = "";
 let novelDialogId = "";
 let novelFullscreen = false;
+const TODO_INBOX_ID = "inbox";
+let todoView = "all";
+let todoListScope = "all";
+let todoTagFilterId = "";
+let todoMode = "list";
+let todoSort = "created";
+let todoWeekOffset = 0;
+let todoDialogAction = "";
+let todoDialogId = "";
+let todoQuickSubmitting = false;
+let todoListNameCache = new Map();
+let todoLabelNameCache = new Map();
+const TODO_REMINDER_KEY = "tianzi.todo-reminded.v1";
+let localPersistFrame = 0;
+let localPersistTimer = 0;
 
 function readLocal() {
   try { const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]"); return Array.isArray(parsed) ? parsed : []; }
@@ -55,6 +70,19 @@ function readNoteTags() {
 }
 function persistNoteTagsLocal() { localStorage.setItem(NOTE_TAGS_KEY, JSON.stringify(noteTags)); }
 function persistLocal() { localStorage.setItem(STORAGE_KEY, JSON.stringify(entries)); localStorage.setItem(MODE_KEY, cloud && session ? "cloud" : "local"); }
+function schedulePersistLocal() {
+  if (localPersistFrame || localPersistTimer) return;
+  localPersistFrame = requestAnimationFrame(() => {
+    localPersistFrame = 0;
+    localPersistTimer = window.setTimeout(() => { localPersistTimer = 0; persistLocal(); }, 0);
+  });
+}
+function flushScheduledPersist() {
+  if (!localPersistFrame && !localPersistTimer) return;
+  cancelAnimationFrame(localPersistFrame); clearTimeout(localPersistTimer);
+  localPersistFrame = 0; localPersistTimer = 0; persistLocal();
+}
+window.addEventListener("pagehide", flushScheduledPersist);
 function configured() { return Boolean(SUPABASE_URL && SUPABASE_PUBLISHABLE_KEY); }
 function esc(value = "") { return String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]); }
 function safeReferenceUrl(value) { try { const url = new URL(value); return ["http:", "https:"].includes(url.protocol) ? url.href : ""; } catch { return ""; } }
@@ -67,7 +95,7 @@ function sanitizeNovelHtml(html) {
 function shortDate(value) { return new Intl.DateTimeFormat("zh-CN", { month: "short", day: "numeric" }).format(new Date(value)); }
 function showToast(message) { toastElement.textContent = message; toastElement.classList.add("visible"); clearTimeout(toastTimer); toastTimer = setTimeout(() => toastElement.classList.remove("visible"), 2400); }
 function setSyncLabel(text, state = "ok") { document.querySelector("#sync-label").textContent = text; document.querySelector(".sync-state i").style.background = state === "busy" ? "#d39b56" : state === "error" ? "#c56f62" : "#7a9a79"; }
-function countForKind(kind) { return kind === "novels" ? novelBooks().length : entries.filter((entry) => entry.kind === kind).length; }
+function countForKind(kind) { return kind === "novels" ? novelBooks().length : kind === "todos" ? todoTasks().filter((task) => !task.data?.trashedAt && task.data?.status !== "completed").length : entries.filter((entry) => entry.kind === kind).length; }
 function updateCounts() { for (const [kind] of Object.entries(names)) { if (kind === "home") continue; const el = document.querySelector(`[data-count="${kind}"]`); if (el) el.textContent = countForKind(kind); } }
 function setView(view) {
   currentView = names[view] ? view : "home";
@@ -143,23 +171,300 @@ function noteCard(entry) {
   const body = String(entry.content || "").trim() || String(entry.title || "").trim();
   return `<button class="note-card" data-edit="${esc(entry.id)}"><p class="note-card-body">${esc(body)}</p><div class="note-card-footer"><span class="note-card-tags">${(entry.tags || []).map((tag) => `<i class="tag">${esc(tag)}</i>`).join("")}</span><time>${shortDate(entry.updatedAt)}</time></div></button>`;
 }
+function bindEntryCardEdit(button) {
+  if (!button || button.dataset.editBound) return;
+  button.dataset.editBound = "true";
+  button.addEventListener("click", () => {
+    const entry = entries.find((item) => item.id === button.dataset.edit);
+    if (entry?.kind === "novels") { const book = novelBooks().find((item) => item.id === entry.data?.bookId || item.chapters.some((chapter) => chapter.id === entry.id)); if (book) openNovelBook(book.id); return; }
+    openEntry(entry);
+  });
+}
 function empty(kind) {
   return `<div class="empty-state"><div class="empty-illustration">${symbols[kind]}</div><h3>${searchQuery ? "没有找到相关记录" : `开始你的${names[kind]}`}</h3><p>${searchQuery ? "试试其他关键词，或清空搜索条件。" : descriptions[kind]}</p>${searchQuery ? `<button class="button quiet" data-clear-search>清空搜索</button>` : `<button class="button primary" data-new="${kind}">创建第一条 <span>↗</span></button>`}</div>`;
 }
 function pageHeading(title, desc, kind = null) {
   return `<div class="page-heading"><div><span class="eyebrow">PERSONAL ARCHIVE</span><h1>${title}</h1><p>${desc}</p></div>${kind ? `<div class="heading-actions">${kind === "notes" ? `<button class="button quiet" data-manage-tags>管理标签</button>` : `<button class="button primary" data-new="${kind}">＋ 新建记录</button>`}</div>` : ""}</div>`;
 }
+function todoTasks() { return entries.filter((entry) => entry.kind === "todos" && entry.data?.entityType === "task"); }
+function todoLists() { return entries.filter((entry) => entry.kind === "todos" && entry.data?.entityType === "list" && !entry.data?.trashedAt); }
+function todoLabels(listId = todoListScope === "all" ? TODO_INBOX_ID : todoListScope) { return entries.filter((entry) => entry.kind === "todos" && entry.data?.entityType === "tag" && entry.data?.listId === listId && !entry.data?.trashedAt).sort((a, b) => a.title.localeCompare(b.title, "zh-CN")); }
+function todoDate(value) { if (!value) return null; const date = new Date(value); return Number.isNaN(date.getTime()) ? null : date; }
+function dateKey(date) { return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`; }
+function localDateTimeValue(value) { const date = todoDate(value); if (!date) return ""; return `${dateKey(date)}T${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`; }
+function todoListName(id) { return id === TODO_INBOX_ID ? "收集箱" : todoListNameCache.get(id) || entries.find((list) => list.id === id && list.data?.entityType === "list")?.title || "收集箱"; }
+function todoLabelName(id) { return todoLabelNameCache.get(id) || entries.find((tag) => tag.id === id && tag.data?.entityType === "tag")?.title || ""; }
+function todoDateLabel(value) { const date = todoDate(value); if (!date) return "未安排"; return new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }).format(date); }
+function todoDateClass(task) { const due = todoDate(task.data?.dueEnd || task.data?.dueStart); if (!due || task.data?.status === "completed") return ""; return due.getTime() < Date.now() ? " overdue" : ""; }
+function todoViewLabel(view) { return ({ all: "全部", active: "未完成", completed: "已完成", today: "今天", tomorrow: "明天", next7: "最近 7 天", overdue: "已过期", trash: "回收站" })[view] || "待办"; }
+function todosForView() {
+  let tasks = todoTasks();
+  if (todoView === "trash") tasks = tasks.filter((task) => task.data?.trashedAt);
+  else {
+    tasks = tasks.filter((task) => !task.data?.trashedAt);
+    const today = new Date(); const todayKey = dateKey(today); const tomorrow = new Date(today); tomorrow.setDate(tomorrow.getDate() + 1); const tomorrowKey = dateKey(tomorrow); const afterWeek = new Date(today); afterWeek.setDate(afterWeek.getDate() + 7); const afterWeekKey = dateKey(afterWeek);
+    if (todoView === "active") tasks = tasks.filter((task) => task.data?.status !== "completed");
+    else if (todoView === "completed") tasks = tasks.filter((task) => task.data?.status === "completed");
+    else if (todoView === "today") tasks = tasks.filter((task) => task.data?.status !== "completed" && dateKey(todoDate(task.data?.dueStart || task.data?.dueEnd) || new Date(0)) === todayKey);
+    else if (todoView === "tomorrow") tasks = tasks.filter((task) => task.data?.status !== "completed" && dateKey(todoDate(task.data?.dueStart || task.data?.dueEnd) || new Date(0)) === tomorrowKey);
+    else if (todoView === "next7") tasks = tasks.filter((task) => { const due = todoDate(task.data?.dueStart || task.data?.dueEnd); return task.data?.status !== "completed" && due && dateKey(due) >= todayKey && dateKey(due) <= afterWeekKey; });
+    else if (todoView === "overdue") tasks = tasks.filter((task) => task.data?.status !== "completed" && todoDate(task.data?.dueEnd || task.data?.dueStart)?.getTime() < Date.now());
+  }
+  if (todoListScope !== "all") tasks = tasks.filter((task) => (task.data?.listId || TODO_INBOX_ID) === todoListScope);
+  if (todoTagFilterId === "__untagged__") tasks = tasks.filter((task) => !task.data?.tagId);
+  else if (todoTagFilterId) tasks = tasks.filter((task) => task.data?.tagId === todoTagFilterId);
+  if (searchQuery) tasks = tasks.filter((task) => `${task.title} ${task.content} ${todoListName(task.data?.listId || TODO_INBOX_ID)}`.toLowerCase().includes(searchQuery.toLowerCase()));
+  return tasks.sort((a, b) => todoSort === "due" ? (todoDate(a.data?.dueStart || a.data?.dueEnd)?.getTime() || Infinity) - (todoDate(b.data?.dueStart || b.data?.dueEnd)?.getTime() || Infinity) : new Date(b.createdAt) - new Date(a.createdAt));
+}
+function todoTaskCard(task, { draggable = false } = {}) {
+  const subtasks = Array.isArray(task.data?.subtasks) ? task.data.subtasks : [];
+  const checked = subtasks.filter((item) => item.completed).length;
+  const due = task.data?.dueEnd || task.data?.dueStart;
+  return `<article class="todo-task${task.data?.status === "completed" ? " is-complete" : ""}${task.data?.trashedAt ? " is-trashed" : ""}" ${draggable ? `draggable="true" data-todo-drag="${esc(task.id)}"` : ""}>
+    ${!task.data?.trashedAt ? `<button class="todo-check" data-todo-complete="${esc(task.id)}" aria-label="${task.data?.status === "completed" ? "标为未完成" : "完成任务"}">${task.data?.status === "completed" ? "✓" : ""}</button>` : ""}
+    <div class="todo-task-body"><strong>${esc(task.title)}</strong>${task.content ? `<p>${esc(task.content)}</p>` : ""}<div class="todo-task-meta"><span>${esc(todoListName(task.data?.listId || TODO_INBOX_ID))}</span>${task.data?.tagId && todoLabelName(task.data.tagId) ? `<span class="todo-task-tag">${esc(todoLabelName(task.data.tagId))}</span>` : ""}${due ? `<time class="${todoDateClass(task)}">◷ ${todoDateLabel(due)}</time>` : ""}${subtasks.length ? `<span>☷ ${checked}/${subtasks.length}</span>` : ""}</div>${subtasks.length && !task.data?.trashedAt ? `<div class="todo-subtasks">${subtasks.map((item, index) => `<button class="todo-subtask${item.completed ? " is-complete" : ""}" data-todo-subtask="${esc(task.id)}" data-subtask-index="${index}"><i>${item.completed ? "✓" : ""}</i>${esc(item.title)}</button>`).join("")}</div>` : ""}</div>
+    <div class="todo-task-actions">${task.data?.trashedAt ? `<button class="todo-icon-button" data-todo-restore="${esc(task.id)}" title="恢复">↶</button><button class="todo-icon-button danger" data-todo-purge="${esc(task.id)}" title="永久删除">×</button>` : `<button class="todo-icon-button" data-todo-edit="${esc(task.id)}" title="编辑">✎</button><button class="todo-icon-button danger" data-todo-trash="${esc(task.id)}" title="快速删除，移入回收站">⌫</button>`}</div>
+  </article>`;
+}
+function todoWeekMarkup(tasks) {
+  const base = new Date(); base.setHours(0, 0, 0, 0); base.setDate(base.getDate() - ((base.getDay() + 6) % 7) + todoWeekOffset * 7);
+  const days = Array.from({ length: 7 }, (_, index) => { const date = new Date(base); date.setDate(base.getDate() + index); const key = dateKey(date); return `<div class="todo-calendar-day" data-todo-drop-date="${key}"><div class="todo-calendar-date">${["一", "二", "三", "四", "五", "六", "日"][index]}<b>${date.getMonth() + 1}/${date.getDate()}</b></div>${tasks.filter((task) => { const due = todoDate(task.data?.dueStart || task.data?.dueEnd); return due && dateKey(due) === key; }).map((task) => todoTaskCard(task, { draggable: true })).join("")}</div>`; }).join("");
+  return `<div class="todo-calendar-toolbar"><button class="button quiet" data-todo-week="-1">← 上周</button><strong>${base.getFullYear()}年 ${base.getMonth() + 1}月</strong><button class="button quiet" data-todo-week="1">下周 →</button></div><div class="todo-calendar">${days}</div><p class="todo-hint">拖动任务到日期上即可调整截止日期。</p>`;
+}
+function renderTodoBoard() {
+  todoListNameCache = new Map(todoLists().map((list) => [list.id, list.title]));
+  todoLabelNameCache = new Map(entries.filter((entry) => entry.kind === "todos" && entry.data?.entityType === "tag").map((tag) => [tag.id, tag.title]));
+  const allTasks = todoTasks().filter((task) => !task.data?.trashedAt && (todoListScope === "all" || (task.data?.listId || TODO_INBOX_ID) === todoListScope)); const done = allTasks.filter((task) => task.data?.status === "completed").length;
+  const tasks = todosForView();
+  const views = ["all", "active", "completed", "today", "tomorrow", "next7", "overdue", "trash"];
+  const lists = [{ id: "all", title: "全部清单" }, { id: TODO_INBOX_ID, title: "收集箱" }, ...todoLists()];
+  const labelScopeId = todoListScope === "all" ? TODO_INBOX_ID : todoListScope;
+  const listOptions = lists.map((list) => `<option value="${esc(list.id)}"${todoListScope === list.id ? " selected" : ""}>${esc(list.title)}</option>`).join("");
+  const selectedList = entries.find((entry) => entry.id === todoListScope && entry.data?.entityType === "list");
+  const labels = todoLabels();
+  const tagNav = `<button class="todo-filter${!todoTagFilterId ? " active" : ""}" data-todo-tag=""><span>▦</span>全部标签</button>${labels.map((tag) => `<div class="todo-tag-nav-item"><button class="todo-filter${todoTagFilterId === tag.id ? " active" : ""}" data-todo-tag="${esc(tag.id)}"><span>•</span>${esc(tag.title)}</button><button class="todo-list-edit" data-todo-label-edit="${esc(tag.id)}" title="编辑标签">···</button></div>`).join("")}<button class="todo-filter${todoTagFilterId === "__untagged__" ? " active" : ""}" data-todo-tag="__untagged__"><span>○</span>未标记</button>`;
+  const content = todoView === "trash" && !tasks.length ? `<div class="todo-empty">回收站是空的。</div>` : todoMode === "calendar" && todoView !== "trash" ? todoWeekMarkup(tasks) : todoMode === "board" && todoView !== "trash" ? `<div class="todo-kanban">${[["pending", "待处理"], ["in_progress", "进行中"], ["completed", "已完成"]].map(([status, label]) => `<section class="todo-kanban-column" data-todo-drop-status="${status}"><h4>${label}<small>${tasks.filter((task) => (task.data?.status || "pending") === status).length}</small></h4>${tasks.filter((task) => (task.data?.status || "pending") === status).map((task) => todoTaskCard(task, { draggable: true })).join("") || `<div class="todo-drop-empty">拖放任务至此</div>`}</section>`).join("")}</div>` : tasks.length ? `<div class="todo-task-list">${tasks.map((task) => todoTaskCard(task, { draggable: todoMode !== "list" && todoView !== "trash" })).join("")}</div>` : `<div class="todo-empty">${todoView === "all" ? "还没有任务，先记下要做的事吧。" : `“${esc(todoViewLabel(todoView))}”里暂时没有任务。`}</div>`;
+  return `<section class="todo-section todo-page-section" id="todo"><div class="section-line todo-section-heading"><div class="todo-list-title"><select aria-label="切换清单" data-todo-list-scope>${listOptions}</select><small>${allTasks.length} 个任务 · ${done} 个已完成</small></div><div class="todo-heading-actions"><button class="button quiet" data-todo-list-add>＋ 新建清单</button>${selectedList ? `<button class="todo-icon-button" data-todo-list-edit="${esc(selectedList.id)}" title="修改清单">···</button>` : ""}<button class="button primary" data-todo-add>＋ 新建任务</button></div></div>
+    <form class="todo-quick-form" id="todo-quick-form"><input name="quick" autocomplete="off" placeholder="快速记录，例如：明天下午3点开会" aria-label="快速创建任务"><button class="button primary" type="submit">添加</button></form>
+    <div class="todo-workspace"><aside class="todo-sidebar"><div class="todo-nav-group">${views.map((view) => `<button class="todo-filter${todoView === view ? " active" : ""}" data-todo-view="${view}"><span>${({ all: "☷", active: "○", completed: "✓", today: "◷", tomorrow: "↗", next7: "▦", overdue: "!", trash: "⌫" })[view]}</span>${todoViewLabel(view)}<small>${view === "all" ? allTasks.filter((task) => task.data?.status !== "completed").length : view === "completed" ? done : ""}</small></button>`).join("")}</div><div class="todo-list-heading"><span>标签管理 · ${esc(todoListName(labelScopeId))}</span><button class="todo-icon-button" data-todo-label-add title="新建标签">＋</button></div><div class="todo-tag-nav">${tagNav}</div></aside>
+      <div class="todo-main"><div class="todo-toolbar"><strong>${esc(todoViewLabel(todoView))}</strong><div><label class="todo-sort">排序 <select data-todo-sort><option value="created"${todoSort === "created" ? " selected" : ""}>创建时间</option><option value="due"${todoSort === "due" ? " selected" : ""}>截止时间</option></select></label><div class="todo-mode-switch"><button data-todo-mode="list" class="${todoMode === "list" ? "active" : ""}" title="列表">☷</button><button data-todo-mode="calendar" class="${todoMode === "calendar" ? "active" : ""}" title="日历">▦</button><button data-todo-mode="board" class="${todoMode === "board" ? "active" : ""}" title="看板">▤</button></div></div></div>${content}</div></div></section>`;
+}
+function parseTodoQuickText(raw) {
+  let title = String(raw || "").trim(); if (!title) return { title: "", dueStart: "" };
+  const day = title.match(/(今天|明天|后天)/); const offset = day ? ({ 今天: 0, 明天: 1, 后天: 2 })[day[0]] : null; if (day) title = title.replace(day[0], " ");
+  const time = title.match(/(凌晨|早上|上午|中午|下午|晚上)?\s*(\d{1,2})(?::(\d{2}))?\s*(点|时)(?:\s*(\d{1,2})分?)?/); let hour = null; let minute = 0;
+  if (time) { hour = Number(time[2]); minute = Number(time[3] || time[5] || 0); if (["下午", "晚上"].includes(time[1]) && hour < 12) hour += 12; if (["凌晨", "早上", "上午"].includes(time[1]) && hour === 12) hour = 0; title = title.replace(time[0], " "); }
+  let dueStart = ""; if (offset !== null || hour !== null) { const date = new Date(); date.setSeconds(0, 0); date.setDate(date.getDate() + (offset ?? 0)); date.setHours(hour ?? 9, minute, 0, 0); dueStart = date.toISOString(); }
+  return { title: title.replace(/[，,。\s]+$/g, "").replace(/^[，,。\s]+/g, "").trim() || String(raw).trim(), dueStart };
+}
+function openTodoDialog(action = "task", id = "") {
+  todoDialogAction = action; todoDialogId = id; const record = entries.find((entry) => entry.id === id && entry.kind === "todos"); const fields = document.querySelector("#todo-form-fields");
+  if (action === "list") {
+    document.querySelector("#todo-modal-title").textContent = record ? "编辑清单" : "新建清单";
+    fields.innerHTML = `<label class="field"><span>清单名称</span><input name="title" required maxlength="60" placeholder="例如：工作、生活、购物" value="${esc(record?.title || "")}" /></label><div class="todo-form-inline"><label class="field"><span>图标</span><input name="icon" maxlength="2" value="${esc(record?.data?.icon || "•")}" /></label><label class="field"><span>颜色</span><input name="color" type="color" value="${/^#[0-9a-f]{6}$/i.test(record?.data?.color || "") ? record.data.color : "#6f8b72"}" /></label></div>${record ? `<button type="button" class="button quiet todo-delete-list" data-todo-list-delete="${esc(id)}">删除清单并将任务移入收集箱</button>` : ""}`;
+  } else if (action === "tag") {
+    document.querySelector("#todo-modal-title").textContent = record ? "编辑标签" : "新建标签";
+    fields.innerHTML = `<label class="field"><span>标签名称</span><input name="title" required maxlength="40" value="${esc(record?.title || "")}" placeholder="例如：重要、等待中" /></label>${record ? `<button type="button" class="button quiet todo-delete-list" data-todo-label-delete="${esc(id)}">删除标签并取消任务标签</button>` : `<small class="todo-hint">标签仅用于“${esc(todoListName(todoListScope === "all" ? TODO_INBOX_ID : todoListScope))}”。</small>`}`;
+  } else {
+    document.querySelector("#todo-modal-title").textContent = record ? "编辑任务" : "新建任务";
+    const listId = record?.data?.listId || (todoListScope === "all" ? TODO_INBOX_ID : todoListScope);
+    const tagChoices = todoLabels(listId);
+    const subtasks = Array.isArray(record?.data?.subtasks) ? record.data.subtasks : [];
+    fields.innerHTML = `<input type="hidden" name="listId" value="${esc(listId)}" /><label class="field"><span>任务名称</span><input name="title" required maxlength="120" value="${esc(record?.title || "")}" placeholder="要完成什么？" /></label><label class="field"><span>备注 / 描述</span><textarea name="content" rows="3" maxlength="4000" placeholder="补充说明（可选）">${esc(record?.content || "")}</textarea></label><div class="todo-form-inline"><label class="field"><span>所属标签</span><select name="tagId"><option value="">不添加标签</option>${tagChoices.map((tag) => `<option value="${esc(tag.id)}"${record?.data?.tagId === tag.id ? " selected" : ""}>${esc(tag.title)}</option>`).join("")}</select></label><label class="field"><span>状态</span><select name="status"><option value="pending"${(record?.data?.status || "pending") === "pending" ? " selected" : ""}>待处理</option><option value="in_progress"${record?.data?.status === "in_progress" ? " selected" : ""}>进行中</option><option value="completed"${record?.data?.status === "completed" ? " selected" : ""}>已完成</option></select></label></div><div class="todo-form-inline"><label class="field"><span>截止日期 / 时间</span><input name="dueStart" type="datetime-local" value="${esc(localDateTimeValue(record?.data?.dueStart))}" /></label><label class="field"><span>结束时间（可选）</span><input name="dueEnd" type="datetime-local" value="${esc(localDateTimeValue(record?.data?.dueEnd))}" /></label></div><label class="field"><span>提醒时间</span><input name="remindAt" type="datetime-local" value="${esc(localDateTimeValue(record?.data?.remindAt))}" /><small>网站或安卓应用打开时会检查并提示。</small></label><label class="field"><span>子任务（每行一项）</span><textarea name="subtasks" rows="3" placeholder="例如：准备材料">${esc(subtasks.map((item) => item.title).join("\n"))}</textarea></label>`;
+  }
+  showModal("todo-modal"); setTimeout(() => fields.querySelector("input")?.focus(), 50);
+}
+function todoIso(value) { if (!value) return ""; const date = new Date(value); return Number.isNaN(date.getTime()) ? "" : date.toISOString(); }
+function saveTodoEntry(entry, { renderBoard = true } = {}) {
+  const index = entries.findIndex((item) => item.id === entry.id);
+  if (index >= 0) entries[index] = entry; else entries.unshift(entry);
+  schedulePersistLocal();
+  if (renderBoard) render();
+  void saveRemote(entry);
+  return Promise.resolve(true);
+}
+function updateTodoSummary() {
+  const visible = todoTasks().filter((task) => !task.data?.trashedAt && (todoListScope === "all" || (task.data?.listId || TODO_INBOX_ID) === todoListScope));
+  const done = visible.filter((task) => task.data?.status === "completed").length;
+  const small = document.querySelector(".todo-section-heading .todo-list-title small");
+  if (small) small.textContent = `${visible.length} 个任务 · ${done} 个已完成`;
+  const total = document.querySelector('[data-todo-view="all"] small');
+  if (total) total.textContent = visible.filter((task) => task.data?.status !== "completed").length;
+  const completed = document.querySelector('[data-todo-view="completed"] small');
+  if (completed) completed.textContent = done;
+  updateCounts();
+}
+function patchTodoCompletionCard(task) {
+  const card = document.querySelector(`.todo-task [data-todo-complete="${CSS.escape(task.id)}"]`)?.closest(".todo-task");
+  if (!card || todoMode === "board") { render(); return; }
+  const complete = task.data?.status === "completed";
+  card.classList.toggle("is-complete", complete);
+  const button = card.querySelector("[data-todo-complete]");
+  if (button) { button.textContent = complete ? "✓" : ""; button.setAttribute("aria-label", complete ? "标为未完成" : "完成任务"); }
+  const listMatches = todoListScope === "all" || (task.data?.listId || TODO_INBOX_ID) === todoListScope;
+  const tagMatches = !todoTagFilterId || (todoTagFilterId === "__untagged__" ? !task.data?.tagId : task.data?.tagId === todoTagFilterId);
+  const searchMatches = !searchQuery || `${task.title} ${task.content} ${todoListName(task.data?.listId || TODO_INBOX_ID)}`.toLowerCase().includes(searchQuery.toLowerCase());
+  const completed = task.data?.status === "completed";
+  const statusMatches = todoView === "all" || todoView === "trash" || (todoView === "active" ? !completed : todoView === "completed" ? completed : !completed);
+  const stillMatches = listMatches && tagMatches && searchMatches && statusMatches;
+  if (!stillMatches) {
+    card.remove();
+    const list = document.querySelector(".todo-task-list");
+    if (list && !list.children.length) list.innerHTML = `<div class="todo-empty">“${esc(todoViewLabel(todoView))}”里暂时没有任务。</div>`;
+  }
+  updateTodoSummary();
+}
+async function removeTodoList(id) {
+  const list = entries.find((item) => item.id === id && item.data?.entityType === "list");
+  if (!list || !window.confirm(`删除“${list.title}”？其中任务会移入收集箱。`)) return;
+  const tags = todoLabels(id); const tagIds = new Set(tags.map((tag) => tag.id));
+  entries = entries.filter((item) => item.id !== id && !tagIds.has(item.id));
+  const changed = [];
+  for (const task of todoTasks()) if (task.data?.listId === id) { task.data = { ...task.data, listId: TODO_INBOX_ID, tagId: "" }; task.updatedAt = new Date().toISOString(); changed.push(task); }
+  todoListScope = "all"; todoTagFilterId = ""; todoView = "all";
+  persistLocal(); closeModal("todo-modal"); render();
+  for (const task of changed) void saveRemote(task);
+  if (cloud && session) { await deleteRemote(id); for (const tag of tags) await deleteRemote(tag.id); }
+  showToast("清单已删除，任务已移入收集箱");
+}
+async function removeTodoLabel(id) {
+  const tag = entries.find((item) => item.id === id && item.data?.entityType === "tag");
+  if (!tag) return;
+  const changed = []; entries = entries.filter((item) => item.id !== id);
+  for (const task of todoTasks()) if (task.data?.tagId === id) { task.data = { ...task.data, tagId: "" }; task.updatedAt = new Date().toISOString(); changed.push(task); }
+  todoTagFilterId = ""; persistLocal(); closeModal("todo-modal"); render();
+  for (const task of changed) void saveRemote(task);
+  if (cloud && session) await deleteRemote(id);
+  showToast("标签已删除，相关任务已取消标签");
+}
+function bindTodo() {
+  if (!window.__tianziTodoDeleteActionsBound) {
+    window.__tianziTodoDeleteActionsBound = true;
+    document.addEventListener("click", (event) => {
+      const listDelete = event.target.closest("[data-todo-list-delete]");
+      const tagDelete = event.target.closest("[data-todo-label-delete]");
+      if (listDelete) void removeTodoList(listDelete.dataset.todoListDelete);
+      if (tagDelete) void removeTodoLabel(tagDelete.dataset.todoLabelDelete);
+    });
+  }
+  if (!window.__tianziTodoQuickSubmitBound) {
+    window.__tianziTodoQuickSubmitBound = true;
+    document.addEventListener("submit", async (event) => {
+      const quick = event.target;
+      if (!(quick instanceof HTMLFormElement) || quick.id !== "todo-quick-form") return;
+      event.preventDefault();
+      if (todoQuickSubmitting || quick.dataset.submitting === "true") return;
+      const parsed = parseTodoQuickText(quick.elements.quick.value);
+      if (!parsed.title) return;
+      quick.dataset.submitting = "true";
+      todoQuickSubmitting = true;
+      const submitButton = quick.querySelector('button[type="submit"]');
+      if (submitButton) submitButton.disabled = true;
+      const now = new Date().toISOString();
+      const taskId = crypto.randomUUID();
+      const listId = todoListScope === "all" ? TODO_INBOX_ID : todoListScope;
+      const selectedTag = todoLabels(listId).some((tag) => tag.id === todoTagFilterId) ? todoTagFilterId : "";
+      const entry = { id: taskId, kind: "todos", title: parsed.title.slice(0, 120), content: "", tags: [], data: { entityType: "task", status: "pending", listId, tagId: selectedTag, dueStart: parsed.dueStart, dueEnd: "", remindAt: "", subtasks: [] }, createdAt: now, updatedAt: now };
+      try {
+        await saveTodoEntry(entry);
+        quick.reset();
+        showToast("任务已添加");
+      } catch (error) {
+        showToast(`保存失败：${error.message || "请重试"}`);
+      } finally {
+        todoQuickSubmitting = false;
+        if (quick.isConnected) {
+          quick.dataset.submitting = "false";
+          if (submitButton) submitButton.disabled = false;
+        }
+      }
+    });
+  }
+  const quick = document.querySelector("#todo-quick-form"); if (!quick) return;
+  document.querySelectorAll("[data-todo-add]").forEach((el) => el.addEventListener("click", () => openTodoDialog("task")));
+  document.querySelectorAll("[data-todo-list-add]").forEach((el) => el.addEventListener("click", () => openTodoDialog("list")));
+  document.querySelectorAll("[data-todo-list-edit]").forEach((el) => el.addEventListener("click", (event) => { event.stopPropagation(); openTodoDialog("list", el.dataset.todoListEdit); }));
+  document.querySelectorAll("[data-todo-label-add]").forEach((el) => el.addEventListener("click", () => openTodoDialog("tag")));
+  document.querySelectorAll("[data-todo-label-edit]").forEach((el) => el.addEventListener("click", (event) => { event.stopPropagation(); openTodoDialog("tag", el.dataset.todoLabelEdit); }));
+  document.querySelectorAll("[data-todo-view]").forEach((el) => el.addEventListener("click", () => { todoView = el.dataset.todoView; render(); }));
+  document.querySelectorAll("[data-todo-tag]").forEach((el) => el.addEventListener("click", () => { todoTagFilterId = el.dataset.todoTag || ""; render(); }));
+  document.querySelectorAll("[data-todo-list-scope]").forEach((el) => el.addEventListener("change", () => { todoListScope = el.value; todoTagFilterId = ""; render(); }));
+  document.querySelectorAll("[data-todo-mode]").forEach((el) => el.addEventListener("click", () => { todoMode = el.dataset.todoMode; render(); }));
+  document.querySelectorAll("[data-todo-sort]").forEach((el) => el.addEventListener("change", () => { todoSort = el.value; render(); }));
+  document.querySelectorAll("[data-todo-week]").forEach((el) => el.addEventListener("click", () => { todoWeekOffset += Number(el.dataset.todoWeek); render(); }));
+  document.querySelectorAll("[data-todo-complete]").forEach((el) => el.addEventListener("click", () => { const task = entries.find((item) => item.id === el.dataset.todoComplete); if (!task) return; task.data = { ...task.data, status: task.data.status === "completed" ? "pending" : "completed" }; task.updatedAt = new Date().toISOString(); saveTodoEntry(task, { renderBoard: false }); patchTodoCompletionCard(task); }));
+  document.querySelectorAll("[data-todo-subtask]").forEach((el) => el.addEventListener("click", async () => { const task = entries.find((item) => item.id === el.dataset.todoSubtask); const index = Number(el.dataset.subtaskIndex); if (!task?.data?.subtasks?.[index]) return; const subtasks = [...task.data.subtasks]; subtasks[index] = { ...subtasks[index], completed: !subtasks[index].completed }; task.data = { ...task.data, subtasks }; task.updatedAt = new Date().toISOString(); await saveTodoEntry(task); }));
+  document.querySelectorAll("[data-todo-edit]").forEach((el) => el.addEventListener("click", () => openTodoDialog("task", el.dataset.todoEdit)));
+  document.querySelectorAll("[data-todo-trash]").forEach((el) => el.addEventListener("click", async () => { const task = entries.find((item) => item.id === el.dataset.todoTrash); if (!task) return; task.data = { ...task.data, trashedAt: new Date().toISOString() }; task.updatedAt = new Date().toISOString(); await saveTodoEntry(task); showToast("已移入回收站"); }));
+  document.querySelectorAll("[data-todo-restore]").forEach((el) => el.addEventListener("click", async () => { const task = entries.find((item) => item.id === el.dataset.todoRestore); if (!task) return; const { trashedAt, ...data } = task.data; task.data = data; task.updatedAt = new Date().toISOString(); await saveTodoEntry(task); showToast("任务已恢复"); }));
+  document.querySelectorAll("[data-todo-purge]").forEach((el) => el.addEventListener("click", async () => { if (!window.confirm("永久删除后无法恢复，确定继续吗？")) return; const id = el.dataset.todoPurge; entries = entries.filter((item) => item.id !== id); persistLocal(); if (cloud && session) await deleteRemote(id); render(); showToast("任务已永久删除"); }));
+  document.querySelectorAll("[data-todo-drag]").forEach((el) => el.addEventListener("dragstart", (event) => { event.dataTransfer.setData("text/plain", el.dataset.todoDrag); event.dataTransfer.effectAllowed = "move"; }));
+  document.querySelectorAll("[data-todo-drop-date], [data-todo-drop-status]").forEach((el) => { el.addEventListener("dragover", (event) => { event.preventDefault(); el.classList.add("drag-over"); }); el.addEventListener("dragleave", () => el.classList.remove("drag-over")); el.addEventListener("drop", async (event) => { event.preventDefault(); el.classList.remove("drag-over"); const task = entries.find((item) => item.id === event.dataTransfer.getData("text/plain")); if (!task) return; if (el.dataset.todoDropDate) { const oldStart = todoDate(task.data?.dueStart); const oldEnd = todoDate(task.data?.dueEnd); const source = oldStart || oldEnd; const time = `${String(source ? source.getHours() : 9).padStart(2, "0")}:${String(source ? source.getMinutes() : 0).padStart(2, "0")}:00`; const moved = new Date(`${el.dataset.todoDropDate}T${time}`); if (oldStart) { const duration = oldEnd ? oldEnd.getTime() - oldStart.getTime() : 0; task.data = { ...task.data, dueStart: moved.toISOString(), dueEnd: oldEnd ? new Date(moved.getTime() + duration).toISOString() : "" }; } else if (oldEnd) task.data = { ...task.data, dueEnd: moved.toISOString() }; else task.data = { ...task.data, dueStart: moved.toISOString() }; } else task.data = { ...task.data, status: el.dataset.todoDropStatus }; task.updatedAt = new Date().toISOString(); await saveTodoEntry(task); }); });
+  const todoForm = document.querySelector("#todo-form");
+  if (todoForm && !window.__tianziTodoDialogSubmitBound) {
+    window.__tianziTodoDialogSubmitBound = true;
+    todoForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (todoForm.dataset.submitting === "true") return;
+      const values = new FormData(todoForm); const now = new Date().toISOString(); const old = entries.find((item) => item.id === todoDialogId);
+      if (todoDialogAction === "list" && !String(values.get("title") || "").trim()) return;
+      if (todoDialogAction !== "list" && !String(values.get("title") || "").trim()) return;
+      const dueStartValue = todoDialogAction === "task" ? todoIso(values.get("dueStart")) : "";
+      const dueEndValue = todoDialogAction === "task" ? todoIso(values.get("dueEnd")) : "";
+      if (dueStartValue && dueEndValue && new Date(dueEndValue) < new Date(dueStartValue)) { showToast("结束时间不能早于截止时间"); return; }
+      todoForm.dataset.submitting = "true";
+      const submitButton = todoForm.querySelector('button[type="submit"]');
+      if (submitButton) submitButton.disabled = true;
+      try {
+        if (todoDialogAction === "list") {
+          const title = String(values.get("title") || "").trim();
+          const entry = { id: old?.id || crypto.randomUUID(), kind: "todos", title: title.slice(0, 120), content: "", tags: [], data: { entityType: "list", icon: String(values.get("icon") || "•").trim().slice(0, 2) || "•", color: /^#[0-9a-f]{6}$/i.test(values.get("color")) ? values.get("color") : "#6f8b72" }, createdAt: old?.createdAt || now, updatedAt: now };
+          await saveTodoEntry(entry, { renderBoard: false }); todoListScope = entry.id; todoTagFilterId = ""; todoView = "all"; showToast(old ? "清单已更新" : "清单已创建");
+        } else if (todoDialogAction === "tag") {
+          const title = String(values.get("title") || "").trim(); const listId = old?.data?.listId || (todoListScope === "all" ? TODO_INBOX_ID : todoListScope);
+          const duplicate = todoLabels(listId).find((tag) => tag.title.toLocaleLowerCase() === title.toLocaleLowerCase() && tag.id !== old?.id);
+          if (duplicate) { showToast("这个清单下已有同名标签"); return; }
+          const entry = { id: old?.id || crypto.randomUUID(), kind: "todos", title: title.slice(0, 40), content: "", tags: [], data: { entityType: "tag", listId }, createdAt: old?.createdAt || now, updatedAt: now };
+          await saveTodoEntry(entry, { renderBoard: false }); todoTagFilterId = entry.id; showToast(old ? "标签已更新" : "标签已创建");
+        } else {
+          const title = String(values.get("title") || "").trim(); const previous = Array.isArray(old?.data?.subtasks) ? old.data.subtasks : [];
+          const subtasks = String(values.get("subtasks") || "").split(/\r?\n/).map((text) => text.trim()).filter(Boolean).map((text) => previous.find((item) => item.title === text) || { id: crypto.randomUUID(), title: text.slice(0, 160), completed: false });
+          const entry = { id: old?.id || crypto.randomUUID(), kind: "todos", title: title.slice(0, 120), content: String(values.get("content") || "").trim(), tags: [], data: { ...old?.data, entityType: "task", status: String(values.get("status") || "pending"), listId: String(values.get("listId") || TODO_INBOX_ID), tagId: String(values.get("tagId") || ""), dueStart: dueStartValue, dueEnd: dueEndValue, remindAt: todoIso(values.get("remindAt")), subtasks }, createdAt: old?.createdAt || now, updatedAt: now };
+          await saveTodoEntry(entry, { renderBoard: false }); showToast(old ? "任务已更新" : "任务已创建");
+        }
+        closeModal("todo-modal"); render();
+      } catch (error) {
+        showToast(`保存失败：${error.message || "请重试"}`);
+      } finally {
+        todoForm.dataset.submitting = "false";
+        if (submitButton) submitButton.disabled = false;
+      }
+    });
+  }
+}
+function checkTodoReminders() {
+  let reminded = []; try { reminded = JSON.parse(localStorage.getItem(TODO_REMINDER_KEY) || "[]"); if (!Array.isArray(reminded)) reminded = []; } catch { reminded = []; }
+  const due = todoTasks().filter((task) => !task.data?.trashedAt && task.data?.status !== "completed" && task.data?.remindAt && new Date(task.data.remindAt).getTime() <= Date.now() && !reminded.includes(task.id));
+  if (due.length) { showToast(due.length === 1 ? `待办提醒：${due[0].title}` : `你有 ${due.length} 项待办提醒`); localStorage.setItem(TODO_REMINDER_KEY, JSON.stringify([...reminded, ...due.map((task) => task.id)].slice(-300))); }
+}
+function renderTodayTodoReminder() {
+  const today = dateKey(new Date());
+  const tasks = todoTasks().filter((task) => !task.data?.trashedAt && task.data?.status !== "completed" && dateKey(todoDate(task.data?.dueStart || task.data?.dueEnd) || new Date(0)) === today).sort((a, b) => new Date(a.data?.dueStart || a.data?.dueEnd) - new Date(b.data?.dueStart || b.data?.dueEnd));
+  const items = tasks.length ? `<ul class="todo-today-list">${tasks.map((task) => `<li><span>${esc(task.title)}</span><time>${todoDateLabel(task.data?.dueStart || task.data?.dueEnd)}</time></li>`).join("")}</ul>` : `<p class="todo-today-empty">今天没有待办事项。</p>`;
+  return `<section class="todo-today-card"><div class="todo-today-heading"><div><span class="module-symbol">${symbols.todos}</span><div><h3>今日待办</h3><small>${tasks.length ? `${tasks.length} 项待完成` : "按截止日期汇总"}</small></div></div><a class="text-link" href="#todos" data-view-link="todos">打开待办 →</a></div>${items}</section>`;
+}
 function renderHome() {
-  const recent = entries.filter(searchable).sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt)).slice(0, 4);
+  const recent = entries.filter((entry) => entry.kind !== "todos" && searchable(entry)).sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt)).slice(0, 4);
   const assets = entries.filter((e) => e.kind === "assets");
   const note = entries.find((e) => e.kind === "notes");
   return `${pageHeading("你好，欢迎回来。", "这是你的私人空间，把知识、生活与创作慢慢安放在这里。")}
   <div class="overview-top"><section class="welcome-card"><span class="eyebrow">A LITTLE SPACE FOR YOU</span><h2>让每个念头<br>都有自己的位置。</h2><p>收藏值得回看的知识，记下生活的小片刻，也给正在生长的故事留一盏灯。</p><div class="welcome-actions"><button class="button primary" data-new="notes">写一则小记 <span>↗</span></button><a class="text-link" href="#" data-view-link="knowledge">浏览知识库 →</a></div></section><section class="quote-card"><span class="quote-mark">“</span><blockquote>${note ? preview(note.content, 125) : "今天的想法，也值得被好好收起来。"}</blockquote><small>${note ? `最近的小记 · ${shortDate(note.updatedAt)}` : "A NOTE TO SELF"}</small></section></div>
   <div class="section-line"><h3>你的工作空间</h3><span class="eyebrow">FIVE AREAS</span></div><div class="module-grid">${Object.keys(descriptions).map((kind) => `<a class="module-card" href="#${kind}" data-view-link="${kind}"><span class="module-card-top"><i class="module-symbol">${symbols[kind]}</i><span class="arr">↗</span></span><strong>${names[kind]}</strong><small>${countForKind(kind)} 条记录</small></a>`).join("")}</div>
   <div class="section-line"><h3>最近整理</h3><a href="#" data-view-link="knowledge">查看全部 →</a></div>${recent.length ? `<div class="recent-list">${recent.map((entry) => `<button class="recent-card" data-edit="${esc(entry.id)}"><span class="recent-meta"><span>${symbols[entry.kind]} ${names[entry.kind]}</span><span>${shortDate(entry.updatedAt)}</span></span>${entry.kind === "notes" ? `<p>${preview(entry.content || entry.title, 100)}</p>` : `<strong>${esc(entry.title)}</strong><p>${preview(entry.content, 100)}</p>`}</button>`).join("")}</div>` : `<div class="empty-state"><div class="empty-illustration">✧</div><h3>从一条记录开始</h3><p>你可以先记下一点想法，之后再慢慢整理。</p><button class="button primary" data-new="notes">写一则小记 <span>↗</span></button></div>`}
-  <div class="section-line"><h3>轻量财产概览</h3><a href="#assets" data-view-link="assets">打开财产管理 →</a></div><div class="asset-total"><div><span>已记录资产估值（按币种）</span><strong>${currencySummary(assets)}</strong></div><small>${assets.length} 项 · 手动记录</small></div>`;
+  <div class="section-line"><h3>轻量财产概览</h3><a href="#assets" data-view-link="assets">打开财产管理 →</a></div><div class="asset-total"><div><span>已记录资产估值（按币种）</span><strong>${currencySummary(assets)}</strong></div><small>${assets.length} 项 · 手动记录</small></div>${renderTodayTodoReminder()}`;
 }
 function renderCollection(kind) {
+  if (kind === "todos") return `${pageHeading("待办", "把计划拆成清晰的一步步，按你的节奏完成。")}${renderTodoBoard()}`;
   const list = filtered(kind);
   if (kind === "novels") return activeNovelBookId ? renderNovelWriter(activeNovelBookId) : renderNovelShelf();
   if (kind === "notes") {
@@ -180,13 +485,10 @@ function render() {
   document.body.classList.toggle("novel-fullscreen", Boolean(activeNovelBookId && novelFullscreen));
   updateCounts();
   content.innerHTML = currentView === "home" ? renderHome() : renderCollection(currentView);
+  bindTodo();
   document.querySelectorAll("[data-view-link]").forEach((el) => el.addEventListener("click", (event) => { event.preventDefault(); setView(el.dataset.viewLink); }));
   document.querySelectorAll("[data-new]").forEach((el) => el.addEventListener("click", () => el.dataset.new === "notes" ? startNoteCapture() : openEntry(null, el.dataset.new)));
-  document.querySelectorAll("[data-edit]").forEach((el) => el.addEventListener("click", () => {
-    const entry = entries.find((item) => item.id === el.dataset.edit);
-    if (entry?.kind === "novels") { const book = novelBooks().find((item) => item.id === entry.data?.bookId || item.chapters.some((chapter) => chapter.id === entry.id)); if (book) openNovelBook(book.id); return; }
-    openEntry(entry);
-  }));
+  document.querySelectorAll("[data-edit]").forEach(bindEntryCardEdit);
   document.querySelectorAll("[data-novel-action]").forEach((el) => el.addEventListener("click", () => handleNovelAction(el.dataset.novelAction, el.dataset.id || "")));
   document.querySelectorAll("[data-novel-book]").forEach((el) => el.addEventListener("click", () => openNovelBook(el.dataset.novelBook)));
   document.querySelectorAll("[data-novel-chapter]").forEach((el) => el.addEventListener("click", async () => { clearTimeout(novelSaveTimer); clearTimeout(novelProjectSaveTimer); await saveActiveNovelChapter(); await saveActiveNovelProject(); activeNovelChapterId = el.dataset.novelChapter; novelSaveState = "已保存"; render(); }));
@@ -627,8 +929,21 @@ async function saveNoteRecord(text, tags, id = "") {
   const index = entries.findIndex((item) => item.id === entry.id);
   if (index >= 0) entries[index] = entry; else entries.unshift(entry);
   inlineNoteDraft = ""; inlineNoteTags = [];
-  persistLocal(); render(); closeModal("entry-modal"); showToast("小记已保存");
-  if (cloud && session) await saveRemote(entry);
+  closeModal("entry-modal");
+  if (currentView === "notes") {
+    const list = document.querySelector(".notes-list");
+    if (list) {
+      const oldCard = list.querySelector(`[data-edit="${CSS.escape(entry.id)}"]`);
+      const cardElement = document.createElement("div"); cardElement.innerHTML = noteCard(entry);
+      const nextCard = cardElement.firstElementChild;
+      if (oldCard) oldCard.replaceWith(nextCard); else { list.querySelector(".note-empty")?.remove(); list.prepend(nextCard); }
+      bindEntryCardEdit(nextCard);
+    }
+    const composer = document.querySelector("#inline-note-form");
+    if (composer) { composer.elements.content.value = ""; renderNoteTagPicker([], "note-tag-picker-inline"); }
+  } else render();
+  schedulePersistLocal(); showToast("小记已保存");
+  void saveRemote(entry);
 }
 async function saveNoteTagsRemote() {
   persistNoteTagsLocal();
@@ -750,7 +1065,7 @@ async function activateSession(newSession) {
   setSyncLabel("正在读取云端…", "busy");
   const { data, error } = await cloud.from("entries").select("*").order("updated_at", { ascending: false });
   if (error) { setSyncLabel("读取失败", "error"); showToast(`云端读取失败：${error.message}`); return; }
-  entries = (data || []).map(rowToEntry); persistLocal(); await loadNoteTagsRemote(); render(); setSyncLabel("已同步");
+  entries = (data || []).map(rowToEntry); persistLocal(); await loadNoteTagsRemote(); render(); setSyncLabel("已同步"); checkTodoReminders();
   if (realtimeChannel) await cloud.removeChannel(realtimeChannel);
   realtimeChannel = cloud.channel(`entries-${session.user.id}`).on("postgres_changes", { event: "*", schema: "public", table: "entries", filter: `user_id=eq.${session.user.id}` }, async () => {
     const { data: fresh, error: reloadError } = await cloud.from("entries").select("*").order("updated_at", { ascending: false });
@@ -805,4 +1120,4 @@ document.querySelector("#password-form").addEventListener("submit", async (event
   closeModal("password-modal"); closeModal("auth-modal"); showToast("登录密码已设置");
 });
 
-authUi(); render(); connectCloud();
+authUi(); render(); checkTodoReminders(); window.setInterval(checkTodoReminders, 60_000); connectCloud();

@@ -2,7 +2,7 @@
 create table if not exists public.entries (
   id uuid primary key,
   user_id uuid not null references auth.users(id) on delete cascade,
-  kind text not null check (kind in ('knowledge', 'notes', 'skills', 'assets', 'novels')),
+  kind text not null check (kind in ('knowledge', 'notes', 'skills', 'assets', 'novels', 'todos')),
   title text not null check (char_length(title) between 1 and 120),
   content text not null default '',
   tags text[] not null default '{}',
@@ -10,6 +10,11 @@ create table if not exists public.entries (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+-- Keep this constraint in sync when adding a new entry kind. Safe to rerun on existing projects.
+alter table public.entries drop constraint if exists entries_kind_check;
+alter table public.entries add constraint entries_kind_check
+  check (kind in ('knowledge', 'notes', 'skills', 'assets', 'novels', 'todos'));
 
 alter table public.entries enable row level security;
 revoke all on table public.entries from anon, authenticated;

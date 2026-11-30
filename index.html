@@ -11,7 +11,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./styles.css?v=novel-five-pane-4" />
+    <link rel="stylesheet" href="./styles.css?v=todo-lists-tags-1" />
   </head>
   <body>
     <div class="app-shell">
@@ -28,6 +28,7 @@
           <button class="nav-item" data-view="skills"><span class="nav-icon">◈</span>技能点 <span class="nav-count" data-count="skills">0</span></button>
           <button class="nav-item" data-view="assets"><span class="nav-icon">◉</span>财产管理 <span class="nav-count" data-count="assets">0</span></button>
           <button class="nav-item" data-view="novels"><span class="nav-icon">▧</span>小说创作 <span class="nav-count" data-count="novels">0</span></button>
+          <button class="nav-item" data-view="todos"><span class="nav-icon">☑</span>待办 <span class="nav-count" data-count="todos">0</span></button>
         </nav>
         <div class="sidebar-bottom">
           <div class="privacy-card">
@@ -83,6 +84,13 @@
       </section>
     </div>
 
+    <div class="modal-backdrop" id="todo-modal" hidden>
+      <section class="modal todo-dialog" role="dialog" aria-modal="true" aria-labelledby="todo-modal-title">
+        <header class="modal-header"><div><span class="eyebrow">待办管理</span><h2 id="todo-modal-title">新建任务</h2></div><button class="close-button" data-close="todo-modal" aria-label="关闭">×</button></header>
+        <form id="todo-form"><div id="todo-form-fields" class="todo-form-fields"></div><div class="modal-actions"><button type="button" class="button quiet" data-close="todo-modal">取消</button><button type="submit" class="button primary">保存</button></div></form>
+      </section>
+    </div>
+
     <div class="modal-backdrop" id="tag-manager-modal" hidden>
       <section class="modal auth-modal" role="dialog" aria-modal="true" aria-labelledby="tag-manager-title">
         <header class="modal-header"><div><span class="eyebrow">小记标签</span><h2 id="tag-manager-title">创建与管理标签</h2></div><button class="close-button" data-close="tag-manager-modal" aria-label="关闭">×</button></header>
@@ -125,6 +133,6 @@
       </section>
     </div>
     <div class="toast" id="toast" role="status"></div>
-    <script type="module" src="./app.js"></script>
+    <script type="module" src="./app.js?v=todo-lists-tags-1"></script>
   </body>
 </html>
