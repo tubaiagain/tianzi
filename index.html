@@ -2,8 +2,10 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#f5f4ef" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="description" content="私人知识与创作空间" />
     <title>天资 · 私人空间</title>
     <link rel="manifest" href="./manifest.webmanifest" />
@@ -11,7 +13,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./styles.css?v=notes-richtext-1" />
+    <link rel="stylesheet" href="./styles.css?v=nav-reorder-1" />
   </head>
   <body>
     <div class="app-shell">
@@ -35,7 +37,10 @@
             <span class="privacy-icon">⌑</span>
             <div><strong>只属于你的空间</strong><p id="privacy-copy">内容保存在当前设备</p></div>
           </div>
-          <button class="account-button" id="account-button"><span class="avatar">我</span><span class="account-text"><b id="account-label">本地空间</b><small id="account-subtitle">点击连接云端同步</small></span><span class="more">···</span></button>
+          <div class="account-row">
+            <button class="account-button" id="account-button"><span class="avatar">我</span><span class="account-text"><b id="account-label">本地空间</b><small id="account-subtitle">点击连接云端同步</small></span></button>
+            <button type="button" class="settings-button" id="settings-button" title="设置" aria-label="设置">⚙</button>
+          </div>
         </div>
       </aside>
 
@@ -84,7 +89,7 @@
             <label class="field full" id="free-tags-field"><span>标签 <small>用逗号分隔</small></span><input name="tags" placeholder="灵感, 阅读, 待整理" /></label>
             <div class="field full note-tags-field" id="note-tags-field" hidden><span>标签 <small>可多选；不选时自动归为随笔</small></span><div class="note-tag-picker" id="note-tag-picker"></div></div>
           </div>
-          <div class="modal-actions"><button type="button" class="button quiet delete-entry" id="delete-entry" hidden>删除</button><span class="modal-action-spacer"></span><span class="note-autosave-hint" id="note-autosave-hint" hidden>退出自动保存</span><button type="button" class="button quiet" id="entry-cancel-button" data-close="entry-modal">取消</button><button type="submit" class="button primary" id="entry-submit-button">保存记录 <span>↗</span></button></div>
+          <div class="modal-actions"><button type="button" class="button quiet delete-entry" id="delete-entry" hidden>删除</button><button type="button" class="button quiet" id="note-history-button" hidden>查看历史版本</button><button type="button" class="button quiet" id="note-to-todo-button" hidden>转为待办</button><button type="button" class="button quiet" id="note-to-knowledge-button" hidden>转为知识库</button><span class="modal-action-spacer"></span><span class="note-autosave-hint" id="note-autosave-hint" hidden>退出自动保存</span><button type="button" class="button quiet" id="entry-cancel-button" data-close="entry-modal">取消</button><button type="submit" class="button primary" id="entry-submit-button">保存记录 <span>↗</span></button></div>
         </form>
       </section>
     </div>
@@ -144,7 +149,67 @@
         <p class="auth-footnote">密码由 Supabase 账号管理。请勿把密码发给我。</p>
       </section>
     </div>
+    <div class="modal-backdrop" id="note-history-modal" hidden>
+      <section class="modal note-history-modal" role="dialog" aria-modal="true" aria-labelledby="note-history-title">
+        <header class="modal-header"><div><span class="eyebrow" id="note-history-subtitle">版本记录</span><h2 id="note-history-title">小记历史版本</h2></div><button class="close-button" data-close="note-history-modal" aria-label="关闭">×</button></header>
+        <div class="note-history-list" id="note-history-list"></div>
+      </section>
+    </div>
+    <div class="modal-backdrop" id="note-action-modal" hidden>
+      <section class="modal note-action-modal" role="dialog" aria-modal="true" aria-labelledby="note-action-title">
+        <header class="modal-header"><div><span class="eyebrow" id="note-action-eyebrow">小记操作</span><h2 id="note-action-title">确认操作</h2></div><button class="close-button" data-close="note-action-modal" aria-label="关闭">×</button></header>
+        <p class="note-action-desc" id="note-action-desc"></p>
+        <div class="note-action-check-row" id="note-action-delete-wrap" hidden>
+          <label class="note-action-check"><input type="checkbox" id="note-action-delete-original" /><span>转换后同时删除原小记</span></label>
+          <button type="button" class="note-action-default-btn" id="note-action-default-toggle">默认：不勾选</button>
+        </div>
+        <div class="modal-actions"><button type="button" class="button quiet" data-close="note-action-modal">取消</button><button type="button" class="button primary" id="note-action-confirm">确定</button></div>
+      </section>
+    </div>
+    <div class="modal-backdrop" id="settings-modal" hidden>
+      <section class="modal settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+        <header class="modal-header"><div><span class="eyebrow">偏好与维护</span><h2 id="settings-title">设置</h2></div><button class="close-button" data-close="settings-modal" aria-label="关闭">×</button></header>
+        <div class="settings-sections">
+          <section class="settings-section">
+            <div class="settings-row">
+              <div><strong>版本与更新</strong><small id="settings-version-info">当前网页版本：2026.11.30.1</small></div>
+              <button type="button" class="button primary" id="check-update-button">检查更新</button>
+            </div>
+            <div class="settings-update-box" id="settings-update-box" hidden>
+              <p id="settings-update-message"></p>
+              <div class="settings-update-actions">
+                <button type="button" class="button primary" id="apply-update-button" hidden>立即更新</button>
+                <a class="button quiet" id="download-apk-link" href="#" target="_blank" rel="noopener noreferrer" hidden>下载最新安装包</a>
+              </div>
+            </div>
+          </section>
+          <section class="settings-section">
+            <div class="settings-row">
+              <div><strong>启动默认页面</strong><small>打开天资时优先显示的模块</small></div>
+              <select class="select-filter" id="settings-default-view" aria-label="启动默认页面">
+                <option value="home">总览</option>
+                <option value="notes">小记</option>
+                <option value="todos">待办</option>
+                <option value="knowledge">知识库</option>
+                <option value="novels">小说创作</option>
+              </select>
+            </div>
+          </section>
+          <section class="settings-section">
+            <div class="settings-row">
+              <div><strong>小记标签与备份</strong><small>管理标签、导出本地 JSON 备份或立即同步云端</small></div>
+            </div>
+            <div class="settings-actions-grid">
+              <button type="button" class="button quiet" id="settings-sync-now">立即同步云端</button>
+              <button type="button" class="button quiet" id="settings-manage-tags">管理小记标签</button>
+              <button type="button" class="button quiet" id="settings-export-backup">导出 JSON 备份</button>
+              <button type="button" class="button quiet danger-text" id="settings-clear-cache">清理本地缓存</button>
+            </div>
+          </section>
+        </div>
+      </section>
+    </div>
     <div class="toast" id="toast" role="status"></div>
-    <script type="module" src="./app.js?v=notes-richtext-1"></script>
+    <script type="module" src="./app.js?v=nav-reorder-1"></script>
   </body>
 </html>

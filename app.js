@@ -1,5 +1,9 @@
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from "./config.js";
 
+const APP_WEB_VERSION = "2026.11.30.1";
+const DEFAULT_VIEW_KEY = "tianzi.default-view.v1";
+const NAV_ORDER_KEY = "tianzi.nav-order.v1";
+const NOTE_DELETE_AFTER_CONVERT_KEY = "tianzi.note-delete-after-convert.v1";
 const STORAGE_KEY = "shipage.entries.v1";
 const PRE_CLOUD_KEY = `${STORAGE_KEY}.pre-cloud`;
 const MODE_KEY = "shipage.mode.v1";
@@ -14,13 +18,15 @@ const descriptions = { knowledge: "收藏知识，让思考彼此连接。", not
 const form = document.querySelector("#entry-form");
 const content = document.querySelector("#content");
 const toastElement = document.querySelector("#toast");
-let entries = localStorage.getItem(MODE_KEY) === "cloud" ? [] : readLocal();
+let entries = readLocal();
 let noteTags = readNoteTags();
-let currentView = "home";
+let currentView = names[localStorage.getItem(DEFAULT_VIEW_KEY)] ? localStorage.getItem(DEFAULT_VIEW_KEY) : "home";
 let searchQuery = "";
 let cloud = null;
 let session = null;
 let realtimeChannel = null;
+let lastCloudSyncAt = 0;
+let cloudSyncPromise = null;
 let toastTimer;
 let supabaseModule;
 let passwordSetupPending = ["invite", "recovery"].includes(new URLSearchParams(window.location.hash.slice(1)).get("type"));
@@ -92,8 +98,15 @@ window.addEventListener("pagehide", () => {
   flushScheduledPersist();
 });
 window.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "hidden") syncNoteDraftsSnapshot();
+  if (document.visibilityState === "hidden") {
+    syncNoteDraftsSnapshot();
+  } else if (document.visibilityState === "visible") {
+    void handleAppResume();
+  }
 });
+window.addEventListener("focus", () => { void handleAppResume(); });
+window.addEventListener("online", () => { void handleAppResume(true); });
+window.addEventListener("pageshow", (event) => { if (event.persisted) void handleAppResume(true); });
 function configured() { return Boolean(SUPABASE_URL && SUPABASE_PUBLISHABLE_KEY); }
 function esc(value = "") { return String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]); }
 function safeReferenceUrl(value) { try { const url = new URL(value); return ["http:", "https:"].includes(url.protocol) ? url.href : ""; } catch { return ""; } }
@@ -352,15 +365,40 @@ function card(entry) {
   const meta = entry.kind === "assets" ? `${esc(entry.data?.category || "资产")} · ${esc(entry.data?.currency || "CNY")} ${Number(entry.data?.value || 0).toLocaleString("zh-CN")}` : entry.kind === "skills" ? `掌握进度 ${Number(entry.data?.progress || 0)}%` : entry.kind === "novels" ? `${esc(entry.data?.project || "未命名作品")} · ${esc(entry.data?.chapter || "章节")}` : `${esc(names[entry.kind])} · ${shortDate(entry.updatedAt)}`;
   return `<button class="entry-card" data-edit="${esc(entry.id)}"><div class="entry-meta"><span class="entry-kind"><i></i>${meta}</span><span>${shortDate(entry.updatedAt)}</span></div><strong>${esc(entry.title)}</strong><p>${preview(entry.content)}</p><span class="entry-tags">${(entry.tags || []).slice(0, 4).map((tag) => `<i class="tag">${esc(tag)}</i>`).join("")}</span></button>`;
 }
+function noteHistorySnapshots(entry) {
+  if (Array.isArray(entry?.data?.history) && entry.data.history.length) return entry.data.history;
+  if (!entry) return [];
+  return [{
+    savedAt: entry.createdAt || entry.updatedAt || new Date().toISOString(),
+    action: "create",
+    content: noteDisplayHtml(entry),
+    richText: true,
+    tags: [...(entry.tags || [])]
+  }];
+}
+function closeAllNoteMenus(exceptMenu = null) {
+  document.querySelectorAll(".note-card-menu").forEach((menu) => {
+    const card = menu.closest(".note-card");
+    if (menu === exceptMenu) {
+      card?.classList.add("is-menu-open");
+      return;
+    }
+    menu.hidden = true;
+    menu.previousElementSibling?.setAttribute("aria-expanded", "false");
+    card?.classList.remove("is-menu-open");
+  });
+}
 function noteCard(entry) {
   const bodyHtml = noteDisplayHtml(entry) || esc(entry.title || "");
   const created = entry.createdAt || entry.updatedAt;
-  return `<article class="note-card" data-note-card="${esc(entry.id)}" tabindex="0"><div class="note-card-body">${bodyHtml}</div><div class="note-card-footer"><span class="note-card-tags">${(entry.tags || []).map((tag) => `<i class="tag">${esc(tag)}</i>`).join("")}</span><time title="${esc(formatFullDate(created))}">${shortDate(created)}</time></div></article>`;
+  const historyCount = noteHistorySnapshots(entry).length;
+  return `<article class="note-card" data-note-card="${esc(entry.id)}" tabindex="0"><div class="note-card-top"><div class="note-card-body">${bodyHtml}</div><div class="note-menu-wrap"><button type="button" class="note-menu-trigger" data-note-menu-toggle aria-label="小记操作菜单" aria-expanded="false">···</button><div class="note-card-menu" hidden><button type="button" class="note-card-menu-item" data-note-action="history" data-note-id="${esc(entry.id)}"><span>查看历史版本</span>${historyCount > 1 ? `<small>${historyCount}</small>` : ""}</button><button type="button" class="note-card-menu-item" data-note-action="to-todo" data-note-id="${esc(entry.id)}"><span>转为待办</span></button><button type="button" class="note-card-menu-item" data-note-action="to-knowledge" data-note-id="${esc(entry.id)}"><span>转为知识库</span></button><button type="button" class="note-card-menu-item danger" data-note-action="delete" data-note-id="${esc(entry.id)}"><span>删除</span></button></div></div></div><div class="note-card-footer"><span class="note-card-tags">${(entry.tags || []).map((tag) => `<i class="tag">${esc(tag)}</i>`).join("")}</span><time title="${esc(formatFullDate(created))}">${shortDate(created)}</time></div></article>`;
 }
 function bindNoteCardEdit(cardEl) {
   if (!cardEl || cardEl.dataset.noteEditBound) return;
   cardEl.dataset.noteEditBound = "true";
-  cardEl.addEventListener("dblclick", () => {
+  cardEl.addEventListener("dblclick", (event) => {
+    if (event.target.closest(".note-menu-wrap")) return;
     const entry = entries.find((item) => item.id === cardEl.dataset.noteCard);
     if (entry) openEntry(entry);
   });
@@ -368,6 +406,28 @@ function bindNoteCardEdit(cardEl) {
     if (event.key !== "Enter" || event.target !== cardEl) return;
     const entry = entries.find((item) => item.id === cardEl.dataset.noteCard);
     if (entry) openEntry(entry);
+  });
+  const menuTrigger = cardEl.querySelector("[data-note-menu-toggle]");
+  const menu = cardEl.querySelector(".note-card-menu");
+  menuTrigger?.addEventListener("click", (event) => {
+    event.stopPropagation();
+    const opening = Boolean(menu?.hidden);
+    closeAllNoteMenus(opening ? menu : null);
+    if (!menu) return;
+    menu.hidden = !opening;
+    menuTrigger.setAttribute("aria-expanded", String(opening));
+    cardEl.classList.toggle("is-menu-open", opening);
+  });
+  cardEl.querySelectorAll("[data-note-action]").forEach((button) => {
+    button.addEventListener("click", (event) => {
+      event.stopPropagation();
+      closeAllNoteMenus();
+      const { noteAction, noteId } = button.dataset;
+      if (noteAction === "history") openNoteHistory(noteId);
+      else if (noteAction === "to-todo" || noteAction === "to-knowledge" || noteAction === "delete") {
+        void openNoteActionModal(noteAction, noteId);
+      }
+    });
   });
 }
 function bindEntryCardEdit(button) {
@@ -1057,6 +1117,13 @@ function openEntry(entry = null, kind = "notes") {
   document.querySelector("#modal-title").textContent = selectedKind === "notes" ? (entry ? "编辑小记" : "写一则小记") : entry ? "继续整理这条记录" : "写下一点什么";
   document.querySelector("#delete-entry").hidden = !entry;
   document.querySelector("#delete-entry").dataset.entryId = entry?.id || "";
+  const isExistingNote = Boolean(entry && selectedKind === "notes");
+  ["#note-history-button", "#note-to-todo-button", "#note-to-knowledge-button"].forEach((selector) => {
+    const button = document.querySelector(selector);
+    if (!button) return;
+    button.hidden = !isExistingNote;
+    button.dataset.entryId = entry?.id || "";
+  });
   document.querySelector("#entry-modal").classList.toggle("note-sheet-mode", selectedKind === "notes");
   const cancelBtn = document.querySelector("#entry-cancel-button");
   const submitBtn = document.querySelector("#entry-submit-button");
@@ -1198,6 +1265,7 @@ function ensureDraftTagAvailable() {
   persistNoteTagsLocal();
   void saveNoteTagsRemote();
 }
+function closeMobileSidebar() { document.querySelector("#sidebar")?.classList.remove("open"); }
 function showModal(id) { document.getElementById(id).hidden = false; }
 function closeModal(id) {
   if (id === "entry-modal" && activeModalNoteState && !document.getElementById(id).hidden) {
@@ -1222,7 +1290,17 @@ async function deleteRemote(id) {
   if (error) { setSyncLabel("同步失败", "error"); showToast(`删除云端记录失败：${error.message}`); }
   else setSyncLabel("已同步");
 }
-async function saveNoteRecord(htmlOrText, tags = [], id = "", { isDraft = false, silent = false, skipDomUpdate = false, immediatePersist = false } = {}) {
+function buildNoteHistory(old, cleanHtml, finalTags, now, action) {
+  const snapshot = { savedAt: now, action, content: cleanHtml, richText: true, tags: [...finalTags] };
+  if (!old) return [snapshot];
+  const base = noteHistorySnapshots(old).map((item) => ({ ...item }));
+  const latest = base[base.length - 1];
+  const sameAsLatest = latest && sanitizeNoteHtml(latest.content || "") === cleanHtml && JSON.stringify(latest.tags || []) === JSON.stringify(finalTags);
+  if (sameAsLatest) return base;
+  const next = [...base, snapshot];
+  return next.length > 50 ? [next[0], ...next.slice(-49)] : next;
+}
+async function saveNoteRecord(htmlOrText, tags = [], id = "", { isDraft = false, silent = false, skipDomUpdate = false, immediatePersist = false, historyAction = "" } = {}) {
   const cleanHtml = sanitizeNoteHtml(htmlOrText);
   if (!hasNoteContent(cleanHtml)) return null;
   if (isDraft) ensureDraftTagAvailable();
@@ -1231,13 +1309,15 @@ async function saveNoteRecord(htmlOrText, tags = [], id = "", { isDraft = false,
   const finalTags = isDraft
     ? [...new Set([...(tags || []).filter((tag) => tag !== DEFAULT_NOTE_TAG), DRAFT_NOTE_TAG])]
     : ((tags || []).length ? [...tags] : [DEFAULT_NOTE_TAG]);
+  const action = historyAction || (old ? "edit" : (isDraft ? "draft" : "create"));
+  const history = buildNoteHistory(old, cleanHtml, finalTags, now, action);
   const entry = {
     id: old?.id || crypto.randomUUID(),
     kind: "notes",
     title: makeNoteTitle(cleanHtml, now),
     content: cleanHtml,
     tags: finalTags,
-    data: { ...(old?.data || {}), richText: true },
+    data: { ...(old?.data || {}), richText: true, history },
     createdAt: old?.createdAt || now,
     updatedAt: now
   };
@@ -1408,14 +1488,260 @@ form.addEventListener("submit", async (event) => {
   persistLocal(); render(); closeModal("entry-modal"); showToast("已保存到你的空间");
   if (cloud && session) await saveRemote(entry);
 });
-document.querySelector("#delete-entry").addEventListener("click", async (event) => {
-  const id = event.currentTarget.dataset.entryId;
+async function deleteEntryById(id, { skipConfirm = false } = {}) {
   const entry = entries.find((item) => item.id === id);
-  if (!entry || !window.confirm(`删除「${entry.title}」？此操作无法撤销。`)) return;
+  if (!entry) return false;
+  if (!skipConfirm && !window.confirm(`删除「${entry.title || "这条小记"}」？此操作无法撤销。`)) return false;
   activeModalNoteState = null;
   clearPendingSync(id);
-  entries = entries.filter((item) => item.id !== id); persistLocal(); syncNoteDraftsSnapshot(); render(); closeModal("entry-modal"); showToast("记录已删除");
+  entries = entries.filter((item) => item.id !== id);
+  persistLocal();
+  syncNoteDraftsSnapshot();
+  if (!document.getElementById("entry-modal").hidden) document.getElementById("entry-modal").hidden = true;
+  render();
+  showToast("记录已删除");
   await deleteRemote(id);
+  return true;
+}
+async function flushActiveModalNoteEdits(id) {
+  if (document.getElementById("entry-modal").hidden || !activeModalNoteState || activeModalNoteState.id !== id) return;
+  const modalEditor = document.querySelector("#modal-note-content");
+  const cleanHtml = sanitizeNoteHtml(modalEditor?.innerHTML || "");
+  const tags = selectedNoteTags("note-tag-picker");
+  const changed = cleanHtml !== activeModalNoteState.originalHtml || JSON.stringify(tags) !== JSON.stringify(activeModalNoteState.originalTags);
+  if (changed && hasNoteContent(cleanHtml)) {
+    await saveNoteRecord(cleanHtml, tags, id, { isDraft: false, silent: true, skipDomUpdate: true, immediatePersist: true });
+  }
+}
+/**
+ * 判断小记是否仅由单一类型的列表（纯有序列表 <ol> 或纯无序列表 <ul>）构成。
+ * - 若只存在一种列表且列表外无非空文本，则将每一行 <li> 拆分为一条子任务；
+ * - 若为纯文本、文本与列表混排、或序号列表与圆点列表混排，则返回 null，按单条待办处理。
+ */
+function parseNoteListForTodo(entry) {
+  const html = noteDisplayHtml(entry);
+  if (!html) return null;
+  const parsed = new DOMParser().parseFromString(`<div>${html}</div>`, "text/html");
+  const root = parsed.body.firstElementChild;
+  if (!root) return null;
+
+  const olCount = root.querySelectorAll("ol").length;
+  const ulCount = root.querySelectorAll("ul").length;
+  // 必须严格只有一种列表类型（不能同时出现 ol 和 ul，也不能都没有）
+  if ((olCount > 0 && ulCount > 0) || (olCount === 0 && ulCount === 0)) return null;
+
+  // 检查列表之外是否存在非空文本（忽略纯空白和换行标签），防止“文本+列表混排”被误拆
+  const clone = root.cloneNode(true);
+  clone.querySelectorAll("ol, ul").forEach((listEl) => listEl.remove());
+  const outsideText = (clone.textContent || "").replace(/\u200B/g, "").trim();
+  if (outsideText) return null;
+
+  const items = [...root.querySelectorAll("li")]
+    .map((li) => (li.textContent || "").replace(/\u200B/g, "").trim())
+    .filter(Boolean);
+  return items.length ? items : null;
+}
+
+let pendingNoteAction = null;
+
+function syncNoteActionDefaultButton() {
+  const isDefaultOn = localStorage.getItem(NOTE_DELETE_AFTER_CONVERT_KEY) === "true";
+  const btn = document.querySelector("#note-action-default-toggle");
+  if (!btn) return;
+  btn.textContent = isDefaultOn ? "默认：已勾选" : "默认：不勾选";
+  btn.classList.toggle("is-on", isDefaultOn);
+}
+
+async function openNoteActionModal(action, id) {
+  await flushActiveModalNoteEdits(id);
+  const entry = entries.find((item) => item.id === id);
+  if (!entry) return;
+  if (!document.getElementById("entry-modal").hidden) {
+    activeModalNoteState = null;
+    document.getElementById("entry-modal").hidden = true;
+  }
+  pendingNoteAction = { action, id };
+  const eyebrowEl = document.querySelector("#note-action-eyebrow");
+  const titleEl = document.querySelector("#note-action-title");
+  const descEl = document.querySelector("#note-action-desc");
+  const deleteWrap = document.querySelector("#note-action-delete-wrap");
+  const deleteCheckbox = document.querySelector("#note-action-delete-original");
+  const confirmBtn = document.querySelector("#note-action-confirm");
+
+  deleteCheckbox.checked = localStorage.getItem(NOTE_DELETE_AFTER_CONVERT_KEY) === "true";
+  syncNoteActionDefaultButton();
+
+  if (action === "to-todo") {
+    const listItems = parseNoteListForTodo(entry);
+    eyebrowEl.textContent = "小记转化";
+    titleEl.textContent = "转为待办";
+    descEl.textContent = listItems
+      ? `检测到纯列表格式，将新建总待办「小记转化（${listItems.length}项）」并拆分为 ${listItems.length} 条分待办，放入收集箱。`
+      : "将把这条小记转为收集箱中的 1 条待办。";
+    deleteWrap.hidden = false;
+    confirmBtn.textContent = "确认转为待办";
+    confirmBtn.className = "button primary";
+  } else if (action === "to-knowledge") {
+    eyebrowEl.textContent = "小记转化";
+    titleEl.textContent = "转为知识库";
+    descEl.textContent = "将把这条小记的正文与标签保存到知识库。";
+    deleteWrap.hidden = false;
+    confirmBtn.textContent = "确认转为知识库";
+    confirmBtn.className = "button primary";
+  } else {
+    eyebrowEl.textContent = "删除确认";
+    titleEl.textContent = entry.kind === "notes" ? "删除这条小记" : `删除「${entry.title || "这条记录"}」`;
+    descEl.textContent = "删除后将从本机与云端移除，此操作无法撤销。";
+    deleteWrap.hidden = true;
+    confirmBtn.textContent = "确认删除";
+    confirmBtn.className = "button danger";
+  }
+  showModal("note-action-modal");
+}
+
+document.querySelector("#note-action-default-toggle").addEventListener("click", () => {
+  const nextDefault = localStorage.getItem(NOTE_DELETE_AFTER_CONVERT_KEY) !== "true";
+  localStorage.setItem(NOTE_DELETE_AFTER_CONVERT_KEY, String(nextDefault));
+  document.querySelector("#note-action-delete-original").checked = nextDefault;
+  syncNoteActionDefaultButton();
+  showToast(nextDefault ? "已设为默认勾选删除原小记" : "已设为默认不勾选删除原小记");
+});
+
+document.querySelector("#note-action-confirm").addEventListener("click", async () => {
+  const current = pendingNoteAction;
+  if (!current) return;
+  const deleteOriginal = Boolean(document.querySelector("#note-action-delete-original").checked);
+  pendingNoteAction = null;
+  closeModal("note-action-modal");
+  if (current.action === "delete") {
+    await deleteEntryById(current.id, { skipConfirm: true });
+  } else if (current.action === "to-todo") {
+    await convertNoteToTodo(current.id, { deleteOriginal });
+  } else if (current.action === "to-knowledge") {
+    await convertNoteToKnowledge(current.id, { deleteOriginal });
+  }
+});
+
+/**
+ * 将小记转为待办（放入收集箱）：
+ * - 单一类型列表：生成一个总待办「小记转化（N项）」，每行列表项作为分待办（subtasks）
+ * - 纯文本或混合格式：生成一条普通待办（首行为标题，其余为备注）
+ */
+async function convertNoteToTodo(id, { deleteOriginal = false } = {}) {
+  const entry = entries.find((item) => item.id === id && item.kind === "notes");
+  if (!entry) return;
+  const plain = notePlainText(entry.content, entry.data?.richText).trim();
+  if (!plain) { showToast("小记内容为空，无法转换"); return; }
+
+  const listItems = parseNoteListForTodo(entry);
+  const now = new Date().toISOString();
+  let title = "";
+  let contentText = "";
+  let subtasks = [];
+
+  if (listItems) {
+    title = `小记转化（${listItems.length}项）`;
+    subtasks = listItems.map((text) => ({ id: crypto.randomUUID(), title: text.slice(0, 160), completed: false }));
+  } else {
+    const lines = plain.split(/\n+/).map((line) => line.trim()).filter(Boolean);
+    title = (lines[0] || plain).slice(0, 120);
+    contentText = lines.length > 1 ? lines.slice(1).join("\n") : "";
+  }
+
+  const todoEntry = {
+    id: crypto.randomUUID(),
+    kind: "todos",
+    title,
+    content: contentText,
+    tags: [],
+    data: { entityType: "task", status: "pending", listId: TODO_INBOX_ID, tagId: "", dueStart: "", dueEnd: "", remindAt: "", subtasks, fromNoteId: entry.id },
+    createdAt: now,
+    updatedAt: now
+  };
+  entries.unshift(todoEntry);
+  persistLocal();
+  render();
+  if (cloud && session) await saveRemote(todoEntry);
+  const convertedLabel = listItems ? `已转为待办（含 ${listItems.length} 条分待办）` : "已转为待办（收集箱）";
+  if (deleteOriginal) {
+    await deleteEntryById(entry.id, { skipConfirm: true });
+  }
+  showToast(convertedLabel);
+}
+async function convertNoteToKnowledge(id, { deleteOriginal = false } = {}) {
+  const entry = entries.find((item) => item.id === id && item.kind === "notes");
+  if (!entry) return;
+  const plain = notePlainText(entry.content, entry.data?.richText).trim();
+  if (!plain) { showToast("小记内容为空，无法转换"); return; }
+  const now = new Date().toISOString();
+  const knowledgeEntry = {
+    id: crypto.randomUUID(),
+    kind: "knowledge",
+    title: makeNoteTitle(entry.content, entry.createdAt || now),
+    content: plain,
+    tags: [...(entry.tags || [])],
+    data: { fromNoteId: entry.id },
+    createdAt: now,
+    updatedAt: now
+  };
+  entries.unshift(knowledgeEntry);
+  persistLocal();
+  render();
+  if (cloud && session) await saveRemote(knowledgeEntry);
+  if (deleteOriginal) {
+    await deleteEntryById(entry.id, { skipConfirm: true });
+  }
+  showToast("已转为知识库条目");
+}
+function openNoteHistory(id) {
+  const entry = entries.find((item) => item.id === id && item.kind === "notes");
+  if (!entry) return;
+  const history = noteHistorySnapshots(entry);
+  const actionLabels = { create: "首次建立", draft: "首次草稿", edit: "修改后", restore: "恢复版本" };
+  document.querySelector("#note-history-subtitle").textContent = `共 ${history.length} 个版本`;
+  document.querySelector("#note-history-title").textContent = "小记历史版本";
+  const list = document.querySelector("#note-history-list");
+  list.innerHTML = [...history].map((item, idx) => ({ item, idx })).reverse().map(({ item, idx }) => {
+    const isLatest = idx === history.length - 1;
+    const label = idx === 0 ? "首次建立" : (actionLabels[item.action] || "修改后");
+    const bodyHtml = sanitizeNoteHtml(item.content || "") || esc(notePlainText(item.content || "", true));
+    const tagsHtml = (item.tags || []).map((tag) => `<i class="tag">${esc(tag)}</i>`).join("");
+    return `<article class="note-history-item"><div class="note-history-head"><span class="note-history-badge">第 ${idx + 1} 版 · ${label}${isLatest ? "（当前）" : ""}<small>${formatFullDate(item.savedAt)}</small></span>${isLatest ? "" : `<button type="button" class="note-history-restore" data-restore-note="${esc(entry.id)}" data-restore-index="${idx}">恢复此版本</button>`}</div><div class="note-history-body note-card-body">${bodyHtml}</div>${tagsHtml ? `<div class="note-history-tags">${tagsHtml}</div>` : ""}</article>`;
+  }).join("");
+  list.querySelectorAll("[data-restore-note]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      const noteId = button.dataset.restoreNote;
+      const versionIndex = Number(button.dataset.restoreIndex);
+      await restoreNoteVersion(noteId, versionIndex);
+    });
+  });
+  showModal("note-history-modal");
+}
+async function restoreNoteVersion(noteId, versionIndex) {
+  const entry = entries.find((item) => item.id === noteId && item.kind === "notes");
+  if (!entry) return;
+  const history = noteHistorySnapshots(entry);
+  const target = history[versionIndex];
+  if (!target) return;
+  await saveNoteRecord(target.content || "", target.tags || [], entry.id, { isDraft: false, silent: true, immediatePersist: true, historyAction: "restore" });
+  closeModal("note-history-modal");
+  showToast(`已恢复到第 ${versionIndex + 1} 版`);
+}
+document.querySelector("#delete-entry").addEventListener("click", (event) => {
+  void openNoteActionModal("delete", event.currentTarget.dataset.entryId);
+});
+document.querySelector("#note-history-button").addEventListener("click", async (event) => {
+  const id = event.currentTarget.dataset.entryId;
+  await flushActiveModalNoteEdits(id);
+  activeModalNoteState = null;
+  document.getElementById("entry-modal").hidden = true;
+  openNoteHistory(id);
+});
+document.querySelector("#note-to-todo-button").addEventListener("click", (event) => {
+  void openNoteActionModal("to-todo", event.currentTarget.dataset.entryId);
+});
+document.querySelector("#note-to-knowledge-button").addEventListener("click", (event) => {
+  void openNoteActionModal("to-knowledge", event.currentTarget.dataset.entryId);
 });
 document.querySelector("#mobile-note-add").addEventListener("click", () => openEntry(null, "notes"));
 document.querySelector("#tag-create-form").addEventListener("submit", async (event) => {
@@ -1430,18 +1756,116 @@ document.querySelector("#tag-create-form").addEventListener("submit", async (eve
 });
 form.elements.progress.addEventListener("input", () => { document.querySelector("#progress-value").textContent = `${form.elements.progress.value}%`; });
 
-document.querySelectorAll(".nav-item").forEach((item) => item.addEventListener("click", () => setView(item.dataset.view)));
+let suppressNextNavClick = false;
+
+function applyNavOrder() {
+  const nav = document.querySelector(".primary-nav");
+  if (!nav) return;
+  let savedOrder = [];
+  try { savedOrder = JSON.parse(localStorage.getItem(NAV_ORDER_KEY) || "[]"); } catch { savedOrder = []; }
+  if (!Array.isArray(savedOrder) || !savedOrder.length) return;
+  const itemsByView = new Map([...nav.querySelectorAll(".nav-item")].map((el) => [el.dataset.view, el]));
+  savedOrder.forEach((view) => {
+    const el = itemsByView.get(view);
+    if (el) nav.appendChild(el);
+  });
+}
+
+function saveNavOrderFromDom(nav) {
+  const order = [...nav.querySelectorAll(".nav-item")].map((el) => el.dataset.view).filter(Boolean);
+  localStorage.setItem(NAV_ORDER_KEY, JSON.stringify(order));
+}
+
+function bindNavReorder() {
+  const nav = document.querySelector(".primary-nav");
+  if (!nav) return;
+  let longPressTimer = 0;
+  let draggingItem = null;
+  let startX = 0;
+  let startY = 0;
+
+  const stopDragging = () => {
+    clearTimeout(longPressTimer);
+    longPressTimer = 0;
+    if (!draggingItem) return;
+    draggingItem.classList.remove("is-dragging");
+    nav.classList.remove("is-reordering");
+    saveNavOrderFromDom(nav);
+    draggingItem = null;
+    window.setTimeout(() => { suppressNextNavClick = false; }, 60);
+  };
+
+  nav.querySelectorAll(".nav-item").forEach((item) => {
+    item.addEventListener("pointerdown", (event) => {
+      if (event.button !== undefined && event.button !== 0) return;
+      startX = event.clientX;
+      startY = event.clientY;
+      clearTimeout(longPressTimer);
+      longPressTimer = window.setTimeout(() => {
+        draggingItem = item;
+        suppressNextNavClick = true;
+        item.classList.add("is-dragging");
+        nav.classList.add("is-reordering");
+      }, 320);
+    });
+  });
+
+  // 绑定在 window 上，避免 insertBefore 重排 DOM 节点后丢失 pointerup/pointercancel
+  window.addEventListener("pointermove", (event) => {
+    if (!draggingItem) {
+      if (longPressTimer && (Math.abs(event.clientX - startX) > 8 || Math.abs(event.clientY - startY) > 8)) {
+        clearTimeout(longPressTimer);
+        longPressTimer = 0;
+      }
+      return;
+    }
+    event.preventDefault();
+    const siblings = [...nav.querySelectorAll(".nav-item")].filter((el) => el !== draggingItem);
+    for (const sibling of siblings) {
+      const rect = sibling.getBoundingClientRect();
+      if (event.clientY >= rect.top && event.clientY <= rect.bottom) {
+        const insertAfter = event.clientY > rect.top + rect.height / 2;
+        const nextSibling = insertAfter ? sibling.nextSibling : sibling;
+        if (nextSibling !== draggingItem) {
+          nav.insertBefore(draggingItem, nextSibling);
+          saveNavOrderFromDom(nav);
+        }
+        break;
+      }
+    }
+  });
+  window.addEventListener("pointerup", stopDragging);
+  window.addEventListener("pointercancel", stopDragging);
+}
+
+applyNavOrder();
+bindNavReorder();
+document.querySelectorAll(".nav-item").forEach((item) => item.addEventListener("click", (event) => {
+  if (suppressNextNavClick) { event.preventDefault(); return; }
+  setView(item.dataset.view);
+}));
 document.querySelector("#global-search").addEventListener("input", (event) => { searchQuery = event.target.value.trim(); render(); });
 document.querySelector("#global-search").addEventListener("keydown", (event) => { if (event.key === "Escape") { event.target.value = ""; searchQuery = ""; render(); } });
-document.addEventListener("keydown", (event) => { if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") { event.preventDefault(); document.querySelector("#global-search").focus(); } if (event.key === "Escape") { const openModal = document.querySelector(".modal-backdrop:not([hidden])"); if (openModal) closeModal(openModal.id); else if (novelFullscreen) { novelFullscreen = false; render(); } } });
+document.addEventListener("keydown", (event) => { if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") { event.preventDefault(); document.querySelector("#global-search").focus(); } if (event.key === "Escape") { closeAllNoteMenus(); const openModal = document.querySelector(".modal-backdrop:not([hidden])"); if (openModal) closeModal(openModal.id); else if (novelFullscreen) { novelFullscreen = false; render(); } } });
 document.querySelectorAll("[data-close]").forEach((el) => el.addEventListener("click", () => closeModal(el.dataset.close)));
 document.querySelectorAll(".modal-backdrop").forEach((el) => el.addEventListener("click", (event) => { if (event.target === el) closeModal(el.id); }));
-document.querySelector("#mobile-menu").addEventListener("click", () => document.querySelector("#sidebar").classList.toggle("open"));
-document.querySelector("#export-button").addEventListener("click", () => {
+const sidebarEl = document.querySelector("#sidebar");
+const mobileMenuButton = document.querySelector("#mobile-menu");
+mobileMenuButton.addEventListener("click", () => sidebarEl.classList.toggle("open"));
+document.querySelector(".brand")?.addEventListener("click", (event) => { event.preventDefault(); setView("home"); });
+document.addEventListener("click", (event) => {
+  if (!event.target.closest(".note-menu-wrap")) closeAllNoteMenus();
+  if (!sidebarEl.classList.contains("open")) return;
+  if (event.target.closest(".modal-backdrop")) return;
+  if (sidebarEl.contains(event.target) || mobileMenuButton.contains(event.target)) return;
+  closeMobileSidebar();
+});
+function exportBackupFile() {
   const preCloudEntries = JSON.parse(localStorage.getItem(PRE_CLOUD_KEY) || "[]");
   const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), entries, noteTags, preCloudEntries }, null, 2)], { type: "application/json" });
   const url = URL.createObjectURL(blob); const link = document.createElement("a"); link.href = url; link.download = `shipage-backup-${new Date().toISOString().slice(0, 10)}.json`; link.click(); URL.revokeObjectURL(url); showToast("备份文件已导出");
-});
+}
+document.querySelector("#export-button").addEventListener("click", exportBackupFile);
 
 function authUi() {
   const label = document.querySelector("#account-label");
@@ -1455,9 +1879,10 @@ function authUi() {
     document.querySelector("#privacy-copy").textContent = "你的内容已登录保护";
     setSyncLabel("已连接云端"); signout.hidden = false;
   } else {
+    const cloudCached = configured() && localStorage.getItem(MODE_KEY) === "cloud";
     label.textContent = "本地空间"; subtitle.textContent = configured() ? "点击连接云端同步" : "点击查看同步设置";
     document.querySelector("#privacy-copy").textContent = configured() ? "内容保存在当前设备" : "当前为本机保存模式";
-    setSyncLabel("本机保存"); signout.hidden = true;
+    setSyncLabel(cloudCached ? "正在连接云端…" : "本机保存", cloudCached ? "busy" : "ok"); signout.hidden = true;
   }
   document.querySelector("#auth-form").hidden = Boolean(session);
   passwordChange.hidden = !session;
@@ -1494,30 +1919,65 @@ function mergePendingLocalEntries(localEntries) {
     }
   }
 }
-async function activateSession(newSession) {
-  const alreadyActive = session?.user?.id === newSession?.user?.id;
-  session = newSession;
-  authUi();
-  if (alreadyActive) return;
-  if (passwordSetupPending) showModal("password-modal");
-  const wasCloud = localStorage.getItem(MODE_KEY) === "cloud";
-  const localEntries = readLocal();
-  if (localEntries.length && !wasCloud && !localStorage.getItem(PRE_CLOUD_KEY)) localStorage.setItem(PRE_CLOUD_KEY, JSON.stringify(localEntries));
-  setSyncLabel("正在读取云端…", "busy");
-  const { data, error } = await cloud.from("entries").select("*").order("updated_at", { ascending: false });
-  if (error) { setSyncLabel("读取失败", "error"); showToast(`云端读取失败：${error.message}`); return; }
-  entries = (data || []).map(rowToEntry);
-  if (wasCloud) mergePendingLocalEntries(localEntries);
-  persistLocal(); await loadNoteTagsRemote(); await recoverInterruptedNoteDrafts(); render(); setSyncLabel("已同步"); checkTodoReminders();
-  if (realtimeChannel) await cloud.removeChannel(realtimeChannel);
-  realtimeChannel = cloud.channel(`entries-${session.user.id}`).on("postgres_changes", { event: "*", schema: "public", table: "entries", filter: `user_id=eq.${session.user.id}` }, async () => {
+async function syncCloudEntries({ silent = false, includeTags = false } = {}) {
+  if (!cloud || !session) return false;
+  if (cloudSyncPromise) return cloudSyncPromise;
+  cloudSyncPromise = (async () => {
+    if (!silent) setSyncLabel("正在读取云端…", "busy");
     const previousEntries = [...entries];
-    const { data: fresh, error: reloadError } = await cloud.from("entries").select("*").order("updated_at", { ascending: false });
-    if (!reloadError) { entries = (fresh || []).map(rowToEntry); mergePendingLocalEntries(previousEntries); persistLocal(); render(); setSyncLabel("已同步"); }
+    const { data, error } = await cloud.from("entries").select("*").order("updated_at", { ascending: false });
+    if (error) {
+      if (!silent) { setSyncLabel("读取失败", "error"); showToast(`云端读取失败：${error.message}`); }
+      return false;
+    }
+    const prevSnapshot = JSON.stringify(entries);
+    entries = (data || []).map(rowToEntry);
+    mergePendingLocalEntries(previousEntries);
+    persistLocal();
+    lastCloudSyncAt = Date.now();
+    if (includeTags) await loadNoteTagsRemote();
+    if (JSON.stringify(entries) !== prevSnapshot || !silent) render();
+    setSyncLabel("已同步");
+    return true;
+  })().finally(() => { cloudSyncPromise = null; });
+  return cloudSyncPromise;
+}
+async function subscribeCloudRealtime() {
+  if (!cloud || !session) return;
+  if (realtimeChannel && ["joined", "joining"].includes(realtimeChannel.state)) return;
+  if (realtimeChannel) { await cloud.removeChannel(realtimeChannel); realtimeChannel = null; }
+  realtimeChannel = cloud.channel(`entries-${session.user.id}`).on("postgres_changes", { event: "*", schema: "public", table: "entries", filter: `user_id=eq.${session.user.id}` }, async () => {
+    await syncCloudEntries({ silent: true });
   }).on("postgres_changes", { event: "*", schema: "public", table: "user_settings", filter: `user_id=eq.${session.user.id}` }, async () => {
     const selected = selectedNoteTags();
     await loadNoteTagsRemote(); renderNoteTagPicker(selected); renderTagManager();
   }).subscribe();
+}
+async function handleAppResume(force = false) {
+  if (!cloud || !session || document.visibilityState === "hidden") return;
+  const channelDead = !realtimeChannel || !["joined", "joining"].includes(realtimeChannel.state);
+  if (channelDead) await subscribeCloudRealtime();
+  if (force || channelDead || Date.now() - lastCloudSyncAt > 3000) {
+    await syncCloudEntries({ silent: true, includeTags: true });
+  }
+}
+async function activateSession(newSession) {
+  const alreadyActive = session?.user?.id === newSession?.user?.id;
+  session = newSession;
+  authUi();
+  if (alreadyActive) {
+    await subscribeCloudRealtime();
+    return;
+  }
+  if (passwordSetupPending) showModal("password-modal");
+  const wasCloud = localStorage.getItem(MODE_KEY) === "cloud";
+  const localEntries = readLocal();
+  if (localEntries.length && !wasCloud && !localStorage.getItem(PRE_CLOUD_KEY)) localStorage.setItem(PRE_CLOUD_KEY, JSON.stringify(localEntries));
+  const ok = await syncCloudEntries({ includeTags: true });
+  if (!ok) return;
+  if (wasCloud) mergePendingLocalEntries(localEntries);
+  persistLocal(); await recoverInterruptedNoteDrafts(); render(); setSyncLabel("已同步"); checkTodoReminders();
+  await subscribeCloudRealtime();
 }
 document.querySelector("#account-button").addEventListener("click", () => { document.querySelector("#auth-error").textContent = ""; document.querySelector("#auth-title").textContent = session ? "云端账号" : "连接云端同步"; showModal("auth-modal"); });
 document.querySelector("#auth-form").addEventListener("submit", async (event) => {
@@ -1564,4 +2024,156 @@ document.querySelector("#password-form").addEventListener("submit", async (event
   closeModal("password-modal"); closeModal("auth-modal"); showToast("登录密码已设置");
 });
 
+let latestUpdateManifest = null;
+
+/**
+ * 读取原生安卓外壳版本信息（仅在 Android WebView 注入 TianziAndroid 桥接时可用）。
+ */
+function getAndroidBridgeInfo() {
+  const bridge = window.TianziAndroid;
+  if (!bridge) return null;
+  try {
+    return {
+      bridge,
+      versionCode: Number(bridge.getAppVersionCode?.() || 0),
+      versionName: String(bridge.getAppVersionName?.() || "")
+    };
+  } catch {
+    return null;
+  }
+}
+
+function openSettingsModal() {
+  const androidInfo = getAndroidBridgeInfo();
+  const versionInfoEl = document.querySelector("#settings-version-info");
+  versionInfoEl.textContent = androidInfo?.versionName
+    ? `当前网页版本：${APP_WEB_VERSION} · 安卓外壳 v${androidInfo.versionName}`
+    : `当前网页版本：${APP_WEB_VERSION}`;
+  const defaultViewSelect = document.querySelector("#settings-default-view");
+  defaultViewSelect.value = names[localStorage.getItem(DEFAULT_VIEW_KEY)] ? localStorage.getItem(DEFAULT_VIEW_KEY) : "home";
+  document.querySelector("#settings-sync-now").disabled = !(cloud && session);
+  document.querySelector("#settings-update-box").hidden = true;
+  showModal("settings-modal");
+}
+
+async function checkAppUpdate() {
+  const button = document.querySelector("#check-update-button");
+  const box = document.querySelector("#settings-update-box");
+  const messageEl = document.querySelector("#settings-update-message");
+  const applyButton = document.querySelector("#apply-update-button");
+  const apkLink = document.querySelector("#download-apk-link");
+  button.disabled = true;
+  button.textContent = "检查中…";
+  applyButton.hidden = true;
+  apkLink.hidden = true;
+  try {
+    const response = await fetch(`./version.json?t=${Date.now()}`, { cache: "no-store" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const manifest = await response.json();
+    latestUpdateManifest = manifest;
+    const androidInfo = getAndroidBridgeInfo();
+    const hasWebUpdate = Boolean(manifest.webVersion && manifest.webVersion !== APP_WEB_VERSION);
+    const hasApkUpdate = Boolean(
+      androidInfo &&
+      Number(manifest.androidVersionCode || 0) > androidInfo.versionCode &&
+      manifest.androidApkUrl
+    );
+    box.hidden = false;
+    if (hasApkUpdate) {
+      messageEl.textContent = `发现新版安卓安装包 v${manifest.androidVersionName || manifest.androidVersionCode}${manifest.androidNotes ? `：${manifest.androidNotes}` : ""}`;
+      applyButton.hidden = false;
+      applyButton.textContent = "自动下载并更新 APK";
+      applyButton.dataset.updateMode = "apk";
+      apkLink.href = manifest.androidApkUrl;
+      apkLink.hidden = false;
+    } else if (hasWebUpdate) {
+      messageEl.textContent = `发现新版网页 v${manifest.webVersion}${manifest.webNotes ? `：${manifest.webNotes}` : ""}`;
+      applyButton.hidden = false;
+      applyButton.textContent = "立即更新网页";
+      applyButton.dataset.updateMode = "web";
+    } else {
+      messageEl.textContent = androidInfo?.versionName
+        ? `当前已是最新版本（网页 ${APP_WEB_VERSION} · 安卓 v${androidInfo.versionName}）。`
+        : `当前已是最新版本（${APP_WEB_VERSION}）。`;
+    }
+  } catch (error) {
+    box.hidden = false;
+    messageEl.textContent = `检查更新失败：${error?.message || "请检查网络连接"}`;
+  } finally {
+    button.disabled = false;
+    button.textContent = "检查更新";
+  }
+}
+
+async function applyLatestUpdate() {
+  const applyButton = document.querySelector("#apply-update-button");
+  const mode = applyButton.dataset.updateMode;
+  if (mode === "apk" && latestUpdateManifest?.androidApkUrl) {
+    const androidInfo = getAndroidBridgeInfo();
+    if (androidInfo?.bridge?.downloadAndInstallApk) {
+      const started = androidInfo.bridge.downloadAndInstallApk(
+        latestUpdateManifest.androidApkUrl,
+        `tianzi-${latestUpdateManifest.androidVersionName || latestUpdateManifest.androidVersionCode || "latest"}.apk`
+      );
+      showToast(started ? "已开始下载最新安装包，完成后将自动调起安装" : "下载未能启动，请点击“下载最新安装包”手动安装");
+      return;
+    }
+    window.open(latestUpdateManifest.androidApkUrl, "_blank", "noopener,noreferrer");
+    return;
+  }
+  applyButton.disabled = true;
+  applyButton.textContent = "正在更新…";
+  if ("caches" in window) {
+    try {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((key) => caches.delete(key)));
+    } catch {}
+  }
+  const url = new URL(window.location.href);
+  url.searchParams.set("_u", String(Date.now()));
+  window.location.replace(url.toString());
+}
+
+document.querySelector("#settings-button").addEventListener("click", openSettingsModal);
+document.querySelector("#check-update-button").addEventListener("click", () => { void checkAppUpdate(); });
+document.querySelector("#apply-update-button").addEventListener("click", () => { void applyLatestUpdate(); });
+document.querySelector("#settings-default-view").addEventListener("change", (event) => {
+  const value = names[event.target.value] ? event.target.value : "home";
+  localStorage.setItem(DEFAULT_VIEW_KEY, value);
+  showToast(`已设「${names[value]}」为默认启动页面`);
+});
+document.querySelector("#settings-sync-now").addEventListener("click", async () => {
+  if (!cloud || !session) { showToast("请先登录云端账号"); return; }
+  const ok = await syncCloudEntries({ includeTags: true });
+  showToast(ok ? "云端数据已同步" : "云端同步失败");
+});
+document.querySelector("#settings-manage-tags").addEventListener("click", () => {
+  closeModal("settings-modal");
+  openTagManager();
+});
+document.querySelector("#settings-export-backup").addEventListener("click", exportBackupFile);
+document.querySelector("#settings-clear-cache").addEventListener("click", async () => {
+  if (cloud && session) {
+    if (!window.confirm("清理本地缓存后将立即从云端重新拉取数据，确定继续吗？")) return;
+    localStorage.removeItem(STORAGE_KEY);
+    localStorage.removeItem(NOTE_TAGS_KEY);
+    entries = [];
+    render();
+    await syncCloudEntries({ includeTags: true });
+    showToast("本地缓存已重建");
+    return;
+  }
+  if (!window.confirm("当前处于本机保存模式，清理缓存将移除本机记录。建议先导出 JSON 备份，确定清理吗？")) return;
+  localStorage.removeItem(STORAGE_KEY);
+  localStorage.removeItem(NOTE_TAGS_KEY);
+  localStorage.removeItem(NOTE_DRAFT_KEY);
+  entries = [];
+  noteTags = [DEFAULT_NOTE_TAG];
+  render();
+  showToast("本地缓存已清理");
+});
+
+document.body.classList.toggle("notes-view", currentView === "notes");
+document.querySelectorAll(".nav-item").forEach((item) => item.classList.toggle("active", item.dataset.view === currentView));
+document.querySelector("#crumb-current").textContent = names[currentView];
 authUi(); if (localStorage.getItem(MODE_KEY) !== "cloud") void recoverInterruptedNoteDrafts(); render(); checkTodoReminders(); window.setInterval(checkTodoReminders, 60_000); connectCloud();

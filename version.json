@@ -1,0 +1,8 @@
+{
+  "webVersion": "2026.11.30.1",
+  "webNotes": "新增小记右上角二级菜单、列表小记智能拆分待办、设置中心与检查更新。",
+  "androidVersionCode": 1,
+  "androidVersionName": "1.0",
+  "androidApkUrl": "https://2633310.xyz/downloads/tianzi-latest.apk",
+  "androidNotes": "支持透明状态栏与应用内自动下载安装更新。"
+}

@@ -5,7 +5,7 @@
 ## 当前功能
 
 - **知识库：** 保存、搜索和整理文字记录。
-- **小记：** 直接写正文，可创建和管理标签；未选标签时归入“随笔”。
+- **小记：** 富文本正文支持图标栏与快捷键设置加粗（`Ctrl/Cmd+B`）、序号排列（`Ctrl/Cmd+Shift+7`）、点排列（`Ctrl/Cmd+Shift+8`）、斜体（`Ctrl/Cmd+I`）和中间划线（`Ctrl/Cmd+Shift+X`）；在排列模式下换行会自动续接列表项（序号自动递增），连续两次换行退出排列。按创建时间从新到旧排列（最新在最上，最早在最底）。小记卡片单击可选中文本不触发编辑，双击卡片进入编辑模式并在退出时自动保存；新建小记输入内容后若直接切换页面、关闭弹窗或意外中断，会自动保存并附加“草稿”标签。未选标签且正常保存时归入“随笔”，可创建和管理标签。
 - **技能点：** 记录技能及掌握进度。
 - **财产管理：** 手动记录资产分类、估值和币种，不连接银行账户。
 - **小说创作：** 书架管理作品；作品内管理卷、章节、顺序和范围。章节正文自动保存，支持加粗和斜体。大纲、章纲、灵感可以作为项目素材管理。
@@ -35,10 +35,10 @@ python -m http.server 8000
 
 ## 安卓外壳
 
-安卓项目位于 [`android-app/`](./android-app/)。它是联网加载 `https://2633310.xyz/` 的 Android WebView 外壳，不把网页文件打包进 APK。它启用 JavaScript 和 DOM 存储，以便网站运行和保存 Supabase 登录会话；外部网址会交给系统浏览器打开。
+安卓项目位于 [`android-app/`](./android-app/)。它是联网加载 `https://2633310.xyz/` 的 Android WebView 外壳，不把网页文件打包进 APK。它启用 JavaScript 和 DOM 存储，以便网站运行和保存 Supabase 登录会话；外部网址会交给系统浏览器打开；原生层启用透明状态栏与浅色状态栏图标（Edge-to-Edge，搭配 `#F5F4EF` 根背景与系统栏安全区留白），避免默认主题紫色遮挡；同时注入 `TianziAndroid` 桥接并配置 `REQUEST_INSTALL_PACKAGES` 与 `FileProvider`，支持在“设置 → 检查更新”中检测到新版 `androidVersionCode` 时通过系统 `DownloadManager` 自动下载并调起安装包更新。
 
 - 正常网页内容更新只需发布网站，已安装的 APK 下次联网打开会读取线上版本，无须为网页改动重做 APK。
-- 安卓外壳本身（例如启动地址、原生配置或权限）变化时，才需要重新构建 APK。
+- 安卓外壳本身（例如启动地址、原生配置、状态栏主题或权限）变化时，才需要重新构建 APK。
 - Supabase 登录、跨设备同步和读取线上网页都需要网络；离线时无法使用云端数据。
 - 应用包名：`xyz.a2633310.tianzi`；最低 Android API 为 24（Android 7）。
 - Android Studio 打开 `android-app/` 后，等待 Gradle Sync 完成，通过 **Build → Build APK(s)** 构建调试 APK。输出位置：`android-app/app/build/outputs/apk/debug/app-debug.apk`。
@@ -48,7 +48,7 @@ python -m http.server 8000
 
 ## Supabase 登录、同步与安全
 
-云端使用 Supabase Auth、Postgres 和 Realtime。登录后应用从云端读取当前用户记录，保存和删除操作同步到云端；其他已登录设备通过 Realtime 更新。数据库 RLS 策略按 `auth.uid()` 限制用户只能访问自己的行。
+云端使用 Supabase Auth、Postgres 和 Realtime。登录后应用从云端读取当前用户记录，保存和删除操作同步到云端；其他已登录设备通过 Realtime 更新，并在页面回到前台（`visibilitychange` / `focus` / `pageshow`）或恢复联网（`online`）时自动检查并重连 Realtime 频道、拉取最新数据。云端模式下启动时会先立即渲染 `localStorage` 中上次同步的本地缓存，待云端请求完成后静默刷新，避免启动瞬间计数显示为 0。数据库 RLS 策略按 `auth.uid()` 限制用户只能访问自己的行。
 
 ### 首次配置或更改数据库结构
 
@@ -85,7 +85,7 @@ python -m http.server 8000
 
 技能进度、财产分类/估值/币种，以及小说结构等模块字段保存在 `data` 中。小说仍使用 `kind = 'novels'`，并由 `data.entityType` 区分 `book`、`volume`、`chapter` 和 `reference`；关联与顺序使用 `bookId`、`volumeId`、`sortOrder`，章节名称和卷范围等字段也存于 `data`。参考素材可记录文字或网址及大纲/章纲/灵感栏目。旧小说章节即使没有 `entityType` 也按章节读取，并可按旧作品名归入书架，不应在升级时删除正文。
 
-小记标签配置保存在 `public.user_settings` 的 `note_tags` 数组中。`entries` 与 `user_settings` 都启用 RLS 并加入 Supabase Realtime。
+小记标签配置保存在 `public.user_settings` 的 `note_tags` 数组中，富文本小记会在 `data.richText` 标记为 `true` 并对 HTML 标签做安全过滤（旧版纯文本小记按换行兼容渲染，无需执行额外的数据库结构迁移）。已有小记支持卡片右上角 `···` 二级菜单与编辑弹窗操作：**查看历史版本**、**转为待办**、**转为知识库**、**删除**，其中转为待办、转为知识库与删除均使用简洁的应用内确认弹窗（不重复展示小记正文预览，转换弹窗支持设置“转换后同时删除原小记”为默认勾选或默认不勾选）；其中转为待办时，若小记仅包含单一类型的有序列表或无序列表且列表外无文本，会自动生成一个名为「小记转化（N项）」的总待办并将每行拆分为分待办，若为纯文本、文本与列表混排或序号与圆点列表混排则只转为单条待办。每次新建和修改快照保存在 `data.history` 中（保留首次建立记录及最近修改记录，同样无需数据库迁移）。侧栏主导航支持长按拖动调整排序（保存在当前设备 `localStorage`），左下角提供独立设置按钮（`⚙`），支持读取 [`version.json`](./version.json) 检查并更新版本、设置默认启动页面、立即同步云端、管理标签、导出备份及清理本地缓存；移动端点击“本地空间”或设置按钮及关闭对应弹窗时，左侧目录保持展开。`entries` 与 `user_settings` 都启用 RLS 并加入 Supabase Realtime。
 
 待办继续使用 `kind = 'todos'`：`data.entityType` 区分 `task`、`list` 和 `tag`。任务标题和描述分别存于 `title`、`content`；任务清单归属、单个标签归属、状态、截止时间、提醒时间、子任务和回收站时间存于 `data`。标签记录通过 `data.listId` 归属于各自清单；系统收集箱以固定 ID `inbox` 表示，不单独创建清单记录，收集箱的标签也通过待办标签记录同步。待办页面顶部可切换清单，侧栏按当前清单管理和筛选标签；总览只显示今日未完成任务。小记新增和任务完成先局部更新界面，再延后写入本机存储并在后台同步云端；页面关闭时会立即写入待保存的本机数据。新增 `tag` 业务记录仍使用现有 `entries` 表，不新增 Supabase 表；旧 Supabase 项目无需因标签功能执行额外 schema 迁移。若日后新增业务类型或变更表结构，仍须在 SQL Editor 重新执行 `supabase/schema.sql` 并遵循下方迁移说明。
 
