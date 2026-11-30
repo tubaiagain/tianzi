@@ -1202,7 +1202,7 @@ function renderTagManager() {
     const changed = entries.filter((entry) => entry.kind === "notes" && (entry.tags || []).includes(tag));
     for (const entry of changed) {
       entry.tags = entry.tags.filter((item) => item !== tag);
-      if (!entry.tags.length) entry.tags = [DEFAULT_NOTE_TAG];
+      if (!entry.tags.length) entry.tags = [DRAFT_NOTE_TAG];
       entry.updatedAt = new Date().toISOString();
     }
     persistNoteTagsLocal(); persistLocal();
