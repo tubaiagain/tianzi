@@ -401,6 +401,8 @@ function noteCard(entry) {
 function bindNoteCardEdit(cardEl) {
   if (!cardEl || cardEl.dataset.noteEditBound) return;
   cardEl.dataset.noteEditBound = "true";
+  cardEl.addEventListener("contextmenu", (event) => event.preventDefault());
+  cardEl.addEventListener("selectstart", (event) => event.preventDefault());
   cardEl.addEventListener("dblclick", (event) => {
     if (event.target.closest(".note-menu-wrap")) return;
     const entry = entries.find((item) => item.id === cardEl.dataset.noteCard);
