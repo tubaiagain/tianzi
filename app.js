@@ -1,6 +1,7 @@
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from "./config.js";
 
-const APP_WEB_VERSION = "2026.11.30.1";
+const APP_WEB_VERSION = "2026.11.30.2";
+const APP_WEB_UPDATED_AT = "2026-11-30 21:28";
 const DEFAULT_VIEW_KEY = "tianzi.default-view.v1";
 const NAV_ORDER_KEY = "tianzi.nav-order.v1";
 const NOTE_DELETE_AFTER_CONVERT_KEY = "tianzi.note-delete-after-convert.v1";
@@ -2143,8 +2144,8 @@ function openSettingsModal() {
   const androidInfo = getAndroidBridgeInfo();
   const versionInfoEl = document.querySelector("#settings-version-info");
   versionInfoEl.textContent = androidInfo?.versionName
-    ? `当前网页版本：${APP_WEB_VERSION} · 安卓外壳 v${androidInfo.versionName}`
-    : `当前网页版本：${APP_WEB_VERSION}`;
+    ? `当前网页版本：${APP_WEB_VERSION} · 更新时间：${APP_WEB_UPDATED_AT} · 安卓外壳 v${androidInfo.versionName}`
+    : `当前网页版本：${APP_WEB_VERSION} · 更新时间：${APP_WEB_UPDATED_AT}`;
   const defaultViewSelect = document.querySelector("#settings-default-view");
   defaultViewSelect.value = names[localStorage.getItem(DEFAULT_VIEW_KEY)] ? localStorage.getItem(DEFAULT_VIEW_KEY) : "home";
   document.querySelector("#settings-sync-now").disabled = !(cloud && session);
@@ -2183,14 +2184,14 @@ async function checkAppUpdate() {
       apkLink.href = manifest.androidApkUrl;
       apkLink.hidden = false;
     } else if (hasWebUpdate) {
-      messageEl.textContent = `发现新版网页 v${manifest.webVersion}${manifest.webNotes ? `：${manifest.webNotes}` : ""}`;
+      messageEl.textContent = `发现新版网页 v${manifest.webVersion}${manifest.webUpdatedAt ? `（更新时间：${manifest.webUpdatedAt}）` : ""}${manifest.webNotes ? `：${manifest.webNotes}` : ""}`;
       applyButton.hidden = false;
       applyButton.textContent = "立即更新网页";
       applyButton.dataset.updateMode = "web";
     } else {
       messageEl.textContent = androidInfo?.versionName
-        ? `当前已是最新版本（网页 ${APP_WEB_VERSION} · 安卓 v${androidInfo.versionName}）。`
-        : `当前已是最新版本（${APP_WEB_VERSION}）。`;
+        ? `当前已是最新版本（${APP_WEB_VERSION}，更新时间：${manifest.webUpdatedAt || APP_WEB_UPDATED_AT} · 安卓 v${androidInfo.versionName}）。`
+        : `当前已是最新版本（${APP_WEB_VERSION}，更新时间：${manifest.webUpdatedAt || APP_WEB_UPDATED_AT}）。`;
     }
   } catch (error) {
     box.hidden = false;
