@@ -1940,6 +1940,12 @@ document.querySelectorAll(".nav-item").forEach((item) => item.addEventListener("
 }));
 document.querySelector("#global-search").addEventListener("input", (event) => { searchQuery = event.target.value.trim(); render(); });
 document.querySelector("#global-search").addEventListener("keydown", (event) => { if (event.key === "Escape") { event.target.value = ""; searchQuery = ""; render(); } });
+document.addEventListener("selectionchange", () => {
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed) return;
+  const anchorEl = sel.anchorNode?.nodeType === Node.ELEMENT_NODE ? sel.anchorNode : sel.anchorNode?.parentElement;
+  if (anchorEl?.closest?.(".note-card")) sel.removeAllRanges();
+});
 document.addEventListener("keydown", (event) => { if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") { event.preventDefault(); document.querySelector("#global-search").focus(); } if (event.key === "Escape") { closeAllNoteMenus(); const openModal = document.querySelector(".modal-backdrop:not([hidden])"); if (openModal) closeModal(openModal.id); else if (novelFullscreen) { novelFullscreen = false; render(); } } });
 document.querySelectorAll("[data-close]").forEach((el) => el.addEventListener("click", () => closeModal(el.dataset.close)));
 document.querySelectorAll(".modal-backdrop").forEach((el) => el.addEventListener("click", (event) => { if (event.target === el) closeModal(el.id); }));
@@ -2189,9 +2195,7 @@ async function checkAppUpdate() {
       applyButton.textContent = "立即更新网页";
       applyButton.dataset.updateMode = "web";
     } else {
-      messageEl.textContent = androidInfo?.versionName
-        ? `当前已是最新版本（${APP_WEB_VERSION}，更新时间：${manifest.webUpdatedAt || APP_WEB_UPDATED_AT} · 安卓 v${androidInfo.versionName}）。`
-        : `当前已是最新版本（${APP_WEB_VERSION}，更新时间：${manifest.webUpdatedAt || APP_WEB_UPDATED_AT}）。`;
+      messageEl.textContent = "当前已是最新版本。";
     }
   } catch (error) {
     box.hidden = false;

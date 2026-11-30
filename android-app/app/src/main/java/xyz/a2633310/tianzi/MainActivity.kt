@@ -13,6 +13,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.view.ActionMode
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -166,6 +167,18 @@ class MainActivity : AppCompatActivity() {
             webView.goBack()
         } else {
             super.onBackPressed()
+        }
+    }
+
+    override fun onActionModeStarted(mode: ActionMode?) {
+        super.onActionModeStarted(mode)
+        if (!::webView.isInitialized) return
+        webView.evaluateJavascript(
+            "(function(){var a=document.activeElement;return Boolean(a&&(a.isContentEditable||a.tagName==='INPUT'||a.tagName==='TEXTAREA'));})()"
+        ) { result ->
+            if (result != "true") {
+                mode?.finish()
+            }
         }
     }
 
