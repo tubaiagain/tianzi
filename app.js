@@ -1,4 +1,14 @@
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from "./config.js";
+import {
+  setKnowledgeContext,
+  renderKnowledgeWorkspace,
+  bindKnowledgeWorkspace,
+  createKnowledgePage,
+  openKnowledgePage,
+  openKnowledgeTrash,
+  openCommandPalette,
+  blocksToPlainText
+} from "./knowledge.js?v=knowledge-notion-1";
 
 const APP_WEB_VERSION = "2026.11.30.2";
 const APP_WEB_UPDATED_AT = "2026-11-30 21:28";
@@ -287,7 +297,7 @@ function sanitizeNovelHtml(html) {
 function shortDate(value) { return new Intl.DateTimeFormat("zh-CN", { month: "short", day: "numeric" }).format(new Date(value)); }
 function showToast(message) { toastElement.textContent = message; toastElement.classList.add("visible"); clearTimeout(toastTimer); toastTimer = setTimeout(() => toastElement.classList.remove("visible"), 2400); }
 function setSyncLabel(text, state = "ok") { document.querySelector("#sync-label").textContent = text; document.querySelector(".sync-state i").style.background = state === "busy" ? "#d39b56" : state === "error" ? "#c56f62" : "#7a9a79"; }
-function countForKind(kind) { return kind === "novels" ? novelBooks().length : kind === "todos" ? todoTasks().filter((task) => !task.data?.trashedAt && task.data?.status !== "completed").length : kind === "notes" ? entries.filter((entry) => entry.kind === "notes" && !entry.data?.trashedAt).length : entries.filter((entry) => entry.kind === kind).length; }
+function countForKind(kind) { return kind === "novels" ? novelBooks().length : kind === "todos" ? todoTasks().filter((task) => !task.data?.trashedAt && task.data?.status !== "completed").length : kind === "notes" ? entries.filter((entry) => entry.kind === "notes" && !entry.data?.trashedAt).length : kind === "knowledge" ? entries.filter((entry) => entry.kind === "knowledge" && !entry.data?.trashedAt).length : entries.filter((entry) => entry.kind === kind).length; }
 function updateCounts() { for (const [kind] of Object.entries(names)) { if (kind === "home") continue; const el = document.querySelector(`[data-count="${kind}"]`); if (el) el.textContent = countForKind(kind); } }
 function setView(view) {
   const nextView = names[view] ? view : "home";
@@ -443,6 +453,7 @@ function bindEntryCardEdit(button) {
   button.addEventListener("click", () => {
     const entry = entries.find((item) => item.id === button.dataset.edit);
     if (entry?.kind === "novels") { const book = novelBooks().find((item) => item.id === entry.data?.bookId || item.chapters.some((chapter) => chapter.id === entry.id)); if (book) openNovelBook(book.id); return; }
+    if (entry?.kind === "knowledge") { setView("knowledge"); openKnowledgePage(entry.id); return; }
     openEntry(entry);
   });
 }
@@ -722,7 +733,7 @@ function renderTodayTodoReminder() {
   return `<section class="todo-today-card"><div class="todo-today-heading"><div><span class="module-symbol">${symbols.todos}</span><div><h3>今日待办</h3><small>${tasks.length ? `${tasks.length} 项待完成` : "按截止日期汇总"}</small></div></div><a class="text-link" href="#todos" data-view-link="todos">打开待办 →</a></div>${items}</section>`;
 }
 function renderHome() {
-  const recent = entries.filter((entry) => entry.kind !== "todos" && !(entry.kind === "notes" && entry.data?.trashedAt) && searchable(entry)).sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt)).slice(0, 4);
+  const recent = entries.filter((entry) => entry.kind !== "todos" && !(entry.kind === "notes" && entry.data?.trashedAt) && !(entry.kind === "knowledge" && entry.data?.trashedAt) && searchable(entry)).sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt)).slice(0, 4);
   const assets = entries.filter((e) => e.kind === "assets");
   const note = entries.filter((e) => e.kind === "notes" && !e.data?.trashedAt).sort((a, b) => new Date(b.createdAt || b.updatedAt) - new Date(a.createdAt || a.updatedAt))[0];
   return `${pageHeading("你好，欢迎回来。", "这是你的私人空间，把知识、生活与创作慢慢安放在这里。")}
@@ -734,6 +745,7 @@ function renderHome() {
 }
 function renderCollection(kind) {
   if (kind === "todos") return `${pageHeading("待办", "把计划拆成清晰的一步步，按你的节奏完成。")}${renderTodoBoard()}`;
+  if (kind === "knowledge") return renderKnowledgeWorkspace();
   const list = filtered(kind);
   if (kind === "novels") return activeNovelBookId ? renderNovelWriter(activeNovelBookId) : renderNovelShelf();
   if (kind === "notes") {
@@ -757,6 +769,7 @@ function render() {
   renderMobileTopbarMenu();
   content.innerHTML = currentView === "home" ? renderHome() : renderCollection(currentView);
   bindTodo();
+  bindKnowledgeWorkspace();
   document.querySelectorAll("[data-view-link]").forEach((el) => el.addEventListener("click", (event) => { event.preventDefault(); setView(el.dataset.viewLink); }));
   document.querySelectorAll("[data-new]").forEach((el) => el.addEventListener("click", () => el.dataset.new === "notes" ? startNoteCapture() : openEntry(null, el.dataset.new)));
   document.querySelectorAll("[data-edit]").forEach(bindEntryCardEdit);
@@ -1769,13 +1782,20 @@ async function convertNoteToKnowledge(id, { deleteOriginal = false } = {}) {
   const plain = notePlainText(entry.content, entry.data?.richText).trim();
   if (!plain) { showToast("小记内容为空，无法转换"); return; }
   const now = new Date().toISOString();
+  const blocks = plain.split(/\n+/).filter(Boolean).map((line) => ({
+    id: crypto.randomUUID(),
+    type: "paragraph",
+    html: esc(line),
+    text: line,
+    indent: 0
+  }));
   const knowledgeEntry = {
     id: crypto.randomUUID(),
     kind: "knowledge",
     title: makeNoteTitle(entry.content, entry.createdAt || now),
-    content: plain,
+    content: blocksToPlainText(blocks),
     tags: [...(entry.tags || [])],
-    data: { fromNoteId: entry.id },
+    data: { fromNoteId: entry.id, parentId: "", sortOrder: 0, emoji: "📝", font: "sans", blocks },
     createdAt: now,
     updatedAt: now
   };
@@ -1841,7 +1861,8 @@ document.querySelector("#note-to-knowledge-button").addEventListener("click", (e
 document.querySelector("#mobile-note-add").addEventListener("click", () => {
   if (currentView === "todos") openTodoDialog("task");
   else if (currentView === "novels") void handleNovelAction("new-book");
-  else if (["knowledge", "skills", "assets"].includes(currentView)) openEntry(null, currentView);
+  else if (currentView === "knowledge") void createKnowledgePage();
+  else if (["skills", "assets"].includes(currentView)) openEntry(null, currentView);
   else openEntry(null, "notes");
 });
 document.querySelector("#tag-create-form").addEventListener("submit", async (event) => {
@@ -1981,6 +2002,12 @@ function renderMobileTopbarMenu() {
     items = activeNovelBookId
       ? [{ label: "返回书架", action: () => { void handleNovelAction("back"); } }]
       : [{ label: "＋ 新建作品", action: () => { void handleNovelAction("new-book"); } }];
+  } else if (currentView === "knowledge") {
+    items = [
+      { label: "＋ 新建页面", action: () => { void createKnowledgePage(); } },
+      { label: "回收箱", action: () => openKnowledgeTrash() },
+      { label: "快速搜索", action: () => openCommandPalette() }
+    ];
   } else if (currentView === "home") {
     items = [
       { label: "写一则小记", action: () => startNoteCapture() },
@@ -2022,7 +2049,7 @@ document.querySelector("#mobile-topbar-menu-btn")?.addEventListener("click", (ev
   btn?.setAttribute("aria-expanded", String(opening));
 });
 
-document.addEventListener("keydown", (event) => { if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") { event.preventDefault(); document.querySelector("#global-search").focus(); } if (event.key === "Escape") { closeAllNoteMenus(); closeMobileTopbarMenu(); document.querySelector(".topbar")?.classList.remove("search-open"); const openModal = document.querySelector(".modal-backdrop:not([hidden])"); if (openModal) closeModal(openModal.id); else if (novelFullscreen) { novelFullscreen = false; render(); } } });
+document.addEventListener("keydown", (event) => { if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") { event.preventDefault(); if (currentView === "knowledge") openCommandPalette(); else document.querySelector("#global-search").focus(); } if (event.key === "Escape") { closeAllNoteMenus(); closeMobileTopbarMenu(); document.querySelector(".topbar")?.classList.remove("search-open"); const openModal = document.querySelector(".modal-backdrop:not([hidden])"); if (openModal) closeModal(openModal.id); else if (novelFullscreen) { novelFullscreen = false; render(); } } });
 document.querySelectorAll("[data-close]").forEach((el) => el.addEventListener("click", () => closeModal(el.dataset.close)));
 document.querySelectorAll(".modal-backdrop").forEach((el) => el.addEventListener("click", (event) => { if (event.target === el) closeModal(el.id); }));
 const sidebarEl = document.querySelector("#sidebar");
@@ -2354,6 +2381,21 @@ document.querySelector("#settings-clear-cache").addEventListener("click", async 
   noteTags = [...DEFAULT_NOTE_TAGS];
   render();
   showToast("本地缓存已清理");
+});
+
+setKnowledgeContext({
+  getEntries: () => entries,
+  setEntries: (next) => { entries = next; },
+  persistLocal,
+  saveRemote,
+  deleteRemote,
+  render,
+  showToast,
+  shortDate,
+  formatFullDate,
+  showModal,
+  closeModal,
+  setView
 });
 
 document.body.classList.toggle("notes-view", currentView === "notes");

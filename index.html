@@ -13,7 +13,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./styles.css?v=mobile-topbar-2" />
+    <link rel="stylesheet" href="./styles.css?v=knowledge-notion-1" />
   </head>
   <body>
     <div class="app-shell">
@@ -221,7 +221,19 @@
         </div>
       </section>
     </div>
+    <div class="modal-backdrop" id="kb-trash-modal" hidden>
+      <section class="modal note-history-modal" role="dialog" aria-modal="true" aria-labelledby="kb-trash-title">
+        <header class="modal-header"><div><span class="eyebrow" id="kb-trash-subtitle">知识库回收站</span><h2 id="kb-trash-title">已删除页面</h2></div><div class="note-trash-head-actions"><button type="button" class="button quiet danger-text" id="kb-trash-empty-btn" hidden>清空回收站</button><button class="close-button" data-close="kb-trash-modal" aria-label="关闭">×</button></div></header>
+        <div class="note-history-list" id="kb-trash-list"></div>
+      </section>
+    </div>
+    <div class="modal-backdrop" id="kb-cmd-modal" hidden>
+      <section class="modal kb-cmd-modal" role="dialog" aria-modal="true" aria-label="快速搜索知识页面">
+        <div class="kb-cmd-search"><span>⌕</span><input id="kb-cmd-input" type="search" placeholder="搜索知识库页面标题或正文…" autocomplete="off" /><kbd>ESC</kbd></div>
+        <div class="kb-cmd-list" id="kb-cmd-list"></div>
+      </section>
+    </div>
     <div class="toast" id="toast" role="status"></div>
-    <script type="module" src="./app.js?v=mobile-topbar-3"></script>
+    <script type="module" src="./app.js?v=knowledge-notion-1"></script>
   </body>
 </html>
