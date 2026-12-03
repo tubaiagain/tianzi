@@ -56,7 +56,8 @@ const kbState = {
   cmdIndex: 0,
   layout: null, // recursive split tree
   activePaneId: "pane-1",
-  linkedScrollPanes: new Set()
+  linkedScrollPanes: new Set(),
+  undoStacks: new Map() // pageId -> { past: [], future: [] }
 };
 
 function makePaneNode(tabs = [], activeTabId = "") {
@@ -559,6 +560,69 @@ function getBacklinks(pageId) {
 
 let kbSaveQueue = Promise.resolve();
 
+function getUndoStack(pageId) {
+  if (!kbState.undoStacks.has(pageId)) {
+    kbState.undoStacks.set(pageId, { past: [], future: [] });
+  }
+  return kbState.undoStacks.get(pageId);
+}
+
+function pushUndoSnapshot(page, { mergeTyping = false } = {}) {
+  if (!page) return;
+  const stack = getUndoStack(page.id);
+  const snap = {
+    title: page.title || "",
+    blocks: JSON.parse(JSON.stringify(ensureKnowledgeBlocks(page))),
+    ts: Date.now(),
+    typing: mergeTyping
+  };
+  const top = stack.past[stack.past.length - 1];
+  if (top && top.title === snap.title && JSON.stringify(top.blocks) === JSON.stringify(snap.blocks)) {
+    return;
+  }
+  if (mergeTyping && top && top.typing && snap.ts - top.ts < 850) {
+    top.ts = snap.ts;
+    return;
+  }
+  stack.past.push(snap);
+  if (stack.past.length > 60) stack.past.shift();
+  stack.future.length = 0;
+}
+
+function applyUndoRedo(page, direction = "undo", paneEl = null) {
+  if (!page) return false;
+  const stack = getUndoStack(page.id);
+  const current = {
+    title: page.title || "",
+    blocks: JSON.parse(JSON.stringify(ensureKnowledgeBlocks(page))),
+    ts: Date.now(),
+    typing: false
+  };
+  let target = null;
+  if (direction === "undo") {
+    if (!stack.past.length) return false;
+    target = stack.past.pop();
+    stack.future.push(current);
+  } else {
+    if (!stack.future.length) return false;
+    target = stack.future.pop();
+    stack.past.push(current);
+  }
+  page.title = target.title;
+  page.data = { ...(page.data || {}), blocks: JSON.parse(JSON.stringify(target.blocks)) };
+  const scope = paneEl || getActivePaneEl();
+  const titleInput = scope?.querySelector(".kb-page-title");
+  if (titleInput && titleInput.value !== page.title) titleInput.value = page.title;
+  document.querySelectorAll(`[data-kb-open="${CSS.escape(page.id)}"] .kb-tree-title, [data-kb-tab="${CSS.escape(page.id)}"] .kb-tab-title`).forEach((el) => {
+    el.textContent = page.title || "无标题页面";
+  });
+  savePage(page, { immediate: true });
+  rerenderBlocksOnly(page);
+  const firstId = page.data.blocks[0]?.id;
+  if (firstId) focusBlockElement(firstId, true, scope);
+  return true;
+}
+
 function savePage(entry, { immediate = false } = {}) {
   entry.updatedAt = new Date().toISOString();
   entry.content = blocksToPlainText(ensureKnowledgeBlocks(entry));
@@ -579,7 +643,7 @@ function savePage(entry, { immediate = false } = {}) {
   }
 }
 
-export async function createKnowledgePage({ parentId = "", title = "无标题页面", emoji = "📄", blocks = null, focusTitle = true } = {}) {
+export async function createKnowledgePage({ parentId = "", title = "无标题页面", emoji = "📄", blocks = null, focusTitle = true, newTab = false } = {}) {
   const now = new Date().toISOString();
   const siblings = childrenOf(parentId);
   const entry = {
@@ -606,7 +670,7 @@ export async function createKnowledgePage({ parentId = "", title = "无标题页
   if (parentId) kbState.collapsedNodes.delete(parentId);
   kbCtx.markPendingSync?.(entry.id);
   kbCtx.persistLocal();
-  openPageInPane(entry.id);
+  openPageInPane(entry.id, { newTab });
   const snapshot = JSON.parse(JSON.stringify(entry));
   kbSaveQueue = kbSaveQueue.then(() => kbCtx.saveRemote(snapshot)).catch(() => false);
   if (focusTitle) {
@@ -702,7 +766,7 @@ function renderBlockMarkup(block, index, blocks) {
     quote: "输入引用内容…",
     callout: "输入提示重点…",
     toggle: "折叠标题…",
-    paragraph: index === 0 ? "输入正文，输入 / 呼出指令，[[ 关联页面…" : "输入内容，或输入 /"
+    paragraph: index === 0 ? "输入正文，输入 / 呼出指令，[[ 关联页面…" : ""
   };
   let body = "";
   if (block.type === "divider") {
@@ -1128,6 +1192,7 @@ function applySlashCommand(type, paneEl = null) {
   const scope = paneEl || getActivePaneEl();
   const page = getPanePage(scope);
   if (!page || !kbState.slash) return;
+  pushUndoSnapshot(page);
   const blocks = ensureKnowledgeBlocks(page);
   const block = blocks.find((b) => b.id === kbState.slash.blockId);
   if (!block) return;
@@ -1204,6 +1269,7 @@ function openBlockActionMenu(blockId, anchorEl) {
       const act = btn.dataset.kbBact;
       const page = getPanePage(scope);
       if (!page) return;
+      pushUndoSnapshot(page);
       const blocks = ensureKnowledgeBlocks(page);
       const idx = blocks.findIndex((b) => b.id === blockId);
       if (idx < 0) return;
@@ -1471,6 +1537,7 @@ export function bindKnowledgeWorkspace() {
       const paneEl = blocksRoot?.closest?.("[data-kb-pane]") || getActivePaneEl();
       const page = getPanePage(paneEl);
       if (!page) return;
+      pushUndoSnapshot(page);
       const blocks = ensureKnowledgeBlocks(page);
       blocksRoot._kbRestoreEditable?.();
       blocksRoot.querySelectorAll("[data-kb-editable], [data-kb-cell]").forEach((node) => { node.contentEditable = "true"; });
@@ -1636,6 +1703,7 @@ export function bindKnowledgeWorkspace() {
         if (idx < 0) return;
         event.preventDefault();
         cutEventHandled = true;
+        pushUndoSnapshot(page);
         const block = blocks[idx];
         const html = `<div data-kb-clipboard="1">${serializeBlockFragment(block, activeEditable.innerHTML)}</div>`;
         const text = (activeEditable.textContent || "").replace(/\u200B/g, "");
@@ -1720,6 +1788,7 @@ export function bindKnowledgeWorkspace() {
       }
       if (!parsed) return;
       event.preventDefault();
+      pushUndoSnapshot(page);
       const sel = window.getSelection();
       if (!parsed.isMultiBlock) {
         const inlineHtml = parsed.inlineHtml || "";
@@ -1786,6 +1855,23 @@ export function bindKnowledgeWorkspace() {
       const blocksRoot = resolvePaneBlocksRoot(event.target);
       if (!blocksRoot) return;
       const sel = window.getSelection();
+
+      // 撤销 / 重做快捷键 Cmd/Ctrl + Z 与 Cmd/Ctrl + Shift + Z / Ctrl + Y
+      if ((event.metaKey || event.ctrlKey) && ["z", "y"].includes(event.key.toLowerCase())) {
+        const inModal = Boolean(document.activeElement?.closest?.(".modal-backdrop:not([hidden])"));
+        if (inModal || isNativeTextControl(document.activeElement)) return;
+        const inWorkspace = Boolean(document.activeElement?.closest?.("#kb-workspace") || document.activeElement === document.body);
+        if (!inWorkspace) return;
+        const paneEl = blocksRoot.closest("[data-kb-pane]") || getActivePaneEl();
+        const page = getPanePage(paneEl);
+        if (!page) return;
+        const isRedo = event.key.toLowerCase() === "y" || event.shiftKey;
+        const handled = applyUndoRedo(page, isRedo ? "redo" : "undo", paneEl);
+        if (handled) {
+          event.preventDefault();
+          return;
+        }
+      }
 
       // 快捷键 Cmd/Ctrl + A 选中当前知识库页面的全部块文本
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "a") {
@@ -2066,7 +2152,7 @@ export function bindKnowledgeWorkspace() {
   workspace.querySelectorAll("[data-kb-new-tab]").forEach((btn) => btn.addEventListener("click", (e) => {
     e.stopPropagation();
     setActivePane(btn.dataset.kbNewTab);
-    void createKnowledgePage();
+    void createKnowledgePage({ newTab: true });
   }));
   workspace.querySelectorAll("[data-kb-split-pane]").forEach((btn) => btn.addEventListener("click", (e) => {
     e.stopPropagation();
@@ -2232,11 +2318,54 @@ export function bindKnowledgeWorkspace() {
     });
     paneEl.querySelector("[data-kb-duplicate-page]")?.addEventListener("click", () => duplicateKnowledgePage(page.id));
     paneEl.querySelector("[data-kb-trash-page]")?.addEventListener("click", () => trashKnowledgePage(page.id));
-    paneEl.querySelector("[data-kb-toggle-backlinks]")?.addEventListener("click", () => { kbState.backlinksOpen = !kbState.backlinksOpen; kbCtx.render(); });
+    const syncLinkedPageTitle = (targetPage) => {
+      const label = `${targetPage.data?.emoji || "📄"} ${targetPage.title || "无标题页面"}`;
+      workspace.querySelectorAll(`[data-kb-link="${CSS.escape(targetPage.id)}"]`).forEach((a) => {
+        a.textContent = label;
+      });
+      knowledgePages().forEach((other) => {
+        if (other.id === targetPage.id || !Array.isArray(other.data?.blocks)) return;
+        let changed = false;
+        other.data.blocks.forEach((b) => {
+          if (!b.html || !b.html.includes(`data-kb-link="${targetPage.id}"`)) return;
+          const doc = new DOMParser().parseFromString(`<div>${b.html}</div>`, "text/html");
+          const links = doc.querySelectorAll(`[data-kb-link="${CSS.escape(targetPage.id)}"]`);
+          if (!links.length) return;
+          links.forEach((a) => { a.textContent = label; });
+          b.html = doc.body.firstElementChild.innerHTML;
+          b.text = stripHtmlText(b.html);
+          changed = true;
+        });
+        if (changed) savePage(other);
+      });
+    };
+
+    const renderBacklinksSection = () => {
+      const section = paneEl.querySelector(".kb-backlinks");
+      if (!section) return;
+      const backlinks = getBacklinks(page.id);
+      section.innerHTML = `<button type="button" class="kb-backlinks-toggle" data-kb-toggle-backlinks>${kbState.backlinksOpen ? "▾" : "▸"} 反向链接（${backlinks.length}）</button>
+        ${kbState.backlinksOpen ? `<div class="kb-backlinks-list">${backlinks.map((item) => `<button type="button" data-kb-open="${esc(item.id)}">${esc(item.data?.emoji || "📄")} ${esc(item.title || "无标题页面")}</button>`).join("")}</div>` : ""}`;
+      section.querySelector("[data-kb-toggle-backlinks]")?.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        kbState.backlinksOpen = !kbState.backlinksOpen;
+        renderBacklinksSection();
+      });
+      section.querySelectorAll("[data-kb-open]").forEach((btn) => btn.addEventListener("click", (ev) => {
+        openKnowledgePage(btn.dataset.kbOpen, { paneId: paneEl.dataset.kbPane, splitRight: Boolean(ev.metaKey || ev.ctrlKey) });
+      }));
+    };
+
+    paneEl.querySelector("[data-kb-toggle-backlinks]")?.addEventListener("click", (e) => {
+      e.preventDefault();
+      kbState.backlinksOpen = !kbState.backlinksOpen;
+      renderBacklinksSection();
+    });
 
     paneEl.querySelectorAll("[data-kb-cycle-emoji]").forEach((btn) => btn.addEventListener("click", () => {
       const idx = KB_EMOJIS.indexOf(page.data?.emoji || "");
       page.data = { ...(page.data || {}), emoji: KB_EMOJIS[(idx + 1) % KB_EMOJIS.length] };
+      syncLinkedPageTitle(page);
       savePage(page, { immediate: true });
       kbCtx.render();
     }));
@@ -2257,6 +2386,7 @@ export function bindKnowledgeWorkspace() {
       workspace.querySelectorAll(`[data-kb-open="${CSS.escape(page.id)}"] .kb-tree-title, [data-kb-tab="${CSS.escape(page.id)}"] .kb-tab-title`).forEach((el) => {
         el.textContent = page.title || "无标题页面";
       });
+      syncLinkedPageTitle(page);
       savePage(page);
     });
     titleInput?.addEventListener("keydown", (e) => {
@@ -2530,6 +2660,7 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
     });
 
     el.addEventListener("input", () => {
+      pushUndoSnapshot(page, { mergeTyping: true });
       const plain = (el.textContent || "").replace(/\u200B/g, "");
       // Markdown shortcuts at start of paragraph (works on empty line or in front of existing text)
       if (block.type === "paragraph") {
@@ -2631,6 +2762,7 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
       const idx = blocks.findIndex((b) => b.id === blockId);
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
+        pushUndoSnapshot(page);
         const isList = ["ul", "ol", "todo"].includes(block.type);
         if (isList && !stripHtmlText(el.innerHTML)) {
           block.type = "paragraph";
@@ -2676,6 +2808,7 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
       } else if (e.key === "Backspace" && isCaretAtStart(el)) {
         if (block.type !== "paragraph" && !stripHtmlText(el.innerHTML)) {
           e.preventDefault();
+          pushUndoSnapshot(page);
           block.type = "paragraph";
           block.indent = 0;
           savePage(page);
@@ -2683,12 +2816,14 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
           focusBlockElement(block.id);
         } else if (idx === 0 && blocks.length > 1 && !stripHtmlText(el.innerHTML)) {
           e.preventDefault();
+          pushUndoSnapshot(page);
           blocks.splice(0, 1);
           savePage(page);
           el.closest("[data-kb-block]")?.remove();
           focusBlockElement(blocks[0].id, false);
         } else if (idx > 0) {
           e.preventDefault();
+          pushUndoSnapshot(page);
           const prevBlock = blocks[idx - 1];
           const prevEditable = workspace.querySelector(`[data-kb-editable="${CSS.escape(prevBlock.id)}"]`);
           if (prevEditable) {
@@ -2710,12 +2845,14 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
         }
       } else if (e.key === "Tab") {
         e.preventDefault();
+        pushUndoSnapshot(page);
         block.indent = e.shiftKey ? Math.max(0, (block.indent || 0) - 1) : Math.min(4, (block.indent || 0) + 1);
         savePage(page);
         rerenderBlocksOnly(page);
         focusBlockElement(block.id);
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "d") {
         e.preventDefault();
+        pushUndoSnapshot(page);
         const copy = { ...block, id: crypto.randomUUID() };
         blocks.splice(idx + 1, 0, copy);
         savePage(page);
@@ -2725,6 +2862,7 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
         e.preventDefault();
         const targetIdx = e.key === "ArrowUp" ? idx - 1 : idx + 1;
         if (targetIdx >= 0 && targetIdx < blocks.length) {
+          pushUndoSnapshot(page);
           [blocks[idx], blocks[targetIdx]] = [blocks[targetIdx], blocks[idx]];
           savePage(page);
           rerenderBlocksOnly(page);
@@ -2888,6 +3026,10 @@ function attachBlocksRuntime(paneEl, page, blocks) {
   blocksRoot._kbRestoreEditable = restoreEditable;
   blocksRoot._kbUnlockCrossSelect = unlockCrossSelect;
   blocksRoot.addEventListener("mousedown", (e) => {
+    if (e.shiftKey && blocksRoot.contains(document.activeElement)) {
+      unlockCrossSelect();
+      return;
+    }
     restoreEditable();
     if (e.button !== 0 || e.target.closest(".kb-block-gutter, button, input, textarea, select")) {
       dragSelectStartBlock = null;
