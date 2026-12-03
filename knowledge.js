@@ -270,6 +270,61 @@ function moveTabBetweenPanes(fromPaneId, pageId, toPaneId, { splitDir = "", inse
   kbCtx.render();
 }
 
+function moveTabToRootSplit(fromPaneId, pageId, splitDir, insertBefore = false) {
+  ensureSplitLayout();
+  const fromPane = findPane(fromPaneId);
+  if (!fromPane || !pageId) return;
+  if (kbState.layout.type === "pane" && fromPane.tabs.length <= 1) return;
+
+  const newPane = makePaneNode([pageId], pageId);
+  const idx = fromPane.tabs.indexOf(pageId);
+  if (idx >= 0) {
+    fromPane.tabs.splice(idx, 1);
+    if (fromPane.tabs.length > 0) {
+      if (fromPane.activeTabId === pageId) fromPane.activeTabId = fromPane.tabs[Math.max(0, idx - 1)];
+    } else if (kbState.layout.type !== "pane") {
+      kbState.linkedScrollPanes.delete(fromPane.id);
+      kbState.layout = removePaneFromTree(kbState.layout, fromPane.id);
+    }
+  }
+  kbState.layout = {
+    type: "split",
+    id: `split-${crypto.randomUUID().slice(0, 8)}`,
+    direction: splitDir,
+    ratio: 0.5,
+    children: insertBefore ? [newPane, kbState.layout] : [kbState.layout, newPane]
+  };
+  kbState.activePaneId = newPane.id;
+  kbState.activePageId = pageId;
+  kbState.showHome = false;
+  saveSplitLayout();
+  kbCtx.render();
+}
+
+function computeLayoutRects(node, rect, outMap = new Map()) {
+  if (!node) return outMap;
+  if (node.type === "pane") {
+    outMap.set(node.id, rect);
+    return outMap;
+  }
+  if (node.type === "split" && Array.isArray(node.children) && node.children.length === 2) {
+    const ratio = Math.min(0.82, Math.max(0.18, Number(node.ratio) || 0.5));
+    const gap = 6;
+    if (node.direction === "vertical") {
+      const h1 = Math.max(0, (rect.height - gap) * ratio);
+      const h2 = Math.max(0, rect.height - gap - h1);
+      computeLayoutRects(node.children[0], { left: rect.left, top: rect.top, width: rect.width, height: h1 }, outMap);
+      computeLayoutRects(node.children[1], { left: rect.left, top: rect.top + h1 + gap, width: rect.width, height: h2 }, outMap);
+    } else {
+      const w1 = Math.max(0, (rect.width - gap) * ratio);
+      const w2 = Math.max(0, rect.width - gap - w1);
+      computeLayoutRects(node.children[0], { left: rect.left, top: rect.top, width: w1, height: rect.height }, outMap);
+      computeLayoutRects(node.children[1], { left: rect.left + w1 + gap, top: rect.top, width: w2, height: rect.height }, outMap);
+    }
+  }
+  return outMap;
+}
+
 function openPageInPane(pageId, { paneId = kbState.activePaneId, newTab = false, splitRight = false } = {}) {
   if (!findPage(pageId)) return;
   ensureSplitLayout();
@@ -986,7 +1041,6 @@ function renderSplitNode(node, totalPanes) {
     </div>
     <div class="kb-pane-body" data-kb-pane-drop="${esc(node.id)}">
       ${showDashboard ? renderDashboard() : renderEditor(page, node)}
-      <div class="kb-drop-overlay" hidden></div>
     </div>
   </section>`;
 }
@@ -1042,6 +1096,7 @@ export function renderKnowledgeWorkspace() {
     <div class="kb-resizer" id="kb-resizer" title="拖拽调整侧栏宽度"></div>
     <main class="kb-main">
       ${renderSplitNode(layout, panes.length)}
+      <div class="kb-global-drop-overlay" id="kb-global-drop-overlay" hidden></div>
     </main>
     <div class="kb-bubble-bar" id="kb-bubble-bar" hidden>
       <button type="button" data-kb-format="bold" title="加粗"><b>B</b></button>
@@ -2140,7 +2195,8 @@ export function bindKnowledgeWorkspace() {
       tabEl.classList.remove("is-dragging");
       workspace.dataset.kbDragTabId = "";
       workspace.dataset.kbDragFromPane = "";
-      workspace.querySelectorAll(".kb-drop-overlay").forEach((ov) => { ov.hidden = true; ov.dataset.zone = ""; });
+      const gOv = workspace.querySelector("#kb-global-drop-overlay");
+      if (gOv) gOv.hidden = true;
       workspace.querySelectorAll(".kb-tabbar").forEach((tb) => tb.classList.remove("is-drop-target"));
     });
   });
@@ -2167,63 +2223,133 @@ export function bindKnowledgeWorkspace() {
     kbCtx.showToast(kbState.linkedScrollPanes.has(pid) ? "已开启当前面板联动滚动" : "已关闭联动滚动");
   }));
 
-  // Tab Drag & Drop Docking onto tabbar or pane edge zones
-  workspace.querySelectorAll("[data-kb-tabbar]").forEach((bar) => {
-    bar.addEventListener("dragover", (e) => {
-      if (!workspace.dataset.kbDragTabId) return;
-      e.preventDefault();
-      bar.classList.add("is-drop-target");
-    });
-    bar.addEventListener("dragleave", () => bar.classList.remove("is-drop-target"));
-    bar.addEventListener("drop", (e) => {
-      const tabId = workspace.dataset.kbDragTabId;
-      const fromPane = workspace.dataset.kbDragFromPane;
-      if (!tabId || !fromPane) return;
-      e.preventDefault();
-      bar.classList.remove("is-drop-target");
-      moveTabBetweenPanes(fromPane, tabId, bar.dataset.kbTabbar);
-    });
+  // Two-tier WYSIWYG Tab Drag & Drop Docking (24px outer root split + 25% diagonal inner pane + single-tab collapse compensation)
+  const kbMain = workspace.querySelector(".kb-main");
+  const globalOverlay = workspace.querySelector("#kb-global-drop-overlay");
+  let currentDockTarget = null;
+
+  const computeDockPreview = (e) => {
+    const tabId = workspace.dataset.kbDragTabId;
+    const fromPaneId = workspace.dataset.kbDragFromPane;
+    if (!tabId || !fromPaneId || !kbMain) return null;
+    const fromPane = findPane(fromPaneId);
+    if (!fromPane) return null;
+    const mainRect = kbMain.getBoundingClientRect();
+    const W = mainRect.width;
+    const H = mainRect.height;
+    const isSingleTab = fromPane.tabs.length <= 1;
+
+    // Tier 1: Outer 24px global edge ring -> Root Split
+    const EDGE = 24;
+    const dEdges = [
+      { zone: "left", dist: e.clientX - mainRect.left },
+      { zone: "right", dist: mainRect.right - e.clientX },
+      { zone: "top", dist: e.clientY - mainRect.top },
+      { zone: "bottom", dist: mainRect.bottom - e.clientY }
+    ].filter((d) => d.dist >= 0 && d.dist <= EDGE).sort((a, b) => a.dist - b.dist);
+
+    if (dEdges.length && !(kbState.layout.type === "pane" && isSingleTab)) {
+      const z = dEdges[0].zone;
+      const rect = z === "left" ? { left: 0, top: 0, width: W * 0.5, height: H }
+        : z === "right" ? { left: W * 0.5, top: 0, width: W * 0.5, height: H }
+        : z === "top" ? { left: 0, top: 0, width: W, height: H * 0.5 }
+        : { left: 0, top: H * 0.5, width: W, height: H * 0.5 };
+      return { kind: "root", zone: z, rect };
+    }
+
+    // Tier 2: Inner local pane zone (diagonal nearest-edge 25%)
+    const paneEl = e.target?.closest?.("[data-kb-pane]")
+      || [...kbMain.querySelectorAll("[data-kb-pane]")].find((el) => {
+        const r = el.getBoundingClientRect();
+        return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+      });
+    if (!paneEl) return null;
+    const toPaneId = paneEl.dataset.kbPane;
+    if (toPaneId === fromPaneId && isSingleTab) return null;
+
+    const pRect = paneEl.getBoundingClientRect();
+    let zone = "center";
+    if (!e.target?.closest?.("[data-kb-tabbar]")) {
+      const rx = (e.clientX - pRect.left) / Math.max(1, pRect.width);
+      const ry = (e.clientY - pRect.top) / Math.max(1, pRect.height);
+      const nearest = [
+        { z: "left", d: rx },
+        { z: "right", d: 1 - rx },
+        { z: "top", d: ry },
+        { z: "bottom", d: 1 - ry }
+      ].sort((a, b) => a.d - b.d)[0];
+      if (nearest.d < 0.25) zone = nearest.z;
+    }
+
+    // Compute exact post-collapse target pane rect when dragging sole tab out of fromPane
+    let baseRect = {
+      left: pRect.left - mainRect.left,
+      top: pRect.top - mainRect.top,
+      width: pRect.width,
+      height: pRect.height
+    };
+    if (isSingleTab && toPaneId !== fromPaneId && kbState.layout.type !== "pane") {
+      const postTree = removePaneFromTree(JSON.parse(JSON.stringify(kbState.layout)), fromPaneId);
+      const postRects = computeLayoutRects(postTree, { left: 0, top: 0, width: W, height: H });
+      const compensated = postRects.get(toPaneId);
+      if (compensated) baseRect = compensated;
+    }
+
+    const rect = zone === "left" ? { left: baseRect.left, top: baseRect.top, width: baseRect.width * 0.5, height: baseRect.height }
+      : zone === "right" ? { left: baseRect.left + baseRect.width * 0.5, top: baseRect.top, width: baseRect.width * 0.5, height: baseRect.height }
+      : zone === "top" ? { left: baseRect.left, top: baseRect.top, width: baseRect.width, height: baseRect.height * 0.5 }
+      : zone === "bottom" ? { left: baseRect.left, top: baseRect.top + baseRect.height * 0.5, width: baseRect.width, height: baseRect.height * 0.5 }
+      : baseRect;
+
+    return { kind: "pane", toPaneId, zone, rect };
+  };
+
+  kbMain?.addEventListener("dragover", (e) => {
+    if (!workspace.dataset.kbDragTabId || !globalOverlay) return;
+    const target = computeDockPreview(e);
+    if (!target) {
+      globalOverlay.hidden = true;
+      currentDockTarget = null;
+      return;
+    }
+    e.preventDefault();
+    currentDockTarget = target;
+    const pad = 4;
+    globalOverlay.style.left = `${Math.round(target.rect.left + pad)}px`;
+    globalOverlay.style.top = `${Math.round(target.rect.top + pad)}px`;
+    globalOverlay.style.width = `${Math.max(12, Math.round(target.rect.width - pad * 2))}px`;
+    globalOverlay.style.height = `${Math.max(12, Math.round(target.rect.height - pad * 2))}px`;
+    globalOverlay.hidden = false;
   });
 
-  workspace.querySelectorAll("[data-kb-pane-drop]").forEach((body) => {
-    const overlay = body.querySelector(".kb-drop-overlay");
-    const calcZone = (e) => {
-      const rect = body.getBoundingClientRect();
-      const rx = (e.clientX - rect.left) / Math.max(1, rect.width);
-      const ry = (e.clientY - rect.top) / Math.max(1, rect.height);
-      if (rx < 0.25) return "left";
-      if (rx > 0.75) return "right";
-      if (ry < 0.25) return "top";
-      if (ry > 0.75) return "bottom";
-      return "center";
-    };
-    body.addEventListener("dragover", (e) => {
-      if (!workspace.dataset.kbDragTabId || !overlay) return;
-      e.preventDefault();
-      overlay.hidden = false;
-      overlay.dataset.zone = calcZone(e);
-    });
-    body.addEventListener("dragleave", (e) => {
-      if (!body.contains(e.relatedTarget) && overlay) {
-        overlay.hidden = true;
-        overlay.dataset.zone = "";
-      }
-    });
-    body.addEventListener("drop", (e) => {
-      const tabId = workspace.dataset.kbDragTabId;
-      const fromPane = workspace.dataset.kbDragFromPane;
-      if (!tabId || !fromPane || !overlay) return;
-      e.preventDefault();
-      const zone = calcZone(e);
-      overlay.hidden = true;
-      overlay.dataset.zone = "";
-      const toPaneId = body.dataset.kbPaneDrop;
-      if (zone === "left") moveTabBetweenPanes(fromPane, tabId, toPaneId, { splitDir: "horizontal", insertBefore: true });
-      else if (zone === "right") moveTabBetweenPanes(fromPane, tabId, toPaneId, { splitDir: "horizontal", insertBefore: false });
-      else if (zone === "top") moveTabBetweenPanes(fromPane, tabId, toPaneId, { splitDir: "vertical", insertBefore: true });
-      else if (zone === "bottom") moveTabBetweenPanes(fromPane, tabId, toPaneId, { splitDir: "vertical", insertBefore: false });
-      else moveTabBetweenPanes(fromPane, tabId, toPaneId);
-    });
+  kbMain?.addEventListener("dragleave", (e) => {
+    if (!kbMain.contains(e.relatedTarget) && globalOverlay) {
+      globalOverlay.hidden = true;
+      currentDockTarget = null;
+    }
+  });
+
+  kbMain?.addEventListener("drop", (e) => {
+    const tabId = workspace.dataset.kbDragTabId;
+    const fromPane = workspace.dataset.kbDragFromPane;
+    if (!tabId || !fromPane || !globalOverlay) return;
+    const target = computeDockPreview(e) || currentDockTarget;
+    globalOverlay.hidden = true;
+    currentDockTarget = null;
+    if (!target) return;
+    e.preventDefault();
+    if (target.kind === "root") {
+      const splitDir = target.zone === "top" || target.zone === "bottom" ? "vertical" : "horizontal";
+      const insertBefore = target.zone === "left" || target.zone === "top";
+      moveTabToRootSplit(fromPane, tabId, splitDir, insertBefore);
+      return;
+    }
+    const { toPaneId, zone } = target;
+    if (zone === "left") moveTabBetweenPanes(fromPane, tabId, toPaneId, { splitDir: "horizontal", insertBefore: true });
+    else if (zone === "right") moveTabBetweenPanes(fromPane, tabId, toPaneId, { splitDir: "horizontal", insertBefore: false });
+    else if (zone === "top") moveTabBetweenPanes(fromPane, tabId, toPaneId, { splitDir: "vertical", insertBefore: true });
+    else if (zone === "bottom") moveTabBetweenPanes(fromPane, tabId, toPaneId, { splitDir: "vertical", insertBefore: false });
+    else moveTabBetweenPanes(fromPane, tabId, toPaneId);
   });
 
   // Split resizers (drag to resize, double-click to reset 50/50)

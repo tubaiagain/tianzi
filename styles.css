@@ -199,7 +199,7 @@ body.novel-fullscreen .main-area:has(#novel-workspace) .footer{max-width:none}
 .kb-side-foot-btn:hover{background:#eaeae7;color:#37352f}
 .kb-tree-empty{padding:16px 8px;text-align:center;color:#999893;font-size:12px}
 
-.kb-main{min-width:0;min-height:0;display:flex;flex-direction:column;background:#fff;height:calc(100vh - 73px)}
+.kb-main{position:relative;min-width:0;min-height:0;display:flex;flex-direction:column;background:#fff;height:calc(100vh - 73px)}
 .kb-split-node{display:grid;flex:1;min-width:0;min-height:0;width:100%;height:100%}
 .kb-split-resizer{position:relative;background:transparent;z-index:4;transition:background .15s}
 .kb-split-resizer::after{content:"";position:absolute;background:#e9e9e7;transition:background .15s}
@@ -230,14 +230,8 @@ body.novel-fullscreen .main-area:has(#novel-workspace) .footer{max-width:none}
 .kb-tab-act:hover{background:#e6e6e3;color:#37352f}
 .kb-tab-act.active{background:#dfe8dc;color:#2f4c36}
 .kb-pane-body{position:relative;flex:1;min-width:0;min-height:0;display:flex;flex-direction:column}
-.kb-drop-overlay{position:absolute;inset:0;pointer-events:none;z-index:22}
-.kb-drop-overlay[hidden]{display:none}
-.kb-drop-overlay::after{content:"";position:absolute;background:rgba(73,108,87,.14);border:2px dashed #496c57;border-radius:8px;transition:all .1s}
-.kb-drop-overlay[data-zone="left"]::after{top:8px;bottom:8px;left:8px;right:50%}
-.kb-drop-overlay[data-zone="right"]::after{top:8px;bottom:8px;left:50%;right:8px}
-.kb-drop-overlay[data-zone="top"]::after{top:8px;bottom:50%;left:8px;right:8px}
-.kb-drop-overlay[data-zone="bottom"]::after{top:50%;bottom:8px;left:8px;right:8px}
-.kb-drop-overlay[data-zone="center"]::after{inset:8px}
+.kb-global-drop-overlay{position:absolute;pointer-events:none;z-index:22;background:rgba(73,108,87,.16);border:2px dashed #496c57;border-radius:8px;transition:all 120ms ease}
+.kb-global-drop-overlay[hidden]{display:none}
 .kb-editor-shell{display:flex;flex-direction:column;flex:1;min-height:0}
 .kb-topbar{height:45px;padding:0 18px;display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid #f1f1ef;background:rgba(255,255,255,.94);position:sticky;top:0;z-index:6}
 .kb-topbar-left,.kb-topbar-right{display:flex;align-items:center;gap:8px;min-width:0}
