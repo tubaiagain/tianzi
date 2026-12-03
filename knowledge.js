@@ -289,11 +289,9 @@ export async function createKnowledgePage({ parentId = "", title = "无标题页
   const snapshot = JSON.parse(JSON.stringify(entry));
   kbSaveQueue = kbSaveQueue.then(() => kbCtx.saveRemote(snapshot)).catch(() => false);
   if (focusTitle) {
-    requestAnimationFrame(() => {
-      const titleInput = document.querySelector("#kb-page-title");
-      titleInput?.focus();
-      titleInput?.select?.();
-    });
+    const titleInput = document.querySelector("#kb-page-title");
+    titleInput?.focus();
+    titleInput?.select?.();
   }
   return entry;
 }

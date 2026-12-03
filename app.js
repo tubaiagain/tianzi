@@ -8,7 +8,7 @@ import {
   openKnowledgeTrash,
   openCommandPalette,
   blocksToPlainText
-} from "./knowledge.js?v=knowledge-notion-2";
+} from "./knowledge.js?v=knowledge-notion-3";
 
 const APP_WEB_VERSION = "2026.11.30.2";
 const APP_WEB_UPDATED_AT = "2026-11-30 21:28";
@@ -2162,12 +2162,13 @@ async function syncCloudEntries({ silent = false, includeTags = false } = {}) {
   if (cloudSyncPromise) return cloudSyncPromise;
   cloudSyncPromise = (async () => {
     if (!silent) setSyncLabel("正在读取云端…", "busy");
-    const previousEntries = [...entries];
     const { data, error } = await cloud.from("entries").select("*").order("updated_at", { ascending: false });
     if (error) {
       if (!silent) { setSyncLabel("读取失败", "error"); showToast(`云端读取失败：${error.message}`); }
       return false;
     }
+    // 必须在网络请求返回后再读取本地 entries 快照，避免请求期间新建/修改/删除的本地数据被旧快照覆盖
+    const previousEntries = [...entries];
     const prevSnapshot = JSON.stringify(entries);
     entries = (data || []).map(rowToEntry);
     mergePendingLocalEntries(previousEntries);
