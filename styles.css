@@ -173,6 +173,7 @@ body.novel-fullscreen .main-area:has(#novel-workspace) .footer{max-width:none}
 .kb-tree-row{display:flex;align-items:center;gap:3px;min-height:30px;padding-right:6px;border-radius:6px;color:#4a4843;font-size:12.5px}
 .kb-tree-row:hover{background:#ececea}
 .kb-tree-row.active{background:#e4e7e2;color:#273b2d;font-weight:600}
+.kb-tree-row.is-selected{background:#d8e6d6;outline:1px solid #89a88b;color:#243829}
 .kb-tree-row.kb-drop-inside{background:#dfe8dc;outline:1px dashed #6b8e72}
 .kb-tree-row.kb-drop-before{box-shadow:inset 0 2px 0 #5b7f63}
 .kb-tree-toggle{width:18px;height:18px;flex:none;border:0;border-radius:4px;background:transparent;color:#8a8984;font-size:11px;cursor:pointer;display:grid;place-items:center}
@@ -191,6 +192,15 @@ body.novel-fullscreen .main-area:has(#novel-workspace) .footer{max-width:none}
 .kb-tag-filter-list{display:flex;flex-wrap:wrap;gap:5px;padding:4px 8px}
 .kb-tag-chip{border:1px solid #e3e3e0;border-radius:999px;background:#fff;padding:3px 9px;font-size:11px;color:#62605b;cursor:pointer}
 .kb-tag-chip.active{background:#e3ebe0;border-color:#bfd0ba;color:#2f4c36}
+.kb-multi-bar{padding:8px;border-top:1px solid #d8e2d6;background:#eef4ec;display:grid;gap:6px}
+.kb-multi-bar[hidden]{display:none}
+.kb-multi-info{display:flex;align-items:center;justify-content:space-between;font-size:11.5px;color:#2f4c36}
+.kb-multi-info button{border:0;background:transparent;color:#6d786e;font-size:11px;cursor:pointer}
+.kb-multi-actions{display:grid;grid-template-columns:1fr 1fr;gap:5px}
+.kb-multi-actions button{border:1px solid #cbd9ca;border-radius:6px;background:#fff;padding:5px 6px;font-size:11px;color:#2f4c36;cursor:pointer}
+.kb-multi-actions button:hover{background:#f3f7f2}
+.kb-multi-actions button.danger{border-color:#e5cbc7;color:#a85549}
+.kb-multi-actions button.danger:hover{background:#faecea}
 .kb-side-bottom{padding:8px;border-top:1px solid #e9e9e7;display:grid;gap:6px}
 .kb-side-new-btn{width:100%;border:1px solid #e2e2df;border-radius:8px;background:#fff;padding:8px;color:#37352f;font-size:12px;font-weight:600;cursor:pointer}
 .kb-side-new-btn:hover{background:#f0f0ed}

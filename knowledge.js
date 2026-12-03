@@ -57,7 +57,9 @@ const kbState = {
   layout: null, // recursive split tree
   activePaneId: "pane-1",
   linkedScrollPanes: new Set(),
-  undoStacks: new Map() // pageId -> { past: [], future: [] }
+  undoStacks: new Map(), // pageId -> { past: [], future: [] }
+  selectedPages: new Set(),
+  lastSelectedPageId: ""
 };
 
 function makePaneNode(tabs = [], activeTabId = "") {
@@ -381,8 +383,9 @@ function setActivePane(paneId) {
     kbState.showHome = false;
   }
   window.__tianziKbActivePageId = kbState.showHome ? "" : (kbState.activePageId || "");
+  const showMultiChrome = collectPanes(kbState.layout).length > 1;
   document.querySelectorAll(".kb-pane").forEach((el) => {
-    el.classList.toggle("is-active-pane", el.dataset.kbPane === pane.id);
+    el.classList.toggle("is-active-pane", showMultiChrome && el.dataset.kbPane === pane.id && Boolean(el.dataset.kbPageId));
   });
   saveSplitLayout();
 }
@@ -777,9 +780,10 @@ function renderTreeNodes(parentId = "", depth = 0) {
     const hasKids = kids.length > 0;
     const collapsed = kbState.collapsedNodes.has(page.id);
     const active = !kbState.showHome && kbState.activePageId === page.id;
+    const selected = kbState.selectedPages.has(page.id);
     const emoji = page.data?.emoji || "📄";
     return `<div class="kb-tree-branch" data-kb-branch="${esc(page.id)}">
-      <div class="kb-tree-row${active ? " active" : ""}" style="padding-left:${8 + depth * 14}px" draggable="true" data-kb-node="${esc(page.id)}">
+      <div class="kb-tree-row${active ? " active" : ""}${selected ? " is-selected" : ""}" style="padding-left:${8 + depth * 14}px" draggable="true" data-kb-node="${esc(page.id)}">
         <button type="button" class="kb-tree-toggle${hasKids ? "" : " is-empty"}${collapsed ? " is-collapsed" : ""}" data-kb-toggle="${esc(page.id)}" aria-label="折叠/展开">${hasKids ? "▾" : "·"}</button>
         <button type="button" class="kb-tree-link" data-kb-open="${esc(page.id)}"><span class="kb-tree-emoji">${esc(emoji)}</span><span class="kb-tree-title">${esc(page.title || "无标题页面")}</span></button>
         <span class="kb-tree-actions">
@@ -1038,10 +1042,11 @@ function renderSplitNode(node, totalPanes) {
     </div>`;
   }
 
-  const isActive = node.id === kbState.activePaneId;
   const isLinked = kbState.linkedScrollPanes.has(node.id);
   const page = node.activeTabId ? findPage(node.activeTabId) : null;
   const showDashboard = !page || (totalPanes === 1 && kbState.showHome);
+  const showMultiChrome = totalPanes > 1;
+  const isActive = showMultiChrome && !showDashboard && node.id === kbState.activePaneId;
   const tabsHtml = (node.tabs || []).map((tabId) => {
     const tabPage = findPage(tabId);
     if (!tabPage) return "";
@@ -1054,15 +1059,15 @@ function renderSplitNode(node, totalPanes) {
   }).join("");
 
   return `<section class="kb-pane${isActive ? " is-active-pane" : ""}" data-kb-pane="${esc(node.id)}" data-kb-page-id="${esc(showDashboard ? "" : (page?.id || ""))}">
-    <div class="kb-tabbar" data-kb-tabbar="${esc(node.id)}">
+    ${showMultiChrome ? `<div class="kb-tabbar" data-kb-tabbar="${esc(node.id)}">
       <div class="kb-tabs-scroll">${tabsHtml}</div>
       <div class="kb-tabbar-actions">
         <button type="button" class="kb-tab-act" data-kb-new-tab="${esc(node.id)}" title="新建标签页">＋</button>
         <button type="button" class="kb-tab-act" data-kb-split-pane="${esc(node.id)}" data-dir="horizontal" title="向右拆分 (左右分屏)">◫</button>
         <button type="button" class="kb-tab-act" data-kb-split-pane="${esc(node.id)}" data-dir="vertical" title="向下拆分 (上下分屏)">⊟</button>
-        ${totalPanes > 1 ? `<button type="button" class="kb-tab-act${isLinked ? " active" : ""}" data-kb-toggle-link-scroll="${esc(node.id)}" title="与另一面板同步滚动">⇅</button>` : ""}
+        <button type="button" class="kb-tab-act${isLinked ? " active" : ""}" data-kb-toggle-link-scroll="${esc(node.id)}" title="与另一面板同步滚动">⇅</button>
       </div>
-    </div>
+    </div>` : ""}
     <div class="kb-pane-body" data-kb-pane-drop="${esc(node.id)}">
       ${showDashboard ? renderDashboard() : renderEditor(page, node)}
     </div>
@@ -1107,6 +1112,13 @@ export function renderKnowledgeWorkspace() {
         <div class="kb-side-section">
           <div class="kb-side-heading"><span>页面目录</span><button type="button" class="kb-side-add-inline" data-kb-new-root title="新建根页面">＋</button></div>
           <div class="kb-tree" id="kb-tree">${treeHtml || `<div class="kb-tree-empty">暂无页面</div>`}</div>
+        </div>
+      </div>
+      <div class="kb-multi-bar" id="kb-multi-bar" ${kbState.selectedPages.size ? "" : "hidden"}>
+        <div class="kb-multi-info"><b data-kb-multi-count>已选 ${kbState.selectedPages.size} 项</b><button type="button" data-kb-multi-clear>取消</button></div>
+        <div class="kb-multi-actions">
+          <button type="button" data-kb-multi-move>移入子目录…</button>
+          <button type="button" class="danger" data-kb-multi-trash>移入回收站</button>
         </div>
       </div>
       <div class="kb-side-bottom">
@@ -2075,14 +2087,110 @@ export function bindKnowledgeWorkspace() {
   workspace.querySelectorAll("[data-kb-filter-tag]").forEach((btn) => btn.addEventListener("click", () => { kbState.selectedTag = kbState.selectedTag === btn.dataset.kbFilterTag ? "" : btn.dataset.kbFilterTag; kbState.showHome = true; kbState.mobileTab = "editor"; kbCtx.render(); }));
   workspace.querySelectorAll("[data-kb-clear-tag]").forEach((btn) => btn.addEventListener("click", () => { kbState.selectedTag = ""; kbCtx.render(); }));
 
-  // Tree nodes & drag-nest (Cmd/Ctrl+Click opens in right split)
+  const syncMultiSelectUi = () => {
+    const bar = workspace.querySelector("#kb-multi-bar");
+    const countEl = workspace.querySelector("[data-kb-multi-count]");
+    if (bar) bar.hidden = kbState.selectedPages.size === 0;
+    if (countEl) countEl.textContent = `已选 ${kbState.selectedPages.size} 项`;
+    workspace.querySelectorAll("#kb-tree [data-kb-node]").forEach((row) => {
+      row.classList.toggle("is-selected", kbState.selectedPages.has(row.dataset.kbNode));
+    });
+  };
+
+  // Tree nodes & drag-nest (Shift+Click multi-select, Cmd/Ctrl+Click opens in right split)
   workspace.querySelectorAll("[data-kb-open]").forEach((btn) => btn.addEventListener("click", (e) => {
+    if (e.shiftKey && btn.closest("#kb-tree")) {
+      e.preventDefault();
+      const orderedIds = [...workspace.querySelectorAll("#kb-tree [data-kb-node]")].map((n) => n.dataset.kbNode);
+      const clickedId = btn.dataset.kbOpen;
+      const anchorId = kbState.lastSelectedPageId || kbState.activePageId || orderedIds[0];
+      const aIdx = orderedIds.indexOf(anchorId);
+      const bIdx = orderedIds.indexOf(clickedId);
+      if (aIdx >= 0 && bIdx >= 0) {
+        const [lo, hi] = aIdx <= bIdx ? [aIdx, bIdx] : [bIdx, aIdx];
+        for (let i = lo; i <= hi; i += 1) kbState.selectedPages.add(orderedIds[i]);
+      } else {
+        kbState.selectedPages.add(clickedId);
+      }
+      kbState.lastSelectedPageId = clickedId;
+      syncMultiSelectUi();
+      return;
+    }
+    if (kbState.selectedPages.size) {
+      kbState.selectedPages.clear();
+      syncMultiSelectUi();
+    }
+    kbState.lastSelectedPageId = btn.dataset.kbOpen;
     const paneEl = btn.closest("[data-kb-pane]");
     openKnowledgePage(btn.dataset.kbOpen, {
       paneId: paneEl?.dataset?.kbPane || kbState.activePaneId,
       splitRight: Boolean(e.metaKey || e.ctrlKey)
     });
   }));
+
+  workspace.querySelector("[data-kb-multi-clear]")?.addEventListener("click", () => {
+    kbState.selectedPages.clear();
+    syncMultiSelectUi();
+  });
+
+  workspace.querySelector("[data-kb-multi-trash]")?.addEventListener("click", () => {
+    const ids = [...kbState.selectedPages].filter((id) => findPage(id));
+    if (!ids.length) return;
+    const now = new Date().toISOString();
+    const trashedSet = new Set();
+    const markTreeTrash = (pid) => {
+      if (trashedSet.has(pid)) return;
+      const p = findPage(pid);
+      if (!p) return;
+      trashedSet.add(pid);
+      p.data = { ...(p.data || {}), trashedAt: now };
+      savePage(p, { immediate: true });
+      childrenOf(pid).forEach((child) => markTreeTrash(child.id));
+    };
+    ids.forEach(markTreeTrash);
+    kbState.selectedPages.clear();
+    if (trashedSet.has(kbState.activePageId)) {
+      const next = knowledgePages()[0];
+      kbState.activePageId = next?.id || "";
+    }
+    saveSplitLayout();
+    kbCtx.render();
+    kbCtx.showToast(`已将 ${ids.length} 项移入回收站`);
+  });
+
+  workspace.querySelector("[data-kb-multi-move]")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const ids = [...kbState.selectedPages].filter((id) => findPage(id));
+    if (!ids.length) return;
+    const menu = document.querySelector("#kb-node-menu");
+    if (!menu) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const validTargets = knowledgePages().filter((p) => !kbState.selectedPages.has(p.id) && !ids.some((sid) => isDescendant(p.id, sid)));
+    menu.style.left = `${Math.max(12, Math.min(window.innerWidth - 200, rect.left))}px`;
+    menu.style.top = `${Math.max(12, Math.min(window.innerHeight - 240, rect.top - 160))}px`;
+    menu.innerHTML = `<div class="kb-menu-label">移入目录 (${ids.length} 项)</div>
+      <button type="button" class="kb-menu-item" data-kb-mmove=""><span>⌂ 根目录</span></button>
+      ${validTargets.slice(0, 14).map((p) => `<button type="button" class="kb-menu-item" data-kb-mmove="${esc(p.id)}"><span>${esc(p.data?.emoji || "📄")} ${esc(p.title || "无标题页面")}</span></button>`).join("")}`;
+    menu.hidden = false;
+    menu.querySelectorAll("[data-kb-mmove]").forEach((item) => {
+      item.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        menu.hidden = true;
+        const targetParentId = item.dataset.kbMmove;
+        const baseOrder = childrenOf(targetParentId).length;
+        ids.forEach((sid, idx) => {
+          const p = findPage(sid);
+          if (!p) return;
+          p.data = { ...(p.data || {}), parentId: targetParentId, sortOrder: baseOrder + idx };
+          savePage(p, { immediate: true });
+        });
+        if (targetParentId) kbState.collapsedNodes.delete(targetParentId);
+        kbState.selectedPages.clear();
+        kbCtx.render();
+        kbCtx.showToast(`已移动 ${ids.length} 项`);
+      });
+    });
+  });
   workspace.querySelectorAll("[data-kb-toggle]").forEach((btn) => btn.addEventListener("click", (e) => {
     e.stopPropagation();
     const id = btn.dataset.kbToggle;
@@ -2143,19 +2251,31 @@ export function bindKnowledgeWorkspace() {
     row.addEventListener("drop", (e) => {
       e.preventDefault();
       const targetId = row.dataset.kbNode;
-      const source = findPage(draggedPageId);
       const target = findPage(targetId);
-      if (!source || !target || source.id === target.id || isDescendant(target.id, source.id)) return;
+      const orderedIds = [...workspace.querySelectorAll("#kb-tree [data-kb-node]")].map((n) => n.dataset.kbNode);
+      const dragIds = kbState.selectedPages.has(draggedPageId) && kbState.selectedPages.size > 1
+        ? orderedIds.filter((id) => kbState.selectedPages.has(id))
+        : [draggedPageId];
+      const sources = dragIds.map((id) => findPage(id)).filter((s) => s && target && s.id !== target.id && !isDescendant(target.id, s.id));
+      if (!sources.length || !target) return;
       const nestInside = row.classList.contains("kb-drop-inside");
       row.classList.remove("kb-drop-inside", "kb-drop-before");
       if (nestInside) {
-        source.data = { ...(source.data || {}), parentId: target.id, sortOrder: childrenOf(target.id).length };
+        const base = childrenOf(target.id).length;
+        sources.forEach((src, i) => {
+          src.data = { ...(src.data || {}), parentId: target.id, sortOrder: base + i };
+          savePage(src, { immediate: true });
+        });
         kbState.collapsedNodes.delete(target.id);
       } else {
         const parentId = target.data?.parentId || "";
-        source.data = { ...(source.data || {}), parentId, sortOrder: Number(target.data?.sortOrder ?? 0) - 0.5 };
+        const base = Number(target.data?.sortOrder ?? 0) - sources.length * 0.1;
+        sources.forEach((src, i) => {
+          src.data = { ...(src.data || {}), parentId, sortOrder: base + i * 0.05 };
+          savePage(src, { immediate: true });
+        });
       }
-      savePage(source, { immediate: true });
+      if (sources.length > 1) kbState.selectedPages.clear();
       kbCtx.render();
     });
   });
@@ -3174,6 +3294,7 @@ function attachBlocksRuntime(paneEl, page, blocks) {
   let dragSelectStartBlock = null;
   let dragSelectStartCell = null;
   let dragStartCaret = null;
+  let lastCrossRange = null;
   let dragSelectingInBlocks = false;
   let unlockedForCrossSelect = false;
   const restoreEditable = () => {
@@ -3233,8 +3354,17 @@ function attachBlocksRuntime(paneEl, page, blocks) {
     const br = blocksRoot.getBoundingClientRect();
     const cx = Math.min(br.right - 2, Math.max(br.left + 2, e.clientX));
     const cy = Math.min(br.bottom - 2, Math.max(br.top + 2, e.clientY));
-    const ptRange = caretAtPoint(cx, cy);
+    let ptRange = caretAtPoint(cx, cy);
+    if ((!ptRange || !blocksRoot.contains(ptRange.startContainer)) && dragSelectStartBlock) {
+      const ed = dragSelectStartBlock.querySelector("[data-kb-editable]");
+      if (ed) {
+        ptRange = document.createRange();
+        ptRange.selectNodeContents(ed);
+        ptRange.collapse(false);
+      }
+    }
     dragStartCaret = ptRange && blocksRoot.contains(ptRange.startContainer) ? ptRange : null;
+    lastCrossRange = null;
   });
   window.addEventListener("mousemove", (e) => {
     if (!dragSelectingInBlocks || e.buttons !== 1 || !document.body.contains(blocksRoot)) return;
@@ -3242,7 +3372,12 @@ function attachBlocksRuntime(paneEl, page, blocks) {
     const cx = Math.min(br.right - 2, Math.max(br.left + 2, e.clientX));
     const cy = Math.min(br.bottom - 2, Math.max(br.top + 2, e.clientY));
     const hitEl = document.elementFromPoint(cx, cy);
-    const hoveredBlock = hitEl?.closest?.("[data-kb-block]");
+    const hoveredBlock = hitEl?.closest?.("[data-kb-block]")
+      || [...blocksRoot.querySelectorAll("[data-kb-block]")].find((b) => {
+        const r = b.getBoundingClientRect();
+        return cy >= r.top && cy <= r.bottom;
+      })
+      || null;
     const hoveredCell = hitEl?.closest?.("[data-kb-cell]");
     const crossedBlock = (hoveredBlock && (!dragSelectStartBlock || hoveredBlock !== dragSelectStartBlock))
       || e.clientY > br.bottom
@@ -3252,7 +3387,16 @@ function attachBlocksRuntime(paneEl, page, blocks) {
       unlockCrossSelect();
     }
     if (unlockedForCrossSelect && dragStartCaret) {
-      const endCaret = caretAtPoint(cx, cy);
+      let endCaret = caretAtPoint(cx, cy);
+      if ((!endCaret || !blocksRoot.contains(endCaret.startContainer)) && hoveredBlock) {
+        const ed = hoveredBlock.querySelector("[data-kb-editable]");
+        if (ed) {
+          const er = ed.getBoundingClientRect();
+          const ex = Math.min(er.right - 1, Math.max(er.left + 1, cx));
+          const ey = Math.min(er.bottom - 1, Math.max(er.top + 1, cy));
+          endCaret = caretAtPoint(ex, ey);
+        }
+      }
       if (endCaret && blocksRoot.contains(endCaret.startContainer)) {
         const crossRange = document.createRange();
         try {
@@ -3263,6 +3407,7 @@ function attachBlocksRuntime(paneEl, page, blocks) {
             crossRange.setStart(endCaret.startContainer, endCaret.startOffset);
             crossRange.setEnd(dragStartCaret.startContainer, dragStartCaret.startOffset);
           }
+          lastCrossRange = crossRange.cloneRange();
           const sel = window.getSelection();
           sel?.removeAllRanges();
           sel?.addRange(crossRange);
@@ -3271,13 +3416,26 @@ function attachBlocksRuntime(paneEl, page, blocks) {
     }
   });
   window.addEventListener("mouseup", () => {
+    const savedCross = unlockedForCrossSelect && lastCrossRange && !lastCrossRange.collapsed ? lastCrossRange.cloneRange() : null;
     dragSelectStartBlock = null;
     dragSelectStartCell = null;
     dragStartCaret = null;
+    lastCrossRange = null;
     if (dragSelectingInBlocks) {
       dragSelectingInBlocks = false;
       kbState.isDraggingSelection = false;
-      requestAnimationFrame(updateBubbleMenu);
+      requestAnimationFrame(() => {
+        if (savedCross) {
+          const sel = window.getSelection();
+          if (sel && (sel.isCollapsed || !sel.rangeCount)) {
+            try {
+              sel.removeAllRanges();
+              sel.addRange(savedCross);
+            } catch { /* ignore */ }
+          }
+        }
+        updateBubbleMenu();
+      });
     }
   });
   blocksRoot.addEventListener("click", (e) => {
