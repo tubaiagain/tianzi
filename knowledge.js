@@ -907,22 +907,32 @@ export function bindKnowledgeWorkspace() {
       if (!event.target.closest("#kb-node-menu") && !event.target.closest("[data-kb-node-menu]")) { const m = document.querySelector("#kb-node-menu"); if (m) m.hidden = true; }
       if (!event.target.closest(".kb-page-menu-wrap")) { const m = document.querySelector("#kb-page-menu"); if (m) m.hidden = true; }
     });
-    // 支持跨块删除选中文本：当选区跨越多个块时，按 Backspace/Delete 一次即可删掉选中部分并合并首尾块
-    document.addEventListener("keydown", (event) => {
-      if (event.key !== "Backspace" && event.key !== "Delete") return;
-      const blocksRoot = document.querySelector("#kb-blocks");
-      if (!blocksRoot) return;
-      const sel = window.getSelection();
-      if (!sel || sel.isCollapsed || !sel.rangeCount) return;
-      const range = sel.getRangeAt(0);
-      if (!blocksRoot.contains(range.commonAncestorContainer)) return;
-      const startBlockEl = (range.startContainer.nodeType === Node.ELEMENT_NODE ? range.startContainer : range.startContainer.parentElement)?.closest?.("[data-kb-block]");
-      const endBlockEl = (range.endContainer.nodeType === Node.ELEMENT_NODE ? range.endContainer : range.endContainer.parentElement)?.closest?.("[data-kb-block]");
-      if (!startBlockEl || !endBlockEl || startBlockEl === endBlockEl) return;
-      event.preventDefault();
+    // 统一处理块内及跨块选区的 Backspace/Delete 删除与 Cmd/Ctrl+X 剪切
+    const deleteKbSelection = (range, blocksRoot) => {
       const page = findPage(kbState.activePageId);
       if (!page) return;
       const blocks = ensureKnowledgeBlocks(page);
+      blocksRoot.querySelectorAll("[data-kb-editable]").forEach((node) => { node.contentEditable = "true"; });
+      const startBlockEl = (range.startContainer.nodeType === Node.ELEMENT_NODE ? range.startContainer : range.startContainer.parentElement)?.closest?.("[data-kb-block]");
+      const endBlockEl = (range.endContainer.nodeType === Node.ELEMENT_NODE ? range.endContainer : range.endContainer.parentElement)?.closest?.("[data-kb-block]");
+      if (!startBlockEl || !endBlockEl) return;
+
+      if (startBlockEl === endBlockEl) {
+        const block = blocks.find((b) => b.id === startBlockEl.dataset.kbBlock);
+        const editable = startBlockEl.querySelector("[data-kb-editable]");
+        if (!block || !editable) return;
+        range.deleteContents();
+        range.collapse(true);
+        const sel = window.getSelection();
+        sel?.removeAllRanges();
+        sel?.addRange(range);
+        block.html = sanitizeInlineHtml(editable.innerHTML);
+        block.text = (editable.textContent || "").replace(/\u200B/g, "");
+        savePage(page);
+        editable.focus();
+        return;
+      }
+
       const startIdx = blocks.findIndex((b) => b.id === startBlockEl.dataset.kbBlock);
       const endIdx = blocks.findIndex((b) => b.id === endBlockEl.dataset.kbBlock);
       if (startIdx < 0 || endIdx < 0) return;
@@ -941,7 +951,6 @@ export function bindKnowledgeWorkspace() {
       }
       if (hiEl) {
         const r = document.createRange();
-        r.setStart(range.endContainer, range.endOffset);
         r.selectNodeContents(hiEl);
         r.setStart(range.endContainer, range.endOffset);
         const div = document.createElement("div");
@@ -951,10 +960,62 @@ export function bindKnowledgeWorkspace() {
       blocks[lo].html = sanitizeInlineHtml(prefixHtml + suffixHtml);
       blocks[lo].text = stripHtmlText(blocks[lo].html);
       blocks.splice(lo + 1, hi - lo);
-      sel.removeAllRanges();
+      window.getSelection()?.removeAllRanges();
       savePage(page);
       rerenderBlocksOnly(page);
       focusBlockElement(blocks[lo].id, true);
+    };
+
+    document.addEventListener("keydown", (event) => {
+      const blocksRoot = document.querySelector("#kb-blocks");
+      if (!blocksRoot) return;
+      const sel = window.getSelection();
+
+      // 剪切快捷键 Cmd/Ctrl + X
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "x") {
+        const activeEditable = document.activeElement?.closest?.("#kb-blocks [data-kb-editable]");
+        const selInBlocks = Boolean(sel && sel.rangeCount && blocksRoot.contains(sel.getRangeAt(0).commonAncestorContainer));
+        if (!activeEditable && !selInBlocks) return;
+        event.preventDefault();
+        if (sel && !sel.isCollapsed && selInBlocks) {
+          const text = sel.toString();
+          void navigator.clipboard?.writeText(text).catch(() => {});
+          deleteKbSelection(sel.getRangeAt(0), blocksRoot);
+          return;
+        }
+        if (activeEditable) {
+          const page = findPage(kbState.activePageId);
+          if (!page) return;
+          const blocks = ensureKnowledgeBlocks(page);
+          const blockId = activeEditable.dataset.kbEditable;
+          const idx = blocks.findIndex((b) => b.id === blockId);
+          if (idx < 0) return;
+          const text = (activeEditable.textContent || "").replace(/\u200B/g, "");
+          void navigator.clipboard?.writeText(text).catch(() => {});
+          if (blocks.length > 1) {
+            blocks.splice(idx, 1);
+            savePage(page);
+            rerenderBlocksOnly(page);
+            const target = blocks[Math.min(idx, blocks.length - 1)];
+            if (target) focusBlockElement(target.id, false);
+          } else {
+            blocks[0].html = "";
+            blocks[0].text = "";
+            activeEditable.innerHTML = "";
+            savePage(page);
+            focusBlockElement(blocks[0].id, false);
+          }
+          kbCtx.showToast("已剪切当前块");
+        }
+        return;
+      }
+
+      if (event.key !== "Backspace" && event.key !== "Delete") return;
+      if (!sel || sel.isCollapsed || !sel.rangeCount) return;
+      const range = sel.getRangeAt(0);
+      if (!blocksRoot.contains(range.commonAncestorContainer)) return;
+      event.preventDefault();
+      deleteKbSelection(range, blocksRoot);
     });
     document.addEventListener("keydown", (event) => {
       if ((event.metaKey || event.ctrlKey) && event.key === "\\") {
@@ -1422,6 +1483,12 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
           savePage(page);
           rerenderBlocksOnly(page);
           focusBlockElement(block.id);
+        } else if (idx === 0 && blocks.length > 1 && !stripHtmlText(el.innerHTML)) {
+          e.preventDefault();
+          blocks.splice(0, 1);
+          savePage(page);
+          el.closest("[data-kb-block]")?.remove();
+          focusBlockElement(blocks[0].id, false);
         } else if (idx > 0) {
           e.preventDefault();
           const prevBlock = blocks[idx - 1];
