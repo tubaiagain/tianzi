@@ -64,6 +64,14 @@
 - **防错**：高频键盘操作严禁全量重绘，改用 `rerenderBlocksOnly` 或单节点插入，并同步设置精确的 `Selection`/`Range` 折叠点。
 
 #### （4）`contenteditable` 孤岛、选区边界与表格隔离（问题 5、6、9、10、12、15、16、17）
+> [!IMPORTANT]
+> **重点防错标注：文本跨块选中与跨块删除（`Backspace` / `Delete`）**
+> Chromium 在鼠标按下（`mousedown`）于某个 `contenteditable="true"` 块内时，会把本次拖拽的原生 `Selection` 死锁在该块内部；仅靠 `mousemove` 事后把 `contentEditable` 设为 `"false"`，在快速拖拽或跨块删除时仍可能被浏览器吞掉或无法延伸到其他块。
+> **必须同时满足以下三点才能保证跨块选中删除 100% 稳定**：
+> 1. `mousedown` 时通过 `document.caretRangeFromPoint` 记录起始字符位置 `dragStartCaret`；
+> 2. 跨出起始块后，在 `mousemove` 中用 `dragStartCaret` 与当前 `caretRangeFromPoint` 显式重建 `Selection` `Range`（支持正/反向拖拽）；
+> 3. 所有跨块 `Backspace` / `Delete` / `Cmd+Ctrl+X` / `Cmd+Ctrl+V` 统一由文档级 `deleteKbSelection` 处理，并在 `applyUndoRedo` 撤销/重做时使用 `focus({ preventScroll: true })` 并恢复 `.kb-canvas-scroll.scrollTop` 防止跳回页首。
+
 - **原因**：
   - 每个块与每个表格单元格各自是独立的 `contenteditable="true"`，Chromium 默认阻止拖拽选区跨出单个 `contenteditable`；
   - 跨块/全选时将 `contentEditable` 设为 `"false"` 后，焦点离开块元素，导致绑在块上的 `Backspace`、`paste` 失效，且 `Ctrl+A` 若把选区端点落在父容器 `.kb-block-content` 上，会导致 `editableEl.compareDocumentPosition(boundaryNode)` 返回 `DOCUMENT_POSITION_CONTAINS` 而非 `FOLLOWING`，从而漏掉最后一个块。

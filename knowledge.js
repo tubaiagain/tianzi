@@ -625,9 +625,12 @@ function getUndoStack(pageId) {
 function pushUndoSnapshot(page, { mergeTyping = false } = {}) {
   if (!page) return;
   const stack = getUndoStack(page.id);
+  const activeEl = document.activeElement?.closest?.("[data-kb-editable], [data-kb-code-input]");
+  const activeBlockId = activeEl?.dataset?.kbEditable || activeEl?.dataset?.kbCodeInput || "";
   const snap = {
     title: page.title || "",
     blocks: JSON.parse(JSON.stringify(ensureKnowledgeBlocks(page))),
+    activeBlockId,
     ts: Date.now(),
     typing: mergeTyping
   };
@@ -647,9 +650,15 @@ function pushUndoSnapshot(page, { mergeTyping = false } = {}) {
 function applyUndoRedo(page, direction = "undo", paneEl = null) {
   if (!page) return false;
   const stack = getUndoStack(page.id);
+  const scope = paneEl || getActivePaneEl();
+  const scroller = scope?.querySelector(".kb-canvas-scroll");
+  const savedScrollTop = scroller ? scroller.scrollTop : 0;
+  const activeEl = document.activeElement?.closest?.("[data-kb-editable], [data-kb-code-input]");
+  const curActiveBlockId = activeEl?.dataset?.kbEditable || activeEl?.dataset?.kbCodeInput || "";
   const current = {
     title: page.title || "",
     blocks: JSON.parse(JSON.stringify(ensureKnowledgeBlocks(page))),
+    activeBlockId: curActiveBlockId,
     ts: Date.now(),
     typing: false
   };
@@ -665,7 +674,6 @@ function applyUndoRedo(page, direction = "undo", paneEl = null) {
   }
   page.title = target.title;
   page.data = { ...(page.data || {}), blocks: JSON.parse(JSON.stringify(target.blocks)) };
-  const scope = paneEl || getActivePaneEl();
   const titleInput = scope?.querySelector(".kb-page-title");
   if (titleInput && titleInput.value !== page.title) titleInput.value = page.title;
   document.querySelectorAll(`[data-kb-open="${CSS.escape(page.id)}"] .kb-tree-title, [data-kb-tab="${CSS.escape(page.id)}"] .kb-tab-title`).forEach((el) => {
@@ -673,8 +681,24 @@ function applyUndoRedo(page, direction = "undo", paneEl = null) {
   });
   savePage(page, { immediate: true });
   rerenderBlocksOnly(page);
-  const firstId = page.data.blocks[0]?.id;
-  if (firstId) focusBlockElement(firstId, true, scope);
+  const focusId = (target.activeBlockId && page.data.blocks.some((b) => b.id === target.activeBlockId) && target.activeBlockId)
+    || (curActiveBlockId && page.data.blocks.some((b) => b.id === curActiveBlockId) && curActiveBlockId)
+    || page.data.blocks[0]?.id;
+  if (focusId && scope) {
+    const focusEl = scope.querySelector(`[data-kb-editable="${CSS.escape(focusId)}"], [data-kb-code-input="${CSS.escape(focusId)}"]`);
+    if (focusEl) {
+      focusEl.focus({ preventScroll: true });
+      if (focusEl.isContentEditable) {
+        const range = document.createRange();
+        range.selectNodeContents(focusEl);
+        range.collapse(false);
+        const sel = window.getSelection();
+        sel?.removeAllRanges();
+        sel?.addRange(range);
+      }
+    }
+  }
+  if (scroller) scroller.scrollTop = savedScrollTop;
   return true;
 }
 
@@ -821,7 +845,7 @@ function renderBlockMarkup(block, index, blocks) {
     quote: "输入引用内容…",
     callout: "输入提示重点…",
     toggle: "折叠标题…",
-    paragraph: index === 0 ? "输入正文，输入 / 呼出指令，[[ 关联页面…" : ""
+    paragraph: ""
   };
   let body = "";
   if (block.type === "divider") {
@@ -3137,6 +3161,7 @@ function attachBlocksRuntime(paneEl, page, blocks) {
 
   let dragSelectStartBlock = null;
   let dragSelectStartCell = null;
+  let dragStartCaret = null;
   let dragSelectingInBlocks = false;
   let unlockedForCrossSelect = false;
   const restoreEditable = () => {
@@ -3151,6 +3176,21 @@ function attachBlocksRuntime(paneEl, page, blocks) {
   };
   blocksRoot._kbRestoreEditable = restoreEditable;
   blocksRoot._kbUnlockCrossSelect = unlockCrossSelect;
+  const caretAtPoint = (x, y) => {
+    if (document.caretRangeFromPoint) {
+      return document.caretRangeFromPoint(x, y);
+    }
+    if (document.caretPositionFromPoint) {
+      const pos = document.caretPositionFromPoint(x, y);
+      if (pos) {
+        const r = document.createRange();
+        r.setStart(pos.offsetNode, pos.offset);
+        r.collapse(true);
+        return r;
+      }
+    }
+    return null;
+  };
   blocksRoot.addEventListener("mousedown", (e) => {
     if (e.shiftKey && blocksRoot.contains(document.activeElement)) {
       unlockCrossSelect();
@@ -3160,12 +3200,15 @@ function attachBlocksRuntime(paneEl, page, blocks) {
     if (e.button !== 0 || e.target.closest(".kb-block-gutter, button, input, textarea, select")) {
       dragSelectStartBlock = null;
       dragSelectStartCell = null;
+      dragStartCaret = null;
       dragSelectingInBlocks = false;
       return;
     }
     dragSelectingInBlocks = true;
     dragSelectStartBlock = e.target.closest("[data-kb-block]");
     dragSelectStartCell = e.target.closest("[data-kb-cell]");
+    const ptRange = caretAtPoint(e.clientX, e.clientY);
+    dragStartCaret = ptRange && blocksRoot.contains(ptRange.startContainer) ? ptRange : null;
   });
   blocksRoot.addEventListener("mousemove", (e) => {
     if (!dragSelectingInBlocks || e.buttons !== 1) return;
@@ -3176,10 +3219,29 @@ function attachBlocksRuntime(paneEl, page, blocks) {
     if ((crossedBlock || crossedCell) && !unlockedForCrossSelect) {
       unlockCrossSelect();
     }
+    if (unlockedForCrossSelect && dragStartCaret) {
+      const endCaret = caretAtPoint(e.clientX, e.clientY);
+      if (endCaret && blocksRoot.contains(endCaret.startContainer)) {
+        const crossRange = document.createRange();
+        try {
+          if (dragStartCaret.compareBoundaryPoints(Range.START_TO_START, endCaret) <= 0) {
+            crossRange.setStart(dragStartCaret.startContainer, dragStartCaret.startOffset);
+            crossRange.setEnd(endCaret.startContainer, endCaret.startOffset);
+          } else {
+            crossRange.setStart(endCaret.startContainer, endCaret.startOffset);
+            crossRange.setEnd(dragStartCaret.startContainer, dragStartCaret.startOffset);
+          }
+          const sel = window.getSelection();
+          sel?.removeAllRanges();
+          sel?.addRange(crossRange);
+        } catch { /* ignore invalid boundary */ }
+      }
+    }
   });
   window.addEventListener("mouseup", () => {
     dragSelectStartBlock = null;
     dragSelectStartCell = null;
+    dragStartCaret = null;
     dragSelectingInBlocks = false;
   });
   blocksRoot.addEventListener("click", (e) => {
