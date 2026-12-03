@@ -90,8 +90,14 @@ export function ensureKnowledgeBlocks(entry) {
     return entry.data.blocks;
   }
   const raw = String(entry?.content || "").trim();
-  if (!raw) return [createBlock("paragraph")];
-  return raw.split(/\n+/).map((line) => createBlock("paragraph", { html: esc(line), text: line }));
+  const blocks = !raw
+    ? [createBlock("paragraph")]
+    : raw.split(/\n+/).map((line) => createBlock("paragraph", { html: esc(line), text: line }));
+  if (entry && typeof entry === "object") {
+    if (!entry.data || typeof entry.data !== "object") entry.data = {};
+    entry.data.blocks = blocks;
+  }
+  return blocks;
 }
 
 function stripHtmlText(html = "") {
@@ -110,14 +116,51 @@ export function blocksToPlainText(blocks = []) {
   }).filter(Boolean).join("\n");
 }
 
+function normalizeInlineStyle(style = "") {
+  const parts = [];
+  style.split(";").forEach((decl) => {
+    const idx = decl.indexOf(":");
+    if (idx < 0) return;
+    const prop = decl.slice(0, idx).trim().toLowerCase();
+    const val = decl.slice(idx + 1).trim();
+    if ((prop === "color" || prop === "background-color") && val && !/url\(|expression\(/i.test(val)) {
+      parts.push(`${prop}:${val}`);
+    }
+  });
+  return parts.join(";");
+}
+
 function sanitizeInlineHtml(html = "") {
   const parsed = new DOMParser().parseFromString(`<div>${html}</div>`, "text/html");
   const root = parsed.body.firstElementChild;
-  const allowed = new Set(["B", "STRONG", "I", "EM", "U", "S", "STRIKE", "DEL", "CODE", "A", "SPAN", "BR"]);
+  const allowed = new Set(["B", "STRONG", "I", "EM", "U", "S", "STRIKE", "DEL", "CODE", "A", "SPAN", "MARK", "BR"]);
   const clean = (node) => {
     [...node.childNodes].forEach((child) => {
       if (child.nodeType !== Node.ELEMENT_NODE) return;
-      if (["SCRIPT", "STYLE"].includes(child.tagName)) { child.remove(); return; }
+      if (["SCRIPT", "STYLE", "META", "LINK"].includes(child.tagName)) { child.remove(); return; }
+      if (child.tagName === "SPAN" && child.getAttribute("style")) {
+        const rawStyle = child.getAttribute("style") || "";
+        const wrapWith = [];
+        if (/font-weight\s*:\s*(bold|[6-9]00)/i.test(rawStyle)) wrapWith.push("B");
+        if (/font-style\s*:\s*italic/i.test(rawStyle)) wrapWith.push("I");
+        if (/text-decoration[^;]*underline/i.test(rawStyle)) wrapWith.push("U");
+        if (/text-decoration[^;]*line-through/i.test(rawStyle)) wrapWith.push("S");
+        const safeStyle = normalizeInlineStyle(rawStyle);
+        if (safeStyle) child.setAttribute("style", safeStyle);
+        else child.removeAttribute("style");
+        if (wrapWith.length && !safeStyle) {
+          clean(child);
+          let inner = parsed.createDocumentFragment();
+          while (child.firstChild) inner.appendChild(child.firstChild);
+          wrapWith.forEach((tag) => {
+            const w = parsed.createElement(tag);
+            w.appendChild(inner);
+            inner = w;
+          });
+          child.replaceWith(inner);
+          return;
+        }
+      }
       if (!allowed.has(child.tagName)) {
         clean(child);
         const frag = parsed.createDocumentFragment();
@@ -134,11 +177,14 @@ function sanitizeInlineHtml(html = "") {
         if (child.hasAttribute("data-kb-link")) { child.className = "kb-inline-link"; keepAttrs.add("class"); }
       }
       if (child.tagName === "SPAN" && child.getAttribute("style")) {
-        const style = child.getAttribute("style");
-        if (/^(color|background-color):\s*[^;]+;?$/i.test(style.trim())) keepAttrs.add("style");
+        const safeStyle = normalizeInlineStyle(child.getAttribute("style") || "");
+        if (safeStyle) { child.setAttribute("style", safeStyle); keepAttrs.add("style"); }
       }
       [...child.attributes].forEach((attr) => { if (!keepAttrs.has(attr.name)) child.removeAttribute(attr.name); });
       clean(child);
+      if (child.tagName !== "BR" && !child.childNodes.length && !(child.textContent || "").length) {
+        child.remove();
+      }
     });
   };
   clean(root);
@@ -907,106 +953,521 @@ export function bindKnowledgeWorkspace() {
       if (!event.target.closest("#kb-node-menu") && !event.target.closest("[data-kb-node-menu]")) { const m = document.querySelector("#kb-node-menu"); if (m) m.hidden = true; }
       if (!event.target.closest(".kb-page-menu-wrap")) { const m = document.querySelector("#kb-page-menu"); if (m) m.hidden = true; }
     });
+    // 解析当前选区跨越的块范围（兼容选区边界落在 #kb-blocks 或非编辑块上的情况）
+    const getSelectionBlockSpan = (range, blocksRoot, blocks) => {
+      const findBlockEl = (node) => (node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement)?.closest?.("[data-kb-block]") || null;
+      let startBlockEl = findBlockEl(range.startContainer);
+      let endBlockEl = findBlockEl(range.endContainer);
+      if (!startBlockEl || !endBlockEl) {
+        const intersecting = [...blocksRoot.querySelectorAll("[data-kb-block]")].filter((el) => {
+          try { return range.intersectsNode(el); } catch { return false; }
+        });
+        if (!startBlockEl) startBlockEl = intersecting[0] || null;
+        if (!endBlockEl) endBlockEl = intersecting[intersecting.length - 1] || null;
+      }
+      if (!startBlockEl || !endBlockEl) return null;
+      const startIdx = blocks.findIndex((b) => b.id === startBlockEl.dataset.kbBlock);
+      const endIdx = blocks.findIndex((b) => b.id === endBlockEl.dataset.kbBlock);
+      if (startIdx < 0 || endIdx < 0) return null;
+      const [lo, hi] = startIdx <= endIdx ? [startIdx, endIdx] : [endIdx, startIdx];
+      return { lo, hi, startBlockEl, endBlockEl };
+    };
+
+    const serializeBlockFragment = (block, innerHtmlOverride = null) => {
+      const inner = innerHtmlOverride !== null ? sanitizeInlineHtml(innerHtmlOverride) : sanitizeInlineHtml(block.html || "");
+      const indentAttr = block.indent ? ` data-indent="${Math.min(4, block.indent)}"` : "";
+      if (block.type === "h1" || block.type === "h2" || block.type === "h3") {
+        return `<${block.type} data-kb-type="${block.type}"${indentAttr}>${inner}</${block.type}>`;
+      }
+      if (block.type === "ul") return `<ul data-kb-type="ul"${indentAttr}><li>${inner}</li></ul>`;
+      if (block.type === "ol") return `<ol data-kb-type="ol"${indentAttr}><li>${inner}</li></ol>`;
+      if (block.type === "todo") return `<ul data-kb-type="todo" data-checked="${block.checked ? "true" : "false"}"${indentAttr}><li>${inner}</li></ul>`;
+      if (block.type === "quote") return `<blockquote data-kb-type="quote"${indentAttr}>${inner}</blockquote>`;
+      if (block.type === "callout") return `<div data-kb-type="callout" data-emoji="${esc(block.emoji || "💡")}"${indentAttr}>${inner}</div>`;
+      if (block.type === "toggle") return `<div data-kb-type="toggle"${indentAttr}>${inner}</div>`;
+      if (block.type === "code") return `<pre data-kb-type="code" data-lang="${esc(block.lang || "text")}"><code>${esc(block.text || "")}</code></pre>`;
+      if (block.type === "table") {
+        const rows = Array.isArray(block.rows) && block.rows.length ? block.rows : [["列 1", "列 2"], ["", ""]];
+        return `<table data-kb-type="table"><tbody>${rows.map((row) => `<tr>${row.map((cell) => `<td>${esc(cell)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+      }
+      if (block.type === "divider") return `<hr data-kb-type="divider">`;
+      if (block.type === "image") return block.url ? `<img data-kb-type="image" src="${esc(block.url)}" alt="${esc(block.text || "")}">` : "";
+      return `<p data-kb-type="paragraph"${indentAttr}>${inner}</p>`;
+    };
+
+    const extractEdgeHtml = (editableEl, boundaryNode, boundaryOffset, side) => {
+      if (!editableEl) return "";
+      if (editableEl.contains(boundaryNode)) {
+        const r = document.createRange();
+        if (side === "prefix") {
+          r.setStart(editableEl, 0);
+          r.setEnd(boundaryNode, boundaryOffset);
+        } else if (side === "fromStart") {
+          r.setStart(editableEl, 0);
+          r.setEnd(boundaryNode, boundaryOffset);
+        } else if (side === "toEnd") {
+          r.setStart(boundaryNode, boundaryOffset);
+          r.setEnd(editableEl, editableEl.childNodes.length);
+        } else {
+          r.selectNodeContents(editableEl);
+          r.setStart(boundaryNode, boundaryOffset);
+        }
+        const div = document.createElement("div");
+        div.appendChild(r.cloneContents());
+        return div.innerHTML;
+      }
+      const pos = editableEl.compareDocumentPosition(boundaryNode);
+      let isBefore = Boolean(pos & Node.DOCUMENT_POSITION_PRECEDING);
+      let isAfter = Boolean(pos & Node.DOCUMENT_POSITION_FOLLOWING);
+      if (pos & Node.DOCUMENT_POSITION_CONTAINS) {
+        let child = editableEl;
+        while (child && child.parentNode !== boundaryNode) child = child.parentNode;
+        const childIdx = child ? [...boundaryNode.childNodes].indexOf(child) : -1;
+        if (childIdx >= 0) {
+          isBefore = boundaryOffset <= childIdx;
+          isAfter = boundaryOffset > childIdx;
+        }
+      }
+      if (side === "prefix") return isBefore ? "" : (isAfter ? editableEl.innerHTML : "");
+      if (side === "suffix") return isAfter ? "" : (isBefore ? editableEl.innerHTML : "");
+      if (side === "toEnd") return isBefore ? editableEl.innerHTML : "";
+      if (side === "fromStart") return isAfter ? editableEl.innerHTML : "";
+      return "";
+    };
+
+    const serializeKbSelection = (range, blocksRoot, blocks) => {
+      const span = getSelectionBlockSpan(range, blocksRoot, blocks);
+      if (!span) return null;
+      const { lo, hi } = span;
+      if (lo === hi) {
+        const block = blocks[lo];
+        const blockEl = blocksRoot.querySelector(`[data-kb-block="${CSS.escape(block.id)}"]`);
+        if (block.type === "table" && blockEl) {
+          const startCell = (range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement)?.closest?.("[data-kb-cell]");
+          const endCell = (range.endContainer.nodeType === 1 ? range.endContainer : range.endContainer.parentElement)?.closest?.("[data-kb-cell]");
+          if (startCell && startCell === endCell) {
+            return { html: esc(range.toString()), text: range.toString(), isMultiBlock: false };
+          }
+          const trEls = [...blockEl.querySelectorAll("tr")];
+          const selectedRows = trEls
+            .map((tr) => [...tr.querySelectorAll("[data-kb-cell]")].filter((td) => {
+              try { return range.intersectsNode(td); } catch { return false; }
+            }).map((td) => (td.textContent || "").trim()))
+            .filter((r) => r.length > 0);
+          if (selectedRows.length) {
+            const tableHtml = `<table data-kb-type="table"><tbody>${selectedRows.map((r) => `<tr>${r.map((c) => `<td>${esc(c)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+            const plain = selectedRows.map((r) => r.join("\t")).join("\n");
+            return { html: `<div data-kb-clipboard="1">${tableHtml}</div>`, text: plain, isMultiBlock: true };
+          }
+        }
+        const editable = blockEl?.querySelector("[data-kb-editable]");
+        if (editable && editable.contains(range.startContainer) && editable.contains(range.endContainer)) {
+          const div = document.createElement("div");
+          div.appendChild(range.cloneContents());
+          const inlineHtml = sanitizeInlineHtml(div.innerHTML);
+          const plain = (div.textContent || "").replace(/\u200B/g, "");
+          const beforeHtml = extractEdgeHtml(editable, range.startContainer, range.startOffset, "prefix");
+          const afterHtml = extractEdgeHtml(editable, range.endContainer, range.endOffset, "suffix");
+          const coversWholeBlock = !stripHtmlText(beforeHtml) && !stripHtmlText(afterHtml);
+          if (coversWholeBlock && (block.type !== "paragraph" || (block.indent || 0) > 0)) {
+            const fragHtml = serializeBlockFragment(block, inlineHtml);
+            return { html: `<div data-kb-clipboard="1">${fragHtml}</div>`, text: plain, isMultiBlock: true };
+          }
+          return { html: `<span data-kb-inline="1">${inlineHtml}</span>`, text: plain, isMultiBlock: false };
+        }
+        const fragHtml = serializeBlockFragment(block);
+        const plain = blocksToPlainText([block]);
+        return { html: `<div data-kb-clipboard="1">${fragHtml}</div>`, text: plain, isMultiBlock: true };
+      }
+      const htmlParts = [];
+      const textParts = [];
+      for (let i = lo; i <= hi; i += 1) {
+        const b = blocks[i];
+        const ed = blocksRoot.querySelector(`[data-kb-block="${CSS.escape(b.id)}"] [data-kb-editable]`);
+        if (i === lo) {
+          const partHtml = ed ? extractEdgeHtml(ed, range.startContainer, range.startOffset, "toEnd") : null;
+          if (partHtml === null || stripHtmlText(partHtml) || /<(br|img|a)/i.test(partHtml)) {
+            htmlParts.push(serializeBlockFragment(b, partHtml));
+            textParts.push(partHtml !== null ? stripHtmlText(partHtml) : blocksToPlainText([b]));
+          }
+        } else if (i === hi) {
+          const partHtml = ed ? extractEdgeHtml(ed, range.endContainer, range.endOffset, "fromStart") : null;
+          if (partHtml === null || stripHtmlText(partHtml) || /<(br|img|a)/i.test(partHtml)) {
+            htmlParts.push(serializeBlockFragment(b, partHtml));
+            textParts.push(partHtml !== null ? stripHtmlText(partHtml) : blocksToPlainText([b]));
+          }
+        } else {
+          htmlParts.push(serializeBlockFragment(b));
+          textParts.push(blocksToPlainText([b]));
+        }
+      }
+      return {
+        html: `<div data-kb-clipboard="1">${htmlParts.filter(Boolean).join("")}</div>`,
+        text: textParts.filter((t) => t !== "").join("\n"),
+        isMultiBlock: true
+      };
+    };
+
+    const writeRichClipboard = async ({ html, text }) => {
+      if (navigator.clipboard?.write && typeof ClipboardItem !== "undefined") {
+        try {
+          await navigator.clipboard.write([
+            new ClipboardItem({
+              "text/html": new Blob([html], { type: "text/html" }),
+              "text/plain": new Blob([text], { type: "text/plain" })
+            })
+          ]);
+          return;
+        } catch {
+          // fallback to writeText below
+        }
+      }
+      await navigator.clipboard?.writeText(text).catch(() => {});
+    };
+
     // 统一处理块内及跨块选区的 Backspace/Delete 删除与 Cmd/Ctrl+X 剪切
     const deleteKbSelection = (range, blocksRoot) => {
       const page = findPage(kbState.activePageId);
       if (!page) return;
       const blocks = ensureKnowledgeBlocks(page);
+      blocksRoot._kbRestoreEditable?.();
       blocksRoot.querySelectorAll("[data-kb-editable]").forEach((node) => { node.contentEditable = "true"; });
-      const startBlockEl = (range.startContainer.nodeType === Node.ELEMENT_NODE ? range.startContainer : range.startContainer.parentElement)?.closest?.("[data-kb-block]");
-      const endBlockEl = (range.endContainer.nodeType === Node.ELEMENT_NODE ? range.endContainer : range.endContainer.parentElement)?.closest?.("[data-kb-block]");
-      if (!startBlockEl || !endBlockEl) return;
+      const span = getSelectionBlockSpan(range, blocksRoot, blocks);
+      if (!span) return;
+      const { lo, hi } = span;
 
-      if (startBlockEl === endBlockEl) {
-        const block = blocks.find((b) => b.id === startBlockEl.dataset.kbBlock);
-        const editable = startBlockEl.querySelector("[data-kb-editable]");
-        if (!block || !editable) return;
-        range.deleteContents();
-        range.collapse(true);
-        const sel = window.getSelection();
-        sel?.removeAllRanges();
-        sel?.addRange(range);
-        block.html = sanitizeInlineHtml(editable.innerHTML);
-        block.text = (editable.textContent || "").replace(/\u200B/g, "");
-        savePage(page);
-        editable.focus();
+      if (lo === hi) {
+        const block = blocks[lo];
+        const blockEl = blocksRoot.querySelector(`[data-kb-block="${CSS.escape(block.id)}"]`);
+        if (block.type === "table" && blockEl) {
+          const cells = [...blockEl.querySelectorAll("[data-kb-cell]")].filter((td) => {
+            try { return range.intersectsNode(td); } catch { return false; }
+          });
+          if (cells.length === 1 && cells[0].contains(range.startContainer) && cells[0].contains(range.endContainer)) {
+            range.deleteContents();
+            const r = Number(cells[0].dataset.row);
+            const c = Number(cells[0].dataset.col);
+            if (block.rows?.[r]) block.rows[r][c] = cells[0].textContent || "";
+            savePage(page);
+            return;
+          }
+          if (cells.length > 0) {
+            cells.forEach((td) => {
+              td.textContent = "";
+              const r = Number(td.dataset.row);
+              const c = Number(td.dataset.col);
+              if (block.rows?.[r]) block.rows[r][c] = "";
+            });
+            window.getSelection()?.removeAllRanges();
+            savePage(page);
+            return;
+          }
+        }
+        const editable = blockEl?.querySelector("[data-kb-editable]");
+        if (editable && editable.contains(range.startContainer) && editable.contains(range.endContainer)) {
+          range.deleteContents();
+          range.collapse(true);
+          const sel = window.getSelection();
+          sel?.removeAllRanges();
+          sel?.addRange(range);
+          block.html = sanitizeInlineHtml(editable.innerHTML);
+          block.text = (editable.textContent || "").replace(/\u200B/g, "");
+          savePage(page);
+          editable.focus();
+          return;
+        }
+        if (blocks.length > 1) {
+          blocks.splice(lo, 1);
+          const target = blocks[Math.min(lo, blocks.length - 1)];
+          window.getSelection()?.removeAllRanges();
+          savePage(page);
+          rerenderBlocksOnly(page);
+          if (target) focusBlockElement(target.id, false);
+        } else {
+          blocks[0] = createBlock("paragraph");
+          window.getSelection()?.removeAllRanges();
+          savePage(page);
+          rerenderBlocksOnly(page);
+          focusBlockElement(blocks[0].id, false);
+        }
         return;
       }
 
-      const startIdx = blocks.findIndex((b) => b.id === startBlockEl.dataset.kbBlock);
-      const endIdx = blocks.findIndex((b) => b.id === endBlockEl.dataset.kbBlock);
-      if (startIdx < 0 || endIdx < 0) return;
-      const [lo, hi] = startIdx <= endIdx ? [startIdx, endIdx] : [endIdx, startIdx];
       const loEl = blocksRoot.querySelector(`[data-kb-block="${CSS.escape(blocks[lo].id)}"] [data-kb-editable]`);
       const hiEl = blocksRoot.querySelector(`[data-kb-block="${CSS.escape(blocks[hi].id)}"] [data-kb-editable]`);
-      let prefixHtml = "";
-      let suffixHtml = "";
-      if (loEl) {
-        const r = document.createRange();
-        r.setStart(loEl, 0);
-        r.setEnd(range.startContainer, range.startOffset);
-        const div = document.createElement("div");
-        div.appendChild(r.cloneContents());
-        prefixHtml = div.innerHTML;
+      const prefixHtml = loEl ? extractEdgeHtml(loEl, range.startContainer, range.startOffset, "prefix") : "";
+      const suffixHtml = hiEl ? extractEdgeHtml(hiEl, range.endContainer, range.endOffset, "suffix") : "";
+      const cleanPrefix = sanitizeInlineHtml(prefixHtml);
+      const cleanSuffix = sanitizeInlineHtml(suffixHtml);
+      if (lo === 0 && hi === blocks.length - 1 && !cleanPrefix && !cleanSuffix) {
+        blocks.splice(0, blocks.length, createBlock("paragraph"));
+      } else if (!loEl && cleanSuffix) {
+        blocks[lo] = createBlock("paragraph", { html: cleanSuffix, text: stripHtmlText(cleanSuffix) });
+      } else if (!loEl && !cleanSuffix && blocks.length > hi - lo + 1) {
+        blocks.splice(lo, hi - lo + 1);
+        const target = blocks[Math.min(lo, blocks.length - 1)];
+        window.getSelection()?.removeAllRanges();
+        savePage(page);
+        rerenderBlocksOnly(page);
+        if (target) focusBlockElement(target.id, false);
+        return;
+      } else {
+        blocks[lo].html = sanitizeInlineHtml(cleanPrefix + cleanSuffix);
+        blocks[lo].text = stripHtmlText(blocks[lo].html);
+        blocks.splice(lo + 1, hi - lo);
       }
-      if (hiEl) {
-        const r = document.createRange();
-        r.selectNodeContents(hiEl);
-        r.setStart(range.endContainer, range.endOffset);
-        const div = document.createElement("div");
-        div.appendChild(r.cloneContents());
-        suffixHtml = div.innerHTML;
-      }
-      blocks[lo].html = sanitizeInlineHtml(prefixHtml + suffixHtml);
-      blocks[lo].text = stripHtmlText(blocks[lo].html);
-      blocks.splice(lo + 1, hi - lo);
       window.getSelection()?.removeAllRanges();
       savePage(page);
       rerenderBlocksOnly(page);
-      focusBlockElement(blocks[lo].id, true);
+      const nextLoEl = document.querySelector(`#kb-blocks [data-kb-editable="${CSS.escape(blocks[lo].id)}"]`);
+      if (nextLoEl && cleanPrefix && cleanSuffix) {
+        nextLoEl.innerHTML = `${cleanPrefix}<span data-kb-caret></span>${cleanSuffix}`;
+        nextLoEl.focus();
+        placeCaretAtMarker(nextLoEl);
+      } else {
+        focusBlockElement(blocks[lo].id, Boolean(cleanPrefix && !cleanSuffix));
+      }
     };
+
+    const isNativeTextControl = (node) => Boolean(node?.closest?.("input, textarea, select, [data-kb-code-input], [data-kb-table-cell], [data-kb-toggle-detail]"));
+    let cutEventHandled = false;
+
+    document.addEventListener("copy", (event) => {
+      const blocksRoot = document.querySelector("#kb-blocks");
+      if (!blocksRoot) return;
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || !sel.rangeCount) return;
+      const range = sel.getRangeAt(0);
+      if (!blocksRoot.contains(range.commonAncestorContainer)) return;
+      if (isNativeTextControl(document.activeElement) || isNativeTextControl(range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement)) return;
+      const page = findPage(kbState.activePageId);
+      if (!page) return;
+      const payload = serializeKbSelection(range, blocksRoot, ensureKnowledgeBlocks(page));
+      if (!payload) return;
+      event.preventDefault();
+      event.clipboardData?.setData("text/html", payload.html);
+      event.clipboardData?.setData("text/plain", payload.text);
+    });
+
+    document.addEventListener("cut", (event) => {
+      const blocksRoot = document.querySelector("#kb-blocks");
+      if (!blocksRoot) return;
+      const sel = window.getSelection();
+      const activeEditable = document.activeElement?.closest?.("#kb-blocks [data-kb-editable]");
+      const hasRange = Boolean(sel && sel.rangeCount && blocksRoot.contains(sel.getRangeAt(0).commonAncestorContainer));
+      if (!activeEditable && !hasRange) return;
+      if (isNativeTextControl(document.activeElement)) return;
+      const page = findPage(kbState.activePageId);
+      if (!page) return;
+      const blocks = ensureKnowledgeBlocks(page);
+
+      if (sel && !sel.isCollapsed && hasRange) {
+        const range = sel.getRangeAt(0);
+        const payload = serializeKbSelection(range, blocksRoot, blocks);
+        if (!payload) return;
+        event.preventDefault();
+        cutEventHandled = true;
+        event.clipboardData?.setData("text/html", payload.html);
+        event.clipboardData?.setData("text/plain", payload.text);
+        deleteKbSelection(range, blocksRoot);
+        return;
+      }
+
+      if (activeEditable) {
+        const blockId = activeEditable.dataset.kbEditable;
+        const idx = blocks.findIndex((b) => b.id === blockId);
+        if (idx < 0) return;
+        event.preventDefault();
+        cutEventHandled = true;
+        const block = blocks[idx];
+        const html = `<div data-kb-clipboard="1">${serializeBlockFragment(block, activeEditable.innerHTML)}</div>`;
+        const text = (activeEditable.textContent || "").replace(/\u200B/g, "");
+        event.clipboardData?.setData("text/html", html);
+        event.clipboardData?.setData("text/plain", text);
+        if (blocks.length > 1) {
+          blocks.splice(idx, 1);
+          savePage(page);
+          rerenderBlocksOnly(page);
+          const target = blocks[Math.min(idx, blocks.length - 1)];
+          if (target) focusBlockElement(target.id, false);
+        } else {
+          blocks[0].html = "";
+          blocks[0].text = "";
+          activeEditable.innerHTML = "";
+          savePage(page);
+          focusBlockElement(blocks[0].id, false);
+        }
+        kbCtx.showToast("已剪切当前块");
+      }
+    });
+
+    document.addEventListener("paste", (event) => {
+      const blocksRoot = document.querySelector("#kb-blocks");
+      if (!blocksRoot) return;
+      const targetNode = event.target?.nodeType === 1 ? event.target : event.target?.parentElement;
+      if (isNativeTextControl(targetNode) || isNativeTextControl(document.activeElement)) return;
+      let el = targetNode?.closest?.("#kb-blocks [data-kb-editable]") || document.activeElement?.closest?.("#kb-blocks [data-kb-editable]");
+      const sel0 = window.getSelection();
+      const hasCrossSel = Boolean(sel0 && !sel0.isCollapsed && sel0.rangeCount && blocksRoot.contains(sel0.getRangeAt(0).commonAncestorContainer));
+      if (!el && hasCrossSel) {
+        deleteKbSelection(sel0.getRangeAt(0), blocksRoot);
+        el = document.activeElement?.closest?.("#kb-blocks [data-kb-editable]") || blocksRoot.querySelector("[data-kb-editable]");
+      }
+      if (!el) return;
+      const page = findPage(kbState.activePageId);
+      if (!page) return;
+      const blocks = ensureKnowledgeBlocks(page);
+      const blockId = el.dataset.kbEditable;
+      const block = blocks.find((b) => b.id === blockId);
+      if (!block) return;
+
+      const items = [...(event.clipboardData?.items || [])];
+      const htmlData = event.clipboardData?.getData("text/html") || "";
+      const plainData = event.clipboardData?.getData("text/plain") || "";
+      const imgItem = items.find((item) => item.type.startsWith("image/"));
+      const isPureImagePaste = Boolean(imgItem && !plainData.trim() && (!htmlData || /^(\s|<meta[^>]*>|<!--[^>]*-->|<img\b[^>]*>|<\/?(html|body)>)+$/i.test(htmlData)));
+      if (isPureImagePaste) {
+        const file = imgItem.getAsFile();
+        if (file) {
+          if (file.size > 350 * 1024) {
+            kbCtx.showToast("图片超过 350KB，建议使用外链图片以保持同步流畅");
+            return;
+          }
+          event.preventDefault();
+          const reader = new FileReader();
+          reader.onload = () => {
+            const idx = blocks.findIndex((b) => b.id === blockId);
+            const imgBlock = createBlock("image", { url: String(reader.result || "") });
+            blocks.splice(idx + 1, 0, imgBlock);
+            savePage(page, { immediate: true });
+            kbCtx.render();
+          };
+          reader.readAsDataURL(file);
+          return;
+        }
+      }
+
+      let parsed = null;
+      if (htmlData) {
+        parsed = parseClipboardHtmlToBlocks(htmlData);
+      } else if (plainData.includes("\n")) {
+        const lines = plainData.replace(/\r\n/g, "\n").split("\n");
+        while (lines.length > 1 && !lines[lines.length - 1]) lines.pop();
+        if (lines.length > 1) {
+          parsed = {
+            isMultiBlock: true,
+            blocks: lines.map((line) => createBlock("paragraph", { html: esc(line), text: line }))
+          };
+        }
+      }
+      if (!parsed) return;
+      event.preventDefault();
+      const sel = window.getSelection();
+      if (!parsed.isMultiBlock) {
+        const inlineHtml = parsed.inlineHtml || "";
+        if (sel && sel.rangeCount && el.contains(sel.getRangeAt(0).startContainer)) {
+          const range = sel.getRangeAt(0);
+          range.deleteContents();
+          const frag = range.createContextualFragment(`${inlineHtml}<span data-kb-caret></span>`);
+          range.insertNode(frag);
+          placeCaretAtMarker(el);
+        } else {
+          el.insertAdjacentHTML("beforeend", inlineHtml);
+        }
+        block.html = sanitizeInlineHtml(el.innerHTML);
+        block.text = (el.textContent || "").replace(/\u200B/g, "");
+        savePage(page, { immediate: true });
+        return;
+      }
+
+      const pasted = parsed.blocks || [];
+      if (!pasted.length) return;
+      const idx = blocks.findIndex((b) => b.id === blockId);
+      if (idx < 0) return;
+
+      let prefixHtml = sanitizeInlineHtml(el.innerHTML);
+      let suffixHtml = "";
+      if (sel && sel.rangeCount && el.contains(sel.getRangeAt(0).startContainer)) {
+        const curRange = sel.getRangeAt(0);
+        const pRange = document.createRange();
+        pRange.setStart(el, 0);
+        pRange.setEnd(curRange.startContainer, curRange.startOffset);
+        const pDiv = document.createElement("div");
+        pDiv.appendChild(pRange.cloneContents());
+        prefixHtml = sanitizeInlineHtml(pDiv.innerHTML);
+
+        const sRange = document.createRange();
+        sRange.setStart(curRange.endContainer, curRange.endOffset);
+        sRange.setEnd(el, el.childNodes.length);
+        const sDiv = document.createElement("div");
+        sDiv.appendChild(sRange.cloneContents());
+        suffixHtml = sanitizeInlineHtml(sDiv.innerHTML);
+      }
+
+      const isCurrentEmpty = !stripHtmlText(prefixHtml) && !stripHtmlText(suffixHtml);
+      let lastInsertedId = pasted[pasted.length - 1].id;
+      if (isCurrentEmpty) {
+        blocks.splice(idx, 1, ...pasted);
+      } else {
+        block.html = prefixHtml;
+        block.text = stripHtmlText(prefixHtml);
+        const insertList = [...pasted];
+        if (stripHtmlText(suffixHtml)) {
+          const tail = createBlock("paragraph", { html: suffixHtml, text: stripHtmlText(suffixHtml) });
+          insertList.push(tail);
+          lastInsertedId = tail.id;
+        }
+        blocks.splice(idx + 1, 0, ...insertList);
+      }
+      savePage(page, { immediate: true });
+      rerenderBlocksOnly(page);
+      focusBlockElement(lastInsertedId, true);
+    });
 
     document.addEventListener("keydown", (event) => {
       const blocksRoot = document.querySelector("#kb-blocks");
       if (!blocksRoot) return;
       const sel = window.getSelection();
 
-      // 剪切快捷键 Cmd/Ctrl + X
+      // 快捷键 Cmd/Ctrl + A 选中当前知识库页面的全部块文本
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "a") {
+        if (isNativeTextControl(document.activeElement)) return;
+        const inWorkspace = Boolean(document.activeElement?.closest?.("#kb-workspace") || document.activeElement === document.body);
+        if (!inWorkspace) return;
+        const contents = [...blocksRoot.querySelectorAll(".kb-block-content")];
+        if (!contents.length) return;
+        event.preventDefault();
+        blocksRoot._kbUnlockCrossSelect?.();
+        const firstTarget = contents[0].querySelector("[data-kb-editable]") || contents[0];
+        const lastBox = contents[contents.length - 1];
+        const lastTarget = lastBox.querySelector("[data-kb-editable]") || lastBox;
+        const range = document.createRange();
+        range.setStart(firstTarget, 0);
+        range.setEnd(lastTarget, lastTarget.childNodes.length);
+        sel?.removeAllRanges();
+        sel?.addRange(range);
+        return;
+      }
+
+      // 剪切快捷键 Cmd/Ctrl + X（若原生 cut 事件因跨块 contentEditable=false 未触发，则走兜底富文本剪切）
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "x") {
         const activeEditable = document.activeElement?.closest?.("#kb-blocks [data-kb-editable]");
         const selInBlocks = Boolean(sel && sel.rangeCount && blocksRoot.contains(sel.getRangeAt(0).commonAncestorContainer));
         if (!activeEditable && !selInBlocks) return;
-        event.preventDefault();
-        if (sel && !sel.isCollapsed && selInBlocks) {
-          const text = sel.toString();
-          void navigator.clipboard?.writeText(text).catch(() => {});
-          deleteKbSelection(sel.getRangeAt(0), blocksRoot);
-          return;
-        }
-        if (activeEditable) {
+        if (isNativeTextControl(document.activeElement)) return;
+        cutEventHandled = false;
+        const rangeSnapshot = sel && !sel.isCollapsed && selInBlocks ? sel.getRangeAt(0).cloneRange() : null;
+        setTimeout(() => {
+          if (cutEventHandled) return;
           const page = findPage(kbState.activePageId);
           if (!page) return;
           const blocks = ensureKnowledgeBlocks(page);
-          const blockId = activeEditable.dataset.kbEditable;
-          const idx = blocks.findIndex((b) => b.id === blockId);
-          if (idx < 0) return;
-          const text = (activeEditable.textContent || "").replace(/\u200B/g, "");
-          void navigator.clipboard?.writeText(text).catch(() => {});
-          if (blocks.length > 1) {
-            blocks.splice(idx, 1);
-            savePage(page);
-            rerenderBlocksOnly(page);
-            const target = blocks[Math.min(idx, blocks.length - 1)];
-            if (target) focusBlockElement(target.id, false);
-          } else {
-            blocks[0].html = "";
-            blocks[0].text = "";
-            activeEditable.innerHTML = "";
-            savePage(page);
-            focusBlockElement(blocks[0].id, false);
+          if (rangeSnapshot) {
+            const payload = serializeKbSelection(rangeSnapshot, blocksRoot, blocks);
+            if (payload) void writeRichClipboard(payload);
+            deleteKbSelection(rangeSnapshot, blocksRoot);
           }
-          kbCtx.showToast("已剪切当前块");
-        }
+        }, 0);
         return;
       }
 
@@ -1014,9 +1475,11 @@ export function bindKnowledgeWorkspace() {
       if (!sel || sel.isCollapsed || !sel.rangeCount) return;
       const range = sel.getRangeAt(0);
       if (!blocksRoot.contains(range.commonAncestorContainer)) return;
+      if (isNativeTextControl(document.activeElement)) return;
       event.preventDefault();
       deleteKbSelection(range, blocksRoot);
     });
+
     document.addEventListener("keydown", (event) => {
       if ((event.metaKey || event.ctrlKey) && event.key === "\\") {
         if (!document.querySelector("#kb-workspace")) return;
@@ -1328,6 +1791,136 @@ function placeCaretAtMarker(container, markerSelector = "[data-kb-caret]") {
   sel?.addRange(range);
 }
 
+function parseClipboardHtmlToBlocks(html = "") {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const root = doc.body;
+  if (!root) return { isMultiBlock: false, inlineHtml: "" };
+  const isKbClipboard = Boolean(root.querySelector("[data-kb-clipboard]"));
+  const inlineWrapper = root.children.length === 1 && root.firstElementChild?.hasAttribute("data-kb-inline")
+    ? root.firstElementChild
+    : null;
+  if (inlineWrapper) {
+    return { isMultiBlock: false, inlineHtml: sanitizeInlineHtml(inlineWrapper.innerHTML) };
+  }
+
+  const parsedBlocks = [];
+  let inlineBuf = "";
+  const flushInline = () => {
+    const clean = sanitizeInlineHtml(inlineBuf);
+    if (stripHtmlText(clean) || /<(br|a|code|b|strong|i|em|u|s|span|mark)/i.test(clean)) {
+      parsedBlocks.push(createBlock("paragraph", { html: clean, text: stripHtmlText(clean) }));
+    }
+    inlineBuf = "";
+  };
+
+  const blockSelector = "h1,h2,h3,h4,h5,h6,p,div,ul,ol,blockquote,pre,hr,table,section,article,main";
+  const containerTags = new Set(["SECTION", "ARTICLE", "MAIN", "HEADER", "FOOTER", "ASIDE", "NAV", "FIGURE", "FIGCAPTION", "CENTER", "FORM", "FIELDSET"]);
+  const walk = (container) => {
+    [...container.childNodes].forEach((node) => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        inlineBuf += esc(node.textContent || "");
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) return;
+      const tag = node.tagName;
+      if (["SCRIPT", "STYLE", "META", "LINK"].includes(tag)) return;
+      const kbType = node.getAttribute("data-kb-type");
+      const indent = Number(node.getAttribute("data-indent") || 0) || 0;
+
+      if (containerTags.has(tag)
+        || (tag === "DIV" && (node.hasAttribute("data-kb-clipboard") || (!kbType && node.querySelector(blockSelector))))
+        || (tag === "SPAN" && !kbType && node.querySelector(blockSelector))) {
+        flushInline();
+        walk(node);
+        return;
+      }
+      if (tag === "TABLE") {
+        flushInline();
+        const rows = [...node.querySelectorAll("tr")]
+          .map((tr) => [...tr.querySelectorAll("th, td")].map((cell) => (cell.textContent || "").trim()))
+          .filter((r) => r.length > 0);
+        if (rows.length) {
+          const maxCols = Math.max(...rows.map((r) => r.length));
+          const normRows = rows.map((r) => [...r, ...Array(Math.max(0, maxCols - r.length)).fill("")]);
+          parsedBlocks.push(createBlock("table", { rows: normRows }));
+        }
+        return;
+      }
+      if (kbType === "callout") {
+        flushInline();
+        const inner = sanitizeInlineHtml(node.innerHTML);
+        parsedBlocks.push(createBlock("callout", { html: inner, text: stripHtmlText(inner), emoji: node.getAttribute("data-emoji") || "💡", indent }));
+        return;
+      }
+      if (kbType === "toggle") {
+        flushInline();
+        const inner = sanitizeInlineHtml(node.innerHTML);
+        parsedBlocks.push(createBlock("toggle", { html: inner, text: stripHtmlText(inner), indent }));
+        return;
+      }
+      if (tag === "H1" || tag === "H2" || tag === "H3" || tag === "H4" || tag === "H5" || tag === "H6") {
+        flushInline();
+        const type = tag === "H1" ? "h1" : (tag === "H2" ? "h2" : "h3");
+        const inner = sanitizeInlineHtml(node.innerHTML);
+        parsedBlocks.push(createBlock(type, { html: inner, text: stripHtmlText(inner), indent }));
+        return;
+      }
+      if (tag === "UL" || tag === "OL") {
+        flushInline();
+        const listType = kbType === "todo" ? "todo" : (tag === "OL" ? "ol" : "ul");
+        const checked = node.getAttribute("data-checked") === "true";
+        const items = [...node.children].filter((c) => c.tagName === "LI");
+        items.forEach((li) => {
+          const inner = sanitizeInlineHtml(li.innerHTML);
+          parsedBlocks.push(createBlock(listType, { html: inner, text: stripHtmlText(inner), checked, indent }));
+        });
+        return;
+      }
+      if (tag === "BLOCKQUOTE") {
+        flushInline();
+        const inner = sanitizeInlineHtml(node.innerHTML);
+        parsedBlocks.push(createBlock("quote", { html: inner, text: stripHtmlText(inner), indent }));
+        return;
+      }
+      if (tag === "PRE") {
+        flushInline();
+        const codeText = (node.textContent || "").replace(/\r\n/g, "\n");
+        parsedBlocks.push(createBlock("code", { text: codeText, lang: node.getAttribute("data-lang") || "text" }));
+        return;
+      }
+      if (tag === "HR") {
+        flushInline();
+        parsedBlocks.push(createBlock("divider"));
+        return;
+      }
+      if (tag === "IMG" && node.getAttribute("src")) {
+        flushInline();
+        parsedBlocks.push(createBlock("image", { url: node.getAttribute("src"), text: node.getAttribute("alt") || "" }));
+        return;
+      }
+      if (tag === "P" || tag === "DIV") {
+        flushInline();
+        const inner = sanitizeInlineHtml(node.innerHTML);
+        if (stripHtmlText(inner) || kbType === "paragraph") {
+          parsedBlocks.push(createBlock("paragraph", { html: inner, text: stripHtmlText(inner), indent }));
+        }
+        return;
+      }
+      inlineBuf += node.outerHTML;
+    });
+  };
+  walk(root);
+  flushInline();
+
+  if (!isKbClipboard && parsedBlocks.length === 1 && parsedBlocks[0].type === "paragraph") {
+    return { isMultiBlock: false, inlineHtml: parsedBlocks[0].html || "" };
+  }
+  if (!parsedBlocks.length) {
+    return { isMultiBlock: false, inlineHtml: sanitizeInlineHtml(html) };
+  }
+  return { isMultiBlock: true, blocks: parsedBlocks };
+}
+
 function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null } = {}) {
   const root = singleRow || scopeRoot;
 
@@ -1370,6 +1963,20 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
           rerenderBlocksOnly(page);
           focusBlockElement(block.id, true);
           return;
+        }
+      }
+
+      if (el.querySelector("h1,h2,h3,h4,h5,h6,p,div,ul,ol,blockquote,pre,hr,table")) {
+        const parsedInner = parseClipboardHtmlToBlocks(el.innerHTML);
+        if (parsedInner.isMultiBlock && parsedInner.blocks?.length) {
+          const curIdx = blocks.findIndex((b) => b.id === blockId);
+          if (curIdx >= 0) {
+            blocks.splice(curIdx, 1, ...parsedInner.blocks);
+            savePage(page, { immediate: true });
+            rerenderBlocksOnly(page);
+            focusBlockElement(parsedInner.blocks[parsedInner.blocks.length - 1].id, true);
+            return;
+          }
         }
       }
 
@@ -1534,28 +2141,6 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
         }
       }
     });
-
-    el.addEventListener("paste", (e) => {
-      const items = [...(e.clipboardData?.items || [])];
-      const imgItem = items.find((item) => item.type.startsWith("image/"));
-      if (!imgItem) return;
-      const file = imgItem.getAsFile();
-      if (!file) return;
-      if (file.size > 350 * 1024) {
-        kbCtx.showToast("图片超过 350KB，建议使用外链图片以保持同步流畅");
-        return;
-      }
-      e.preventDefault();
-      const reader = new FileReader();
-      reader.onload = () => {
-        const idx = blocks.findIndex((b) => b.id === blockId);
-        const imgBlock = createBlock("image", { url: String(reader.result || "") });
-        blocks.splice(idx + 1, 0, imgBlock);
-        savePage(page, { immediate: true });
-        kbCtx.render();
-      };
-      reader.readAsDataURL(file);
-    });
   });
 
   // Special block inputs (todo, code, toggle, callout, table, image)
@@ -1696,36 +2281,53 @@ function attachBlocksRuntime(workspace, page, blocks) {
   bindBlocksScope(blocksRoot, page, blocks, workspace);
 
   let dragSelectStartBlock = null;
+  let dragSelectStartCell = null;
+  let dragSelectingInBlocks = false;
   let unlockedForCrossSelect = false;
   const restoreEditable = () => {
     if (!unlockedForCrossSelect) return;
     unlockedForCrossSelect = false;
-    blocksRoot.querySelectorAll("[data-kb-editable]").forEach((node) => { node.contentEditable = "true"; });
+    blocksRoot.querySelectorAll("[data-kb-editable], [data-kb-cell]").forEach((node) => { node.contentEditable = "true"; });
   };
+  const unlockCrossSelect = () => {
+    if (unlockedForCrossSelect) return;
+    unlockedForCrossSelect = true;
+    blocksRoot.querySelectorAll("[data-kb-editable], [data-kb-cell]").forEach((node) => { node.contentEditable = "false"; });
+  };
+  blocksRoot._kbRestoreEditable = restoreEditable;
+  blocksRoot._kbUnlockCrossSelect = unlockCrossSelect;
   blocksRoot.addEventListener("mousedown", (e) => {
     restoreEditable();
     if (e.button !== 0 || e.target.closest(".kb-block-gutter, button, input, textarea, select")) {
       dragSelectStartBlock = null;
+      dragSelectStartCell = null;
+      dragSelectingInBlocks = false;
       return;
     }
+    dragSelectingInBlocks = true;
     dragSelectStartBlock = e.target.closest("[data-kb-block]");
+    dragSelectStartCell = e.target.closest("[data-kb-cell]");
   });
   blocksRoot.addEventListener("mousemove", (e) => {
-    if (!dragSelectStartBlock || e.buttons !== 1) return;
+    if (!dragSelectingInBlocks || e.buttons !== 1) return;
     const hoveredBlock = e.target.closest("[data-kb-block]");
-    if (hoveredBlock && hoveredBlock !== dragSelectStartBlock && !unlockedForCrossSelect) {
-      unlockedForCrossSelect = true;
-      blocksRoot.querySelectorAll("[data-kb-editable]").forEach((node) => { node.contentEditable = "false"; });
+    const hoveredCell = e.target.closest("[data-kb-cell]");
+    const crossedBlock = hoveredBlock && (!dragSelectStartBlock || hoveredBlock !== dragSelectStartBlock);
+    const crossedCell = hoveredCell && dragSelectStartCell && hoveredCell !== dragSelectStartCell;
+    if ((crossedBlock || crossedCell) && !unlockedForCrossSelect) {
+      unlockCrossSelect();
     }
   });
   window.addEventListener("mouseup", () => {
     dragSelectStartBlock = null;
+    dragSelectStartCell = null;
+    dragSelectingInBlocks = false;
   });
   blocksRoot.addEventListener("click", (e) => {
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed) {
       restoreEditable();
-      const editable = e.target.closest("[data-kb-editable]");
+      const editable = e.target.closest("[data-kb-editable], [data-kb-cell]");
       if (editable) editable.focus();
     }
   });
