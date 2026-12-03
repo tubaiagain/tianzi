@@ -1374,6 +1374,7 @@ function openBlockActionMenu(blockId, anchorEl) {
 function updateBubbleMenu() {
   const bar = document.querySelector("#kb-bubble-bar");
   if (!bar) return;
+  if (kbState.isDraggingSelection) { bar.hidden = true; return; }
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || !sel.rangeCount) { bar.hidden = true; return; }
   const anchorEl = sel.anchorNode?.nodeType === Node.ELEMENT_NODE ? sel.anchorNode : sel.anchorNode?.parentElement;
@@ -1718,6 +1719,15 @@ export function bindKnowledgeWorkspace() {
     };
 
     const isNativeTextControl = (node) => Boolean(node?.closest?.("input, textarea, select, [data-kb-code-input], [data-kb-table-cell], [data-kb-toggle-detail]"));
+    const rangeIntersectsBlocks = (range, blocksRoot) => {
+      if (!range || !blocksRoot) return false;
+      if (blocksRoot.contains(range.commonAncestorContainer)) return true;
+      const paneEl = blocksRoot.closest("[data-kb-pane]");
+      if (paneEl && paneEl.contains(range.commonAncestorContainer)) {
+        try { return range.intersectsNode(blocksRoot); } catch { return false; }
+      }
+      return false;
+    };
     const resolvePaneBlocksRoot = (node = null) => {
       const el = node?.nodeType === 1 ? node : node?.parentElement;
       const fromNode = el?.closest?.(".kb-blocks");
@@ -1728,7 +1738,7 @@ export function bindKnowledgeWorkspace() {
       if (sel?.rangeCount) {
         const anc = sel.getRangeAt(0).commonAncestorContainer;
         const ancEl = anc?.nodeType === 1 ? anc : anc?.parentElement;
-        const fromSel = ancEl?.closest?.(".kb-blocks");
+        const fromSel = ancEl?.closest?.(".kb-blocks") || ancEl?.closest?.("[data-kb-pane]")?.querySelector?.(".kb-blocks") || ancEl?.querySelector?.(".kb-blocks");
         if (fromSel) return fromSel;
       }
       return getActivePaneEl()?.querySelector(".kb-blocks") || null;
@@ -1740,7 +1750,7 @@ export function bindKnowledgeWorkspace() {
       if (!sel || sel.isCollapsed || !sel.rangeCount) return;
       const range = sel.getRangeAt(0);
       const blocksRoot = resolvePaneBlocksRoot(range.commonAncestorContainer);
-      if (!blocksRoot || !blocksRoot.contains(range.commonAncestorContainer)) return;
+      if (!blocksRoot || !rangeIntersectsBlocks(range, blocksRoot)) return;
       if (isNativeTextControl(document.activeElement) || isNativeTextControl(range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement)) return;
       const page = getPanePage(blocksRoot.closest("[data-kb-pane]"));
       if (!page) return;
@@ -1756,7 +1766,7 @@ export function bindKnowledgeWorkspace() {
       if (!blocksRoot) return;
       const sel = window.getSelection();
       const activeEditable = document.activeElement?.closest?.(".kb-blocks [data-kb-editable]");
-      const hasRange = Boolean(sel && sel.rangeCount && blocksRoot.contains(sel.getRangeAt(0).commonAncestorContainer));
+      const hasRange = Boolean(sel && sel.rangeCount && rangeIntersectsBlocks(sel.getRangeAt(0), blocksRoot));
       if (!activeEditable && !hasRange) return;
       if (isNativeTextControl(document.activeElement)) return;
       const paneEl = blocksRoot.closest("[data-kb-pane]");
@@ -1812,7 +1822,7 @@ export function bindKnowledgeWorkspace() {
       if (isNativeTextControl(targetNode) || isNativeTextControl(document.activeElement)) return;
       let el = targetNode?.closest?.(".kb-blocks [data-kb-editable]") || document.activeElement?.closest?.(".kb-blocks [data-kb-editable]");
       const sel0 = window.getSelection();
-      const hasCrossSel = Boolean(sel0 && !sel0.isCollapsed && sel0.rangeCount && blocksRoot.contains(sel0.getRangeAt(0).commonAncestorContainer));
+      const hasCrossSel = Boolean(sel0 && !sel0.isCollapsed && sel0.rangeCount && rangeIntersectsBlocks(sel0.getRangeAt(0), blocksRoot));
       if (!el && hasCrossSel) {
         deleteKbSelection(sel0.getRangeAt(0), blocksRoot);
         el = document.activeElement?.closest?.(".kb-blocks [data-kb-editable]") || blocksRoot.querySelector("[data-kb-editable]");
@@ -1975,7 +1985,7 @@ export function bindKnowledgeWorkspace() {
       // 剪切快捷键 Cmd/Ctrl + X（若原生 cut 事件因跨块 contentEditable=false 未触发，则走兜底富文本剪切）
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "x") {
         const activeEditable = document.activeElement?.closest?.(".kb-blocks [data-kb-editable]");
-        const selInBlocks = Boolean(sel && sel.rangeCount && blocksRoot.contains(sel.getRangeAt(0).commonAncestorContainer));
+        const selInBlocks = Boolean(sel && sel.rangeCount && rangeIntersectsBlocks(sel.getRangeAt(0), blocksRoot));
         if (!activeEditable && !selInBlocks) return;
         if (isNativeTextControl(document.activeElement)) return;
         cutEventHandled = false;
@@ -1997,7 +2007,7 @@ export function bindKnowledgeWorkspace() {
       if (event.key !== "Backspace" && event.key !== "Delete") return;
       if (!sel || sel.isCollapsed || !sel.rangeCount) return;
       const range = sel.getRangeAt(0);
-      if (!blocksRoot.contains(range.commonAncestorContainer)) return;
+      if (!rangeIntersectsBlocks(range, blocksRoot)) return;
       if (isNativeTextControl(document.activeElement)) return;
       event.preventDefault();
       deleteKbSelection(range, blocksRoot);
@@ -2898,6 +2908,7 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
         const range = sel.getRangeAt(0);
         if (el.contains(range.startContainer) && el.contains(range.endContainer)) {
           e.preventDefault();
+          pushUndoSnapshot(page);
           range.deleteContents();
           sel.removeAllRanges();
           sel.addRange(range);
@@ -3205,22 +3216,32 @@ function attachBlocksRuntime(paneEl, page, blocks) {
       return;
     }
     dragSelectingInBlocks = true;
+    kbState.isDraggingSelection = true;
     dragSelectStartBlock = e.target.closest("[data-kb-block]");
     dragSelectStartCell = e.target.closest("[data-kb-cell]");
-    const ptRange = caretAtPoint(e.clientX, e.clientY);
+    const br = blocksRoot.getBoundingClientRect();
+    const cx = Math.min(br.right - 2, Math.max(br.left + 2, e.clientX));
+    const cy = Math.min(br.bottom - 2, Math.max(br.top + 2, e.clientY));
+    const ptRange = caretAtPoint(cx, cy);
     dragStartCaret = ptRange && blocksRoot.contains(ptRange.startContainer) ? ptRange : null;
   });
-  blocksRoot.addEventListener("mousemove", (e) => {
-    if (!dragSelectingInBlocks || e.buttons !== 1) return;
-    const hoveredBlock = e.target.closest("[data-kb-block]");
-    const hoveredCell = e.target.closest("[data-kb-cell]");
-    const crossedBlock = hoveredBlock && (!dragSelectStartBlock || hoveredBlock !== dragSelectStartBlock);
+  window.addEventListener("mousemove", (e) => {
+    if (!dragSelectingInBlocks || e.buttons !== 1 || !document.body.contains(blocksRoot)) return;
+    const br = blocksRoot.getBoundingClientRect();
+    const cx = Math.min(br.right - 2, Math.max(br.left + 2, e.clientX));
+    const cy = Math.min(br.bottom - 2, Math.max(br.top + 2, e.clientY));
+    const hitEl = document.elementFromPoint(cx, cy);
+    const hoveredBlock = hitEl?.closest?.("[data-kb-block]");
+    const hoveredCell = hitEl?.closest?.("[data-kb-cell]");
+    const crossedBlock = (hoveredBlock && (!dragSelectStartBlock || hoveredBlock !== dragSelectStartBlock))
+      || e.clientY > br.bottom
+      || e.clientY < br.top;
     const crossedCell = hoveredCell && dragSelectStartCell && hoveredCell !== dragSelectStartCell;
     if ((crossedBlock || crossedCell) && !unlockedForCrossSelect) {
       unlockCrossSelect();
     }
     if (unlockedForCrossSelect && dragStartCaret) {
-      const endCaret = caretAtPoint(e.clientX, e.clientY);
+      const endCaret = caretAtPoint(cx, cy);
       if (endCaret && blocksRoot.contains(endCaret.startContainer)) {
         const crossRange = document.createRange();
         try {
@@ -3242,7 +3263,11 @@ function attachBlocksRuntime(paneEl, page, blocks) {
     dragSelectStartBlock = null;
     dragSelectStartCell = null;
     dragStartCaret = null;
-    dragSelectingInBlocks = false;
+    if (dragSelectingInBlocks) {
+      dragSelectingInBlocks = false;
+      kbState.isDraggingSelection = false;
+      requestAnimationFrame(updateBubbleMenu);
+    }
   });
   blocksRoot.addEventListener("click", (e) => {
     const sel = window.getSelection();
