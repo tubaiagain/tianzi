@@ -553,6 +553,9 @@ function renderEditor(page) {
         </section>` : ""}
       </div>
       ${renderMiniToc(blocks)}
+      <div class="kb-floating-menu" id="kb-slash-menu" hidden></div>
+      <div class="kb-floating-menu" id="kb-link-menu" hidden></div>
+      <div class="kb-floating-menu" id="kb-block-menu" hidden></div>
     </div>
   </div>`;
 }
@@ -610,9 +613,7 @@ export function renderKnowledgeWorkspace() {
       <button type="button" data-kb-format="link" title="插入链接">🔗</button>
       <button type="button" data-kb-format="highlight" title="高亮底纹">🖍</button>
     </div>
-    <div class="kb-floating-menu" id="kb-slash-menu" hidden></div>
-    <div class="kb-floating-menu" id="kb-link-menu" hidden></div>
-    <div class="kb-floating-menu" id="kb-block-menu" hidden></div>
+    <div class="kb-floating-menu" id="kb-node-menu" hidden></div>
   </div>`;
 }
 
@@ -706,6 +707,18 @@ function focusBlockElement(blockId, toEnd = true) {
   }
 }
 
+function positionAnchoredMenu(menu, anchorEl, offsetX = 0) {
+  const canvas = document.querySelector("#kb-canvas-scroll");
+  if (!canvas || !anchorEl) return;
+  const canvasRect = canvas.getBoundingClientRect();
+  const rect = anchorEl.getBoundingClientRect();
+  const maxLeft = Math.max(12, canvas.clientWidth - 220);
+  const left = Math.max(12, Math.min(maxLeft, rect.left - canvasRect.left + offsetX));
+  const top = rect.bottom - canvasRect.top + canvas.scrollTop + 4;
+  menu.style.left = `${left}px`;
+  menu.style.top = `${top}px`;
+}
+
 function renderSlashMenu(blockId) {
   const menu = document.querySelector("#kb-slash-menu");
   if (!menu) return;
@@ -715,12 +728,8 @@ function renderSlashMenu(blockId) {
   if (!matches.length) { menu.hidden = true; return; }
   kbState.slash.matches = matches;
   kbState.slash.activeIndex = Math.min(kbState.slash.activeIndex, matches.length - 1);
-  const blockEl = document.querySelector(`[data-kb-block="${CSS.escape(blockId)}"]`);
-  const rect = blockEl?.getBoundingClientRect();
-  if (rect) {
-    menu.style.left = `${Math.max(12, Math.min(window.innerWidth - 230, rect.left + 32))}px`;
-    menu.style.top = `${Math.min(window.innerHeight - 260, rect.bottom + 4)}px`;
-  }
+  const blockEl = document.querySelector(`[data-kb-block="${CSS.escape(blockId)}"] .kb-block-content`);
+  positionAnchoredMenu(menu, blockEl, 0);
   menu.innerHTML = matches.map((cmd, idx) => `<button type="button" class="kb-float-item${idx === kbState.slash.activeIndex ? " active" : ""}" data-kb-slash-pick="${cmd.type}"><span>${esc(cmd.icon)}</span><b>${esc(cmd.label)}</b></button>`).join("");
   menu.hidden = false;
   menu.querySelectorAll("[data-kb-slash-pick]").forEach((btn) => {
@@ -738,8 +747,10 @@ function applySlashCommand(type) {
   block.html = "";
   block.text = "";
   kbState.slash = null;
+  const menu = document.querySelector("#kb-slash-menu");
+  if (menu) menu.hidden = true;
   savePage(page);
-  kbCtx.render();
+  rerenderBlocksOnly(page);
   focusBlockElement(block.id);
 }
 
@@ -752,12 +763,8 @@ function renderLinkMenu(blockId) {
   if (!matches.length) { menu.hidden = true; return; }
   kbState.linkPicker.matches = matches;
   kbState.linkPicker.activeIndex = Math.min(kbState.linkPicker.activeIndex, matches.length - 1);
-  const blockEl = document.querySelector(`[data-kb-block="${CSS.escape(blockId)}"]`);
-  const rect = blockEl?.getBoundingClientRect();
-  if (rect) {
-    menu.style.left = `${Math.max(12, Math.min(window.innerWidth - 230, rect.left + 32))}px`;
-    menu.style.top = `${Math.min(window.innerHeight - 240, rect.bottom + 4)}px`;
-  }
+  const blockEl = document.querySelector(`[data-kb-block="${CSS.escape(blockId)}"] .kb-block-content`);
+  positionAnchoredMenu(menu, blockEl, 0);
   menu.innerHTML = matches.map((p, idx) => `<button type="button" class="kb-float-item${idx === kbState.linkPicker.activeIndex ? " active" : ""}" data-kb-link-pick="${esc(p.id)}"><span>${esc(p.data?.emoji || "📄")}</span><b>${esc(p.title || "无标题页面")}</b></button>`).join("");
   menu.hidden = false;
   menu.querySelectorAll("[data-kb-link-pick]").forEach((btn) => {
@@ -774,21 +781,22 @@ function insertWikiLink(targetId) {
   const editable = document.querySelector(`[data-kb-editable="${CSS.escape(kbState.linkPicker.blockId)}"]`);
   if (!block || !editable) return;
   const rawHtml = editable.innerHTML;
-  const cleaned = rawHtml.replace(/\[\[[^\]]*$/, "");
+  const cleaned = rawHtml.replace(/(?:\[\[[^\]]*|@[^@\s<]*)$/, "");
   const linkHtml = `<a href="#kb-${esc(target.id)}" class="kb-inline-link" data-kb-link="${esc(target.id)}">${esc(target.data?.emoji || "📄")} ${esc(target.title || "无标题页面")}</a>&nbsp;`;
   block.html = sanitizeInlineHtml(cleaned + linkHtml);
+  block.text = stripHtmlText(block.html);
   kbState.linkPicker = null;
+  const menu = document.querySelector("#kb-link-menu");
+  if (menu) menu.hidden = true;
+  editable.innerHTML = block.html;
   savePage(page);
-  kbCtx.render();
-  focusBlockElement(block.id);
+  focusBlockElement(block.id, true);
 }
 
 function openBlockActionMenu(blockId, anchorEl) {
   const menu = document.querySelector("#kb-block-menu");
   if (!menu) return;
-  const rect = anchorEl.getBoundingClientRect();
-  menu.style.left = `${Math.max(12, Math.min(window.innerWidth - 190, rect.left))}px`;
-  menu.style.top = `${Math.min(window.innerHeight - 240, rect.bottom + 4)}px`;
+  positionAnchoredMenu(menu, anchorEl, 0);
   menu.innerHTML = `
     <button type="button" class="kb-menu-item" data-kb-bact="duplicate">复制块 (⌘D)</button>
     <button type="button" class="kb-menu-item" data-kb-bact="up">上移 (Alt+↑)</button>
@@ -822,7 +830,7 @@ function openBlockActionMenu(blockId, anchorEl) {
         blocks[idx].type = act.slice(5);
       }
       savePage(page);
-      kbCtx.render();
+      rerenderBlocksOnly(page);
     });
   });
 }
@@ -892,7 +900,57 @@ export function bindKnowledgeWorkspace() {
       if (!event.target.closest("#kb-slash-menu")) { const m = document.querySelector("#kb-slash-menu"); if (m) m.hidden = true; kbState.slash = null; }
       if (!event.target.closest("#kb-link-menu")) { const m = document.querySelector("#kb-link-menu"); if (m) m.hidden = true; kbState.linkPicker = null; }
       if (!event.target.closest("#kb-block-menu") && !event.target.closest("[data-kb-block-menu]")) { const m = document.querySelector("#kb-block-menu"); if (m) m.hidden = true; }
+      if (!event.target.closest("#kb-node-menu") && !event.target.closest("[data-kb-node-menu]")) { const m = document.querySelector("#kb-node-menu"); if (m) m.hidden = true; }
       if (!event.target.closest(".kb-page-menu-wrap")) { const m = document.querySelector("#kb-page-menu"); if (m) m.hidden = true; }
+    });
+    // 支持跨块删除选中文本：当选区跨越多个块时，按 Backspace/Delete 一次即可删掉选中部分并合并首尾块
+    document.addEventListener("keydown", (event) => {
+      if (event.key !== "Backspace" && event.key !== "Delete") return;
+      const blocksRoot = document.querySelector("#kb-blocks");
+      if (!blocksRoot) return;
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || !sel.rangeCount) return;
+      const range = sel.getRangeAt(0);
+      if (!blocksRoot.contains(range.commonAncestorContainer)) return;
+      const startBlockEl = (range.startContainer.nodeType === Node.ELEMENT_NODE ? range.startContainer : range.startContainer.parentElement)?.closest?.("[data-kb-block]");
+      const endBlockEl = (range.endContainer.nodeType === Node.ELEMENT_NODE ? range.endContainer : range.endContainer.parentElement)?.closest?.("[data-kb-block]");
+      if (!startBlockEl || !endBlockEl || startBlockEl === endBlockEl) return;
+      event.preventDefault();
+      const page = findPage(kbState.activePageId);
+      if (!page) return;
+      const blocks = ensureKnowledgeBlocks(page);
+      const startIdx = blocks.findIndex((b) => b.id === startBlockEl.dataset.kbBlock);
+      const endIdx = blocks.findIndex((b) => b.id === endBlockEl.dataset.kbBlock);
+      if (startIdx < 0 || endIdx < 0) return;
+      const [lo, hi] = startIdx <= endIdx ? [startIdx, endIdx] : [endIdx, startIdx];
+      const loEl = blocksRoot.querySelector(`[data-kb-block="${CSS.escape(blocks[lo].id)}"] [data-kb-editable]`);
+      const hiEl = blocksRoot.querySelector(`[data-kb-block="${CSS.escape(blocks[hi].id)}"] [data-kb-editable]`);
+      let prefixHtml = "";
+      let suffixHtml = "";
+      if (loEl) {
+        const r = document.createRange();
+        r.setStart(loEl, 0);
+        r.setEnd(range.startContainer, range.startOffset);
+        const div = document.createElement("div");
+        div.appendChild(r.cloneContents());
+        prefixHtml = div.innerHTML;
+      }
+      if (hiEl) {
+        const r = document.createRange();
+        r.setStart(range.endContainer, range.endOffset);
+        r.selectNodeContents(hiEl);
+        r.setStart(range.endContainer, range.endOffset);
+        const div = document.createElement("div");
+        div.appendChild(r.cloneContents());
+        suffixHtml = div.innerHTML;
+      }
+      blocks[lo].html = sanitizeInlineHtml(prefixHtml + suffixHtml);
+      blocks[lo].text = stripHtmlText(blocks[lo].html);
+      blocks.splice(lo + 1, hi - lo);
+      sel.removeAllRanges();
+      savePage(page);
+      rerenderBlocksOnly(page);
+      focusBlockElement(blocks[lo].id, true);
     });
     document.addEventListener("keydown", (event) => {
       if ((event.metaKey || event.ctrlKey) && event.key === "\\") {
@@ -971,7 +1029,7 @@ export function bindKnowledgeWorkspace() {
   workspace.querySelectorAll("[data-kb-node-menu]").forEach((btn) => btn.addEventListener("click", (e) => {
     e.stopPropagation();
     const id = btn.dataset.kbNodeMenu;
-    const menu = document.querySelector("#kb-block-menu");
+    const menu = document.querySelector("#kb-node-menu");
     if (!menu) return;
     const rect = btn.getBoundingClientRect();
     menu.style.left = `${Math.max(12, Math.min(window.innerWidth - 170, rect.left))}px`;
@@ -1134,8 +1192,50 @@ export function bindKnowledgeWorkspace() {
     kbCtx.render();
   }));
 
+  attachBlocksRuntime(workspace, page, blocks);
+
+  // Bubble formatting bar
+  workspace.querySelectorAll("[data-kb-format]").forEach((btn) => {
+    btn.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      const cmd = btn.dataset.kbFormat;
+      if (cmd === "code") {
+        const text = window.getSelection()?.toString() || "";
+        if (text) document.execCommand("insertHTML", false, `<code>${esc(text)}</code>`);
+      } else if (cmd === "link") {
+        const url = window.prompt("输入链接地址 (https://...)");
+        if (url && /^https?:\/\//i.test(url.trim())) document.execCommand("createLink", false, url.trim());
+      } else if (cmd === "highlight") {
+        document.execCommand("hiliteColor", false, "#f3ecd0");
+      } else {
+        document.execCommand(cmd, false);
+      }
+      const activeEditable = document.activeElement?.closest?.("[data-kb-editable]");
+      activeEditable?.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  });
+
+  // Mini TOC jump
+  workspace.querySelectorAll("[data-kb-toc-jump]").forEach((btn) => btn.addEventListener("click", () => {
+    const target = workspace.querySelector(`[data-kb-block="${CSS.escape(btn.dataset.kbTocJump)}"]`);
+    target?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }));
+}
+
+function rerenderBlocksOnly(page) {
+  const workspace = document.querySelector("#kb-workspace");
+  const blocksRoot = document.querySelector("#kb-blocks");
+  if (!workspace || !blocksRoot || !page) { kbCtx.render(); return; }
+  const blocks = ensureKnowledgeBlocks(page);
+  blocksRoot.innerHTML = blocks.map((block, index) => renderBlockMarkup(block, index, blocks)).join("");
+  bindBlocksScope(blocksRoot, page, blocks, workspace);
+}
+
+function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null } = {}) {
+  const root = singleRow || scopeRoot;
+
   // Editable blocks
-  workspace.querySelectorAll("[data-kb-editable]").forEach((el) => {
+  root.querySelectorAll("[data-kb-editable]").forEach((el) => {
     const blockId = el.dataset.kbEditable;
     const block = blocks.find((b) => b.id === blockId);
     if (!block) return;
@@ -1188,8 +1288,8 @@ export function bindKnowledgeWorkspace() {
         renderSlashMenu(blockId);
       }
 
-      // [[ bi-directional link detection
-      const wikiMatch = plain.match(/\[\[([^\]]*)$/);
+      // [[ 或 @ 双向链接触发
+      const wikiMatch = plain.match(/(?:\[\[|@)([^\[\]@\s]*)$/) || plain.match(/\[\[([^\]]*)$/);
       if (wikiMatch) {
         kbState.linkPicker = { blockId, query: wikiMatch[1], activeIndex: 0 };
         renderLinkMenu(blockId);
@@ -1215,51 +1315,81 @@ export function bindKnowledgeWorkspace() {
         if (e.key === "Escape") { kbState.linkPicker = null; renderLinkMenu(blockId); return; }
       }
 
+      const sel = window.getSelection();
+      const hasRangeSelection = Boolean(sel && !sel.isCollapsed);
+      if ((e.key === "Backspace" || e.key === "Delete") && hasRangeSelection) {
+        // 块内有选区时，直接交给浏览器或全选清空逻辑处理，避免首次按删除无反应
+        const selectedText = sel.toString();
+        const blockText = (el.textContent || "").replace(/\u200B/g, "");
+        if (selectedText && blockText && selectedText.length >= blockText.length) {
+          e.preventDefault();
+          el.innerHTML = "";
+          block.html = "";
+          block.text = "";
+          savePage(page);
+          sel.removeAllRanges();
+          focusBlockElement(block.id, false);
+        }
+        return;
+      }
+
       const idx = blocks.findIndex((b) => b.id === blockId);
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
+        block.html = sanitizeInlineHtml(el.innerHTML);
+        block.text = (el.textContent || "").replace(/\u200B/g, "");
         const isList = ["ul", "ol", "todo"].includes(block.type);
         if (isList && !stripHtmlText(el.innerHTML)) {
           block.type = "paragraph";
           block.indent = 0;
           savePage(page);
-          kbCtx.render();
+          rerenderBlocksOnly(page);
           focusBlockElement(block.id);
           return;
         }
         const nextBlock = createBlock(isList ? block.type : "paragraph", { indent: isList ? (block.indent || 0) : 0 });
         blocks.splice(idx + 1, 0, nextBlock);
         savePage(page);
-        kbCtx.render();
-        focusBlockElement(nextBlock.id, false);
+        const currentRow = el.closest("[data-kb-block]");
+        if (currentRow && nextBlock.type !== "ol") {
+          const temp = document.createElement("div");
+          temp.innerHTML = renderBlockMarkup(nextBlock, idx + 1, blocks);
+          const nextRow = temp.firstElementChild;
+          currentRow.insertAdjacentElement("afterend", nextRow);
+          bindBlocksScope(nextRow.parentElement, page, blocks, workspace, { singleRow: nextRow });
+          focusBlockElement(nextBlock.id, false);
+        } else {
+          rerenderBlocksOnly(page);
+          focusBlockElement(nextBlock.id, false);
+        }
       } else if (e.key === "Backspace" && !stripHtmlText(el.innerHTML)) {
         if (block.type !== "paragraph") {
           e.preventDefault();
           block.type = "paragraph";
           block.indent = 0;
           savePage(page);
-          kbCtx.render();
+          rerenderBlocksOnly(page);
           focusBlockElement(block.id);
         } else if (idx > 0) {
           e.preventDefault();
           const prevId = blocks[idx - 1].id;
           blocks.splice(idx, 1);
           savePage(page);
-          kbCtx.render();
+          el.closest("[data-kb-block]")?.remove();
           focusBlockElement(prevId, true);
         }
       } else if (e.key === "Tab") {
         e.preventDefault();
         block.indent = e.shiftKey ? Math.max(0, (block.indent || 0) - 1) : Math.min(4, (block.indent || 0) + 1);
         savePage(page);
-        kbCtx.render();
+        rerenderBlocksOnly(page);
         focusBlockElement(block.id);
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "d") {
         e.preventDefault();
         const copy = { ...block, id: crypto.randomUUID() };
         blocks.splice(idx + 1, 0, copy);
         savePage(page);
-        kbCtx.render();
+        rerenderBlocksOnly(page);
         focusBlockElement(copy.id);
       } else if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
         e.preventDefault();
@@ -1267,7 +1397,7 @@ export function bindKnowledgeWorkspace() {
         if (targetIdx >= 0 && targetIdx < blocks.length) {
           [blocks[idx], blocks[targetIdx]] = [blocks[targetIdx], blocks[idx]];
           savePage(page);
-          kbCtx.render();
+          rerenderBlocksOnly(page);
           focusBlockElement(block.id);
         }
       }
@@ -1297,54 +1427,54 @@ export function bindKnowledgeWorkspace() {
   });
 
   // Special block inputs (todo, code, toggle, callout, table, image)
-  workspace.querySelectorAll("[data-kb-todo-toggle]").forEach((btn) => btn.addEventListener("click", () => {
+  root.querySelectorAll("[data-kb-todo-toggle]").forEach((btn) => btn.addEventListener("click", () => {
     const block = blocks.find((b) => b.id === btn.dataset.kbTodoToggle);
     if (!block) return;
     block.checked = !block.checked;
     savePage(page, { immediate: true });
-    kbCtx.render();
+    rerenderBlocksOnly(page);
   }));
-  workspace.querySelectorAll("[data-kb-toggle-block]").forEach((btn) => btn.addEventListener("click", () => {
+  root.querySelectorAll("[data-kb-toggle-block]").forEach((btn) => btn.addEventListener("click", () => {
     const block = blocks.find((b) => b.id === btn.dataset.kbToggleBlock);
     if (!block) return;
     block.open = block.open === false;
     savePage(page);
-    kbCtx.render();
+    rerenderBlocksOnly(page);
   }));
-  workspace.querySelectorAll("[data-kb-toggle-detail]").forEach((ta) => ta.addEventListener("input", () => {
+  root.querySelectorAll("[data-kb-toggle-detail]").forEach((ta) => ta.addEventListener("input", () => {
     const block = blocks.find((b) => b.id === ta.dataset.kbToggleDetail);
     if (!block) return;
     block.text = ta.value;
     savePage(page);
   }));
-  workspace.querySelectorAll("[data-kb-callout-emoji]").forEach((btn) => btn.addEventListener("click", () => {
+  root.querySelectorAll("[data-kb-callout-emoji]").forEach((btn) => btn.addEventListener("click", () => {
     const block = blocks.find((b) => b.id === btn.dataset.kbCalloutEmoji);
     if (!block) return;
     const icons = ["💡", "⚠️", "📌", "✅", "🔥", "💬"];
     block.emoji = icons[(icons.indexOf(block.emoji || "💡") + 1) % icons.length];
     savePage(page);
-    kbCtx.render();
+    rerenderBlocksOnly(page);
   }));
-  workspace.querySelectorAll("[data-kb-code-lang]").forEach((sel) => sel.addEventListener("change", () => {
+  root.querySelectorAll("[data-kb-code-lang]").forEach((sel) => sel.addEventListener("change", () => {
     const block = blocks.find((b) => b.id === sel.dataset.kbCodeLang);
     if (!block) return;
     block.lang = sel.value;
     savePage(page);
   }));
-  workspace.querySelectorAll("[data-kb-code-input]").forEach((ta) => ta.addEventListener("input", () => {
+  root.querySelectorAll("[data-kb-code-input]").forEach((ta) => ta.addEventListener("input", () => {
     const block = blocks.find((b) => b.id === ta.dataset.kbCodeInput);
     if (!block) return;
     block.text = ta.value;
     ta.rows = Math.max(2, ta.value.split("\n").length);
     savePage(page);
   }));
-  workspace.querySelectorAll("[data-kb-code-copy]").forEach((btn) => btn.addEventListener("click", async () => {
+  root.querySelectorAll("[data-kb-code-copy]").forEach((btn) => btn.addEventListener("click", async () => {
     const block = blocks.find((b) => b.id === btn.dataset.kbCodeCopy);
     if (!block) return;
     await navigator.clipboard?.writeText(block.text || "");
     kbCtx.showToast("代码已复制");
   }));
-  workspace.querySelectorAll("[data-kb-cell]").forEach((cell) => cell.addEventListener("input", () => {
+  root.querySelectorAll("[data-kb-cell]").forEach((cell) => cell.addEventListener("input", () => {
     const block = blocks.find((b) => b.id === cell.dataset.kbCell);
     if (!block) return;
     const r = Number(cell.dataset.row);
@@ -1352,7 +1482,7 @@ export function bindKnowledgeWorkspace() {
     if (block.rows?.[r]) block.rows[r][c] = cell.textContent || "";
     savePage(page);
   }));
-  workspace.querySelectorAll("[data-kb-table-op]").forEach((btn) => btn.addEventListener("click", () => {
+  root.querySelectorAll("[data-kb-table-op]").forEach((btn) => btn.addEventListener("click", () => {
     const block = blocks.find((b) => b.id === btn.dataset.blockId);
     if (!block) return;
     const rows = block.rows || [["列 1", "列 2"], ["", ""]];
@@ -1363,9 +1493,9 @@ export function bindKnowledgeWorkspace() {
     else if (op === "del-col" && rows[0].length > 1) rows.forEach((r) => r.pop());
     block.rows = rows;
     savePage(page);
-    kbCtx.render();
+    rerenderBlocksOnly(page);
   }));
-  workspace.querySelectorAll("[data-kb-image-apply]").forEach((btn) => btn.addEventListener("click", () => {
+  root.querySelectorAll("[data-kb-image-apply]").forEach((btn) => btn.addEventListener("click", () => {
     const id = btn.dataset.kbImageApply;
     const block = blocks.find((b) => b.id === id);
     const input = workspace.querySelector(`[data-kb-image-url="${CSS.escape(id)}"]`);
@@ -1373,9 +1503,9 @@ export function bindKnowledgeWorkspace() {
     if (!block || !/^https?:\/\//i.test(url)) { kbCtx.showToast("请输入有效的 http/https 图片链接"); return; }
     block.url = url;
     savePage(page, { immediate: true });
-    kbCtx.render();
+    rerenderBlocksOnly(page);
   }));
-  workspace.querySelectorAll("[data-kb-image-caption]").forEach((input) => input.addEventListener("input", () => {
+  root.querySelectorAll("[data-kb-image-caption]").forEach((input) => input.addEventListener("input", () => {
     const block = blocks.find((b) => b.id === input.dataset.kbImageCaption);
     if (!block) return;
     block.text = input.value;
@@ -1383,19 +1513,93 @@ export function bindKnowledgeWorkspace() {
   }));
 
   // Block gutter & drag-reorder
-  workspace.querySelectorAll("[data-kb-insert-below]").forEach((btn) => btn.addEventListener("click", () => {
+  root.querySelectorAll("[data-kb-insert-below]").forEach((btn) => btn.addEventListener("click", () => {
     const idx = blocks.findIndex((b) => b.id === btn.dataset.kbInsertBelow);
     const next = createBlock("paragraph");
     blocks.splice(idx + 1, 0, next);
     savePage(page);
-    kbCtx.render();
+    rerenderBlocksOnly(page);
     focusBlockElement(next.id, false);
   }));
-  workspace.querySelectorAll("[data-kb-block-menu]").forEach((btn) => btn.addEventListener("click", (e) => {
+  root.querySelectorAll("[data-kb-block-menu]").forEach((btn) => btn.addEventListener("click", (e) => {
     e.stopPropagation();
     openBlockActionMenu(btn.dataset.kbBlockMenu, btn);
   }));
+
+  const rowsToBind = singleRow ? [singleRow] : [...root.querySelectorAll("[data-kb-block]")];
+  rowsToBind.forEach((row) => {
+    const handle = row.querySelector(".kb-drag-handle");
+    handle?.addEventListener("dragstart", (e) => {
+      workspace.dataset.kbDraggedBlock = row.dataset.kbBlock;
+      e.dataTransfer.setData("text/plain", row.dataset.kbBlock);
+    });
+    row.addEventListener("dragover", (e) => {
+      const draggedId = workspace.dataset.kbDraggedBlock || "";
+      if (!draggedId || draggedId === row.dataset.kbBlock) return;
+      e.preventDefault();
+      row.classList.add("kb-block-drop-target");
+    });
+    row.addEventListener("dragleave", () => row.classList.remove("kb-block-drop-target"));
+    row.addEventListener("drop", (e) => {
+      e.preventDefault();
+      row.classList.remove("kb-block-drop-target");
+      const draggedId = workspace.dataset.kbDraggedBlock || "";
+      const targetId = row.dataset.kbBlock;
+      const from = blocks.findIndex((b) => b.id === draggedId);
+      const to = blocks.findIndex((b) => b.id === targetId);
+      if (from < 0 || to < 0 || from === to) return;
+      const [moved] = blocks.splice(from, 1);
+      blocks.splice(to, 0, moved);
+      workspace.dataset.kbDraggedBlock = "";
+      savePage(page);
+      rerenderBlocksOnly(page);
+    });
+  });
+}
+
+// 在 bindKnowledgeWorkspace 内调用，同时支持跨块文本拖拽选中
+function attachBlocksRuntime(workspace, page, blocks) {
+  const blocksRoot = workspace.querySelector("#kb-blocks");
+  if (!blocksRoot) return;
+  bindBlocksScope(blocksRoot, page, blocks, workspace);
+
+  let dragSelectStartBlock = null;
+  let unlockedForCrossSelect = false;
+  const restoreEditable = () => {
+    if (!unlockedForCrossSelect) return;
+    unlockedForCrossSelect = false;
+    blocksRoot.querySelectorAll("[data-kb-editable]").forEach((node) => { node.contentEditable = "true"; });
+  };
+  blocksRoot.addEventListener("mousedown", (e) => {
+    restoreEditable();
+    if (e.button !== 0 || e.target.closest(".kb-block-gutter, button, input, textarea, select")) {
+      dragSelectStartBlock = null;
+      return;
+    }
+    dragSelectStartBlock = e.target.closest("[data-kb-block]");
+  });
+  blocksRoot.addEventListener("mousemove", (e) => {
+    if (!dragSelectStartBlock || e.buttons !== 1) return;
+    const hoveredBlock = e.target.closest("[data-kb-block]");
+    if (hoveredBlock && hoveredBlock !== dragSelectStartBlock && !unlockedForCrossSelect) {
+      unlockedForCrossSelect = true;
+      blocksRoot.querySelectorAll("[data-kb-editable]").forEach((node) => { node.contentEditable = "false"; });
+    }
+  });
+  window.addEventListener("mouseup", () => {
+    dragSelectStartBlock = null;
+  });
+  blocksRoot.addEventListener("click", (e) => {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed) {
+      restoreEditable();
+      const editable = e.target.closest("[data-kb-editable]");
+      if (editable) editable.focus();
+    }
+  });
+
   workspace.querySelector("[data-kb-append-end]")?.addEventListener("click", () => {
+    restoreEditable();
     const last = blocks[blocks.length - 1];
     if (last && last.type === "paragraph" && !stripHtmlText(last.html || "")) {
       focusBlockElement(last.id, true);
@@ -1404,62 +1608,7 @@ export function bindKnowledgeWorkspace() {
     const next = createBlock("paragraph");
     blocks.push(next);
     savePage(page);
-    kbCtx.render();
+    rerenderBlocksOnly(page);
     focusBlockElement(next.id, false);
   });
-
-  let draggedBlockId = "";
-  workspace.querySelectorAll("[data-kb-block]").forEach((row) => {
-    const handle = row.querySelector(".kb-drag-handle");
-    handle?.addEventListener("dragstart", (e) => {
-      draggedBlockId = row.dataset.kbBlock;
-      e.dataTransfer.setData("text/plain", draggedBlockId);
-    });
-    row.addEventListener("dragover", (e) => {
-      if (!draggedBlockId || draggedBlockId === row.dataset.kbBlock) return;
-      e.preventDefault();
-      row.classList.add("kb-block-drop-target");
-    });
-    row.addEventListener("dragleave", () => row.classList.remove("kb-block-drop-target"));
-    row.addEventListener("drop", (e) => {
-      e.preventDefault();
-      row.classList.remove("kb-block-drop-target");
-      const targetId = row.dataset.kbBlock;
-      const from = blocks.findIndex((b) => b.id === draggedBlockId);
-      const to = blocks.findIndex((b) => b.id === targetId);
-      if (from < 0 || to < 0 || from === to) return;
-      const [moved] = blocks.splice(from, 1);
-      blocks.splice(to, 0, moved);
-      draggedBlockId = "";
-      savePage(page);
-      kbCtx.render();
-    });
-  });
-
-  // Bubble formatting bar
-  workspace.querySelectorAll("[data-kb-format]").forEach((btn) => {
-    btn.addEventListener("mousedown", (e) => {
-      e.preventDefault();
-      const cmd = btn.dataset.kbFormat;
-      if (cmd === "code") {
-        const text = window.getSelection()?.toString() || "";
-        if (text) document.execCommand("insertHTML", false, `<code>${esc(text)}</code>`);
-      } else if (cmd === "link") {
-        const url = window.prompt("输入链接地址 (https://...)");
-        if (url && /^https?:\/\//i.test(url.trim())) document.execCommand("createLink", false, url.trim());
-      } else if (cmd === "highlight") {
-        document.execCommand("hiliteColor", false, "#f3ecd0");
-      } else {
-        document.execCommand(cmd, false);
-      }
-      const activeEditable = document.activeElement?.closest?.("[data-kb-editable]");
-      activeEditable?.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-  });
-
-  // Mini TOC jump
-  workspace.querySelectorAll("[data-kb-toc-jump]").forEach((btn) => btn.addEventListener("click", () => {
-    const target = workspace.querySelector(`[data-kb-block="${CSS.escape(btn.dataset.kbTocJump)}"]`);
-    target?.scrollIntoView({ behavior: "smooth", block: "center" });
-  }));
 }
