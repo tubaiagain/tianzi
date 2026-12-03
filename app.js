@@ -8,7 +8,7 @@ import {
   openKnowledgeTrash,
   openCommandPalette,
   blocksToPlainText
-} from "./knowledge.js?v=knowledge-notion-5";
+} from "./knowledge.js?v=knowledge-notion-6";
 
 const APP_WEB_VERSION = "2026.11.30.2";
 const APP_WEB_UPDATED_AT = "2026-11-30 21:28";
@@ -2174,7 +2174,16 @@ async function syncCloudEntries({ silent = false, includeTags = false } = {}) {
     // 必须在网络请求返回后再读取本地 entries 快照，避免请求期间新建/修改/删除的本地数据被旧快照覆盖
     const previousEntries = [...entries];
     const prevSnapshot = JSON.stringify(entries);
-    entries = (data || []).map(rowToEntry);
+    const kbActiveEl = document.activeElement?.closest?.("#kb-workspace [contenteditable], #kb-workspace input, #kb-workspace textarea");
+    const kbEditingId = kbActiveEl ? (entries.find((e) => e.kind === "knowledge" && e.id === window.__tianziKbActivePageId)?.id || "") : "";
+    const previousById = new Map(previousEntries.map((item) => [item.id, item]));
+    entries = (data || []).map(rowToEntry).map((remote) => {
+      const local = previousById.get(remote.id);
+      if (local && (local.id === kbEditingId || new Date(local.updatedAt) >= new Date(remote.updatedAt))) {
+        return local;
+      }
+      return remote;
+    });
     mergePendingLocalEntries(previousEntries);
     persistLocal();
     lastCloudSyncAt = Date.now();

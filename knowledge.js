@@ -240,6 +240,9 @@ let kbSaveQueue = Promise.resolve();
 function savePage(entry, { immediate = false } = {}) {
   entry.updatedAt = new Date().toISOString();
   entry.content = blocksToPlainText(ensureKnowledgeBlocks(entry));
+  const list = kbCtx.getEntries();
+  const idx = list.findIndex((item) => item.id === entry.id);
+  if (idx >= 0 && list[idx] !== entry) list[idx] = entry;
   kbCtx.markPendingSync?.(entry.id);
   kbCtx.persistLocal();
   const enqueueSave = () => {
@@ -570,6 +573,7 @@ export function renderKnowledgeWorkspace() {
     kbState.activePageId = activePage.id;
   }
   if (!activePage && !kbState.showHome) kbState.showHome = true;
+  window.__tianziKbActivePageId = kbState.showHome ? "" : (activePage?.id || "");
 
   const trashCount = trashedKnowledgePages().length;
   const treeHtml = renderTreeNodes("");
@@ -697,10 +701,10 @@ function focusBlockElement(blockId, toEnd = true) {
   const el = document.querySelector(`[data-kb-editable="${CSS.escape(blockId)}"], [data-kb-code-input="${CSS.escape(blockId)}"]`);
   if (!el) return;
   el.focus();
-  if (el.isContentEditable && toEnd) {
+  if (el.isContentEditable) {
     const range = document.createRange();
     range.selectNodeContents(el);
-    range.collapse(false);
+    range.collapse(!toEnd);
     const sel = window.getSelection();
     sel?.removeAllRanges();
     sel?.addRange(range);
@@ -1168,10 +1172,17 @@ export function bindKnowledgeWorkspace() {
     savePage(page);
   });
   titleInput?.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
+    if (e.key === "Enter" && !e.isComposing) {
       e.preventDefault();
-      const firstBlock = blocks[0];
-      if (firstBlock) focusBlockElement(firstBlock.id, false);
+      let firstBlock = blocks[0];
+      const canFocusFirst = firstBlock && document.querySelector(`[data-kb-editable="${CSS.escape(firstBlock.id)}"], [data-kb-code-input="${CSS.escape(firstBlock.id)}"]`);
+      if (!canFocusFirst) {
+        firstBlock = createBlock("paragraph");
+        blocks.unshift(firstBlock);
+        savePage(page);
+        rerenderBlocksOnly(page);
+      }
+      focusBlockElement(firstBlock.id, false);
     }
   });
 
@@ -1231,6 +1242,31 @@ function rerenderBlocksOnly(page) {
   bindBlocksScope(blocksRoot, page, blocks, workspace);
 }
 
+function isCaretAtStart(el) {
+  const sel = window.getSelection();
+  if (!sel || !sel.isCollapsed || !sel.rangeCount) return false;
+  const range = sel.getRangeAt(0);
+  if (!el.contains(range.startContainer)) return false;
+  const probe = document.createRange();
+  probe.setStart(el, 0);
+  probe.setEnd(range.startContainer, range.startOffset);
+  if (probe.toString().replace(/\u200B/g, "").length > 0) return false;
+  const frag = probe.cloneContents();
+  return !frag.querySelector("img, br, a");
+}
+
+function placeCaretAtMarker(container, markerSelector = "[data-kb-caret]") {
+  const marker = container.querySelector(markerSelector);
+  if (!marker) return;
+  const range = document.createRange();
+  range.setStartBefore(marker);
+  range.collapse(true);
+  marker.remove();
+  const sel = window.getSelection();
+  sel?.removeAllRanges();
+  sel?.addRange(range);
+}
+
 function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null } = {}) {
   const root = singleRow || scopeRoot;
 
@@ -1250,27 +1286,28 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
 
     el.addEventListener("input", () => {
       const plain = (el.textContent || "").replace(/\u200B/g, "");
-      // Markdown shortcuts at start of paragraph
+      // Markdown shortcuts at start of paragraph (works on empty line or in front of existing text)
       if (block.type === "paragraph") {
         const mdMap = [
-          [/^#\s$/, "h1"],
-          [/^##\s$/, "h2"],
-          [/^###\s$/, "h3"],
-          [/^[-*]\s$/, "ul"],
-          [/^1\.\s$/, "ol"],
-          [/^\[\]\s$/, "todo"],
-          [/^>\s$/, "quote"],
+          [/^#\s/, "h1"],
+          [/^##\s/, "h2"],
+          [/^###\s/, "h3"],
+          [/^[-*]\s/, "ul"],
+          [/^1\.\s/, "ol"],
+          [/^\[\]\s/, "todo"],
+          [/^>\s/, "quote"],
           [/^---$/, "divider"],
           [/^```$/, "code"]
         ];
         const matched = mdMap.find(([regex]) => regex.test(plain));
         if (matched) {
+          const rest = plain.replace(matched[0], "");
           block.type = matched[1];
-          block.html = "";
-          block.text = "";
+          block.html = esc(rest);
+          block.text = rest;
           savePage(page);
-          kbCtx.render();
-          focusBlockElement(block.id);
+          rerenderBlocksOnly(page);
+          focusBlockElement(block.id, true);
           return;
         }
       }
@@ -1316,28 +1353,25 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
       }
 
       const sel = window.getSelection();
-      const hasRangeSelection = Boolean(sel && !sel.isCollapsed);
+      const hasRangeSelection = Boolean(sel && !sel.isCollapsed && sel.rangeCount);
       if ((e.key === "Backspace" || e.key === "Delete") && hasRangeSelection) {
-        // 块内有选区时，直接交给浏览器或全选清空逻辑处理，避免首次按删除无反应
-        const selectedText = sel.toString();
-        const blockText = (el.textContent || "").replace(/\u200B/g, "");
-        if (selectedText && blockText && selectedText.length >= blockText.length) {
+        const range = sel.getRangeAt(0);
+        if (el.contains(range.startContainer) && el.contains(range.endContainer)) {
           e.preventDefault();
-          el.innerHTML = "";
-          block.html = "";
-          block.text = "";
-          savePage(page);
+          range.deleteContents();
           sel.removeAllRanges();
-          focusBlockElement(block.id, false);
+          sel.addRange(range);
+          range.collapse(true);
+          block.html = sanitizeInlineHtml(el.innerHTML);
+          block.text = (el.textContent || "").replace(/\u200B/g, "");
+          savePage(page);
         }
         return;
       }
 
       const idx = blocks.findIndex((b) => b.id === blockId);
-      if (e.key === "Enter" && !e.shiftKey) {
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
-        block.html = sanitizeInlineHtml(el.innerHTML);
-        block.text = (el.textContent || "").replace(/\u200B/g, "");
         const isList = ["ul", "ol", "todo"].includes(block.type);
         if (isList && !stripHtmlText(el.innerHTML)) {
           block.type = "paragraph";
@@ -1347,7 +1381,25 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
           focusBlockElement(block.id);
           return;
         }
-        const nextBlock = createBlock(isList ? block.type : "paragraph", { indent: isList ? (block.indent || 0) : 0 });
+        // 光标位于块中间时，将光标后的内容拆分为下一个块
+        let tailHtml = "";
+        if (sel && sel.rangeCount && el.contains(sel.getRangeAt(0).startContainer)) {
+          const tailRange = document.createRange();
+          const curRange = sel.getRangeAt(0);
+          tailRange.setStart(curRange.endContainer, curRange.endOffset);
+          tailRange.setEnd(el, el.childNodes.length);
+          const frag = tailRange.extractContents();
+          const tmp = document.createElement("div");
+          tmp.appendChild(frag);
+          tailHtml = sanitizeInlineHtml(tmp.innerHTML);
+        }
+        block.html = sanitizeInlineHtml(el.innerHTML);
+        block.text = (el.textContent || "").replace(/\u200B/g, "");
+        const nextBlock = createBlock(isList ? block.type : "paragraph", {
+          html: tailHtml,
+          text: stripHtmlText(tailHtml),
+          indent: isList ? (block.indent || 0) : 0
+        });
         blocks.splice(idx + 1, 0, nextBlock);
         savePage(page);
         const currentRow = el.closest("[data-kb-block]");
@@ -1362,8 +1414,8 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
           rerenderBlocksOnly(page);
           focusBlockElement(nextBlock.id, false);
         }
-      } else if (e.key === "Backspace" && !stripHtmlText(el.innerHTML)) {
-        if (block.type !== "paragraph") {
+      } else if (e.key === "Backspace" && isCaretAtStart(el)) {
+        if (block.type !== "paragraph" && !stripHtmlText(el.innerHTML)) {
           e.preventDefault();
           block.type = "paragraph";
           block.indent = 0;
@@ -1372,11 +1424,24 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
           focusBlockElement(block.id);
         } else if (idx > 0) {
           e.preventDefault();
-          const prevId = blocks[idx - 1].id;
-          blocks.splice(idx, 1);
-          savePage(page);
-          el.closest("[data-kb-block]")?.remove();
-          focusBlockElement(prevId, true);
+          const prevBlock = blocks[idx - 1];
+          const prevEditable = workspace.querySelector(`[data-kb-editable="${CSS.escape(prevBlock.id)}"]`);
+          if (prevEditable) {
+            const curHtml = sanitizeInlineHtml(el.innerHTML);
+            const prevHtml = sanitizeInlineHtml(prevEditable.innerHTML);
+            prevEditable.innerHTML = `${prevHtml}<span data-kb-caret></span>${curHtml}`;
+            placeCaretAtMarker(prevEditable);
+            prevBlock.html = sanitizeInlineHtml(prevEditable.innerHTML);
+            prevBlock.text = (prevEditable.textContent || "").replace(/\u200B/g, "");
+            blocks.splice(idx, 1);
+            savePage(page);
+            el.closest("[data-kb-block]")?.remove();
+          } else if (!stripHtmlText(el.innerHTML)) {
+            blocks.splice(idx, 1);
+            savePage(page);
+            el.closest("[data-kb-block]")?.remove();
+            focusBlockElement(prevBlock.id, true);
+          }
         }
       } else if (e.key === "Tab") {
         e.preventDefault();
