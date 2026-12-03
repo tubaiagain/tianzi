@@ -8,7 +8,7 @@ import {
   openKnowledgeTrash,
   openCommandPalette,
   blocksToPlainText
-} from "./knowledge.js?v=knowledge-notion-3";
+} from "./knowledge.js?v=knowledge-notion-4";
 
 const APP_WEB_VERSION = "2026.11.30.2";
 const APP_WEB_UPDATED_AT = "2026-11-30 21:28";
@@ -1321,7 +1321,11 @@ function closeModal(id) {
   document.getElementById(id).hidden = true;
 }
 function rowToEntry(row) { return { id: row.id, kind: row.kind, title: row.title, content: row.content || "", tags: row.tags || [], data: row.data || {}, createdAt: row.created_at, updatedAt: row.updated_at }; }
-function entryToRow(entry) { return { id: entry.id, user_id: session.user.id, kind: entry.kind, title: entry.title, content: entry.content, tags: entry.tags, data: entry.data, created_at: entry.createdAt, updated_at: entry.updatedAt }; }
+function entryToRow(entry) {
+  const rawTitle = String(entry.title ?? "");
+  const safeTitle = (rawTitle.trim() ? rawTitle : (entry.kind === "knowledge" ? "无标题页面" : "未命名")).slice(0, 120);
+  return { id: entry.id, user_id: session.user.id, kind: entry.kind, title: safeTitle, content: entry.content, tags: entry.tags, data: entry.data, created_at: entry.createdAt, updated_at: entry.updatedAt };
+}
 async function saveRemote(entry) {
   if (!cloud || !session) return true;
   const snapshotUpdatedAt = entry.updatedAt;
