@@ -235,17 +235,22 @@ function getBacklinks(pageId) {
   });
 }
 
+let kbSaveQueue = Promise.resolve();
+
 function savePage(entry, { immediate = false } = {}) {
   entry.updatedAt = new Date().toISOString();
   entry.content = blocksToPlainText(ensureKnowledgeBlocks(entry));
+  kbCtx.markPendingSync?.(entry.id);
   kbCtx.persistLocal();
+  const enqueueSave = () => {
+    const snapshot = JSON.parse(JSON.stringify(entry));
+    kbSaveQueue = kbSaveQueue.then(() => kbCtx.saveRemote(snapshot)).catch(() => false);
+  };
+  clearTimeout(kbState.saveTimer);
   if (immediate) {
-    void kbCtx.saveRemote(entry);
+    enqueueSave();
   } else {
-    clearTimeout(kbState.saveTimer);
-    kbState.saveTimer = window.setTimeout(() => {
-      void kbCtx.saveRemote(entry);
-    }, 550);
+    kbState.saveTimer = window.setTimeout(enqueueSave, 550);
   }
 }
 
@@ -278,9 +283,11 @@ export async function createKnowledgePage({ parentId = "", title = "无标题页
   kbState.mobileTab = "editor";
   if (parentId) kbState.collapsedNodes.delete(parentId);
   recordRecentPage(entry.id);
+  kbCtx.markPendingSync?.(entry.id);
   kbCtx.persistLocal();
   kbCtx.render();
-  void kbCtx.saveRemote(entry);
+  const snapshot = JSON.parse(JSON.stringify(entry));
+  kbSaveQueue = kbSaveQueue.then(() => kbCtx.saveRemote(snapshot)).catch(() => false);
   if (focusTitle) {
     requestAnimationFrame(() => {
       const titleInput = document.querySelector("#kb-page-title");
@@ -647,6 +654,7 @@ function renderKnowledgeTrashModal() {
   container.querySelectorAll("[data-kb-trash-purge]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const id = btn.dataset.kbTrashPurge;
+      kbCtx.markPendingDelete?.(id);
       kbCtx.setEntries(kbCtx.getEntries().filter((e) => e.id !== id));
       kbCtx.persistLocal();
       renderKnowledgeTrashModal();
@@ -687,19 +695,17 @@ function duplicateKnowledgePage(id) {
 }
 
 function focusBlockElement(blockId, toEnd = true) {
-  requestAnimationFrame(() => {
-    const el = document.querySelector(`[data-kb-editable="${CSS.escape(blockId)}"], [data-kb-code-input="${CSS.escape(blockId)}"]`);
-    if (!el) return;
-    el.focus();
-    if (el.isContentEditable && toEnd) {
-      const range = document.createRange();
-      range.selectNodeContents(el);
-      range.collapse(false);
-      const sel = window.getSelection();
-      sel?.removeAllRanges();
-      sel?.addRange(range);
-    }
-  });
+  const el = document.querySelector(`[data-kb-editable="${CSS.escape(blockId)}"], [data-kb-code-input="${CSS.escape(blockId)}"]`);
+  if (!el) return;
+  el.focus();
+  if (el.isContentEditable && toEnd) {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    range.collapse(false);
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(range);
+  }
 }
 
 function renderSlashMenu(blockId) {
@@ -920,6 +926,7 @@ export function bindKnowledgeWorkspace() {
       const list = trashedKnowledgePages();
       if (!list.length) return;
       const ids = new Set(list.map((p) => p.id));
+      ids.forEach((id) => kbCtx.markPendingDelete?.(id));
       kbCtx.setEntries(kbCtx.getEntries().filter((e) => !ids.has(e.id)));
       kbCtx.persistLocal();
       renderKnowledgeTrashModal();
