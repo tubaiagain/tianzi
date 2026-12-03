@@ -1620,6 +1620,7 @@ export function bindKnowledgeWorkspace() {
       pushUndoSnapshot(page);
       const blocks = ensureKnowledgeBlocks(page);
       blocksRoot._kbRestoreEditable?.();
+      blocksRoot.removeAttribute("contenteditable");
       blocksRoot.querySelectorAll("[data-kb-editable], [data-kb-cell]").forEach((node) => { node.contentEditable = "true"; });
       const span = getSelectionBlockSpan(range, blocksRoot, blocks);
       if (!span) return;
@@ -3178,12 +3179,22 @@ function attachBlocksRuntime(paneEl, page, blocks) {
   const restoreEditable = () => {
     if (!unlockedForCrossSelect) return;
     unlockedForCrossSelect = false;
+    blocksRoot.removeAttribute("contenteditable");
     blocksRoot.querySelectorAll("[data-kb-editable], [data-kb-cell]").forEach((node) => { node.contentEditable = "true"; });
   };
   const unlockCrossSelect = () => {
     if (unlockedForCrossSelect) return;
     unlockedForCrossSelect = true;
-    blocksRoot.querySelectorAll("[data-kb-editable], [data-kb-cell]").forEach((node) => { node.contentEditable = "false"; });
+    const sel = window.getSelection();
+    const saved = sel && sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+    blocksRoot.contentEditable = "true";
+    blocksRoot.querySelectorAll("[data-kb-editable], [data-kb-cell]").forEach((node) => { node.removeAttribute("contenteditable"); });
+    if (saved && sel) {
+      try {
+        sel.removeAllRanges();
+        sel.addRange(saved);
+      } catch { /* ignore */ }
+    }
   };
   blocksRoot._kbRestoreEditable = restoreEditable;
   blocksRoot._kbUnlockCrossSelect = unlockCrossSelect;

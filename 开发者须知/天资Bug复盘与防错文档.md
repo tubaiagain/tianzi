@@ -81,7 +81,7 @@
   - 拖拽跨块或跨表格单元格时统一通过 `unlockCrossSelect()` 解锁 `[data-kb-editable], [data-kb-cell]`；
   - `extractEdgeHtml()` 必须显式处理 `DOCUMENT_POSITION_CONTAINS` 父级边界；
   - 边界检查固定覆盖：**第 0 块**、**最后一块**、**全选清空重置**、**表格/图片/分割线等非文本块**以及 **IME 组合输入（`e.isComposing`）**。
-  - **浏览器环境干扰排查（Edge 迷你菜单 / 划词扩展）**：Edge 的「选择文本时显示迷你菜单」（以及部分划词翻译/AI 扩展）仅在非 `contenteditable` 区域显示——由于跨块选中时会临时将块切换为 `contentEditable="false"`，松手瞬间 Edge 迷你菜单会在浏览器原生 UI 层弹出并抢走键盘焦点或吞掉选区按键，导致页面 `document` 的 `keydown` 收不到 `Backspace`；而在本机 `127.0.0.1` 或 Chrome 上该菜单通常未触发。遇到“同代码线上 Edge 失败、Chrome 正常”时，优先用无痕窗口排查或关闭 Edge 迷你菜单。
+  - **浏览器环境干扰排查与彻底兼容方案（Edge 迷你菜单 / 划词扩展）**：Edge 的「选择文本时显示迷你菜单」会在非 `contenteditable` 文本上弹出并抢走键盘焦点。若跨块选中时只是把所有块设为 `contentEditable="false"`，就会触发该菜单。**标准兼容写法**：在 `unlockCrossSelect()` 中将 `contentEditable="true"` 临时提升到外层容器 `.kb-blocks`，同时移除子块 `[data-kb-editable]` / `[data-kb-cell]` 上的 `contenteditable` 属性（并在 `restoreEditable()` 时还原）。这样既能跨块自由拖拽选中，又能保证选区内 `isContentEditable` 始终为 `true`，使 Edge 迷你菜单不再弹出抢焦。
 
 #### （5）外部富文本粘贴、纯文本多行与剪贴板图片干扰（问题 13、14）
 - **原因**：
