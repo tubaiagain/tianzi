@@ -1114,11 +1114,12 @@ export function renderKnowledgeWorkspace() {
           <div class="kb-tree" id="kb-tree">${treeHtml || `<div class="kb-tree-empty">暂无页面</div>`}</div>
         </div>
       </div>
-      <div class="kb-multi-bar" id="kb-multi-bar" ${kbState.selectedPages.size ? "" : "hidden"}>
-        <div class="kb-multi-info"><b data-kb-multi-count>已选 ${kbState.selectedPages.size} 项</b><button type="button" data-kb-multi-clear>取消</button></div>
+      <div class="kb-multi-bar" id="kb-multi-bar" ${kbState.selectedPages.size >= 2 ? "" : "hidden"}>
+        <div class="kb-multi-info"><b data-kb-multi-count>已选 ${kbState.selectedPages.size} 项</b><button type="button" data-kb-multi-clear>取消选择</button></div>
         <div class="kb-multi-actions">
-          <button type="button" data-kb-multi-move>移入子目录…</button>
-          <button type="button" class="danger" data-kb-multi-trash>移入回收站</button>
+          <button type="button" data-kb-multi-move>批量移动…</button>
+          <button type="button" data-kb-multi-tag>批量加标签</button>
+          <button type="button" class="danger" data-kb-multi-trash>批量移入回收站</button>
         </div>
       </div>
       <div class="kb-side-bottom">
@@ -1437,6 +1438,24 @@ function renderCommandPaletteList() {
 }
 
 let globalKbBound = false;
+
+function syncTreeMultiSelect(workspace) {
+  if (!workspace) return;
+  const bar = workspace.querySelector("#kb-multi-bar");
+  const countEl = workspace.querySelector("[data-kb-multi-count]");
+  if (bar) bar.hidden = kbState.selectedPages.size < 2;
+  if (countEl) countEl.textContent = `已选 ${kbState.selectedPages.size} 项`;
+  const rows = [...workspace.querySelectorAll("#kb-tree [data-kb-node]")];
+  rows.forEach((row, idx) => {
+    const sel = kbState.selectedPages.has(row.dataset.kbNode);
+    const prevSel = idx > 0 && kbState.selectedPages.has(rows[idx - 1].dataset.kbNode);
+    const nextSel = idx < rows.length - 1 && kbState.selectedPages.has(rows[idx + 1].dataset.kbNode);
+    row.classList.toggle("is-selected", sel);
+    row.classList.toggle("is-sel-start", sel && !prevSel && nextSel);
+    row.classList.toggle("is-sel-mid", sel && prevSel && nextSel);
+    row.classList.toggle("is-sel-end", sel && prevSel && !nextSel);
+  });
+}
 
 export function bindKnowledgeWorkspace() {
   const workspace = document.querySelector("#kb-workspace");
@@ -2038,6 +2057,12 @@ export function bindKnowledgeWorkspace() {
         event.preventDefault();
         void createKnowledgePage();
       }
+      if (event.key === "Escape" && kbState.selectedPages.size && !kbState.slash && !kbState.linkPicker && !document.querySelector(".modal-backdrop:not([hidden])")) {
+        const ws = document.querySelector("#kb-workspace");
+        if (!ws) return;
+        kbState.selectedPages.clear();
+        syncTreeMultiSelect(ws);
+      }
     });
     const cmdInput = document.querySelector("#kb-cmd-input");
     cmdInput?.addEventListener("input", () => {
@@ -2087,19 +2112,28 @@ export function bindKnowledgeWorkspace() {
   workspace.querySelectorAll("[data-kb-filter-tag]").forEach((btn) => btn.addEventListener("click", () => { kbState.selectedTag = kbState.selectedTag === btn.dataset.kbFilterTag ? "" : btn.dataset.kbFilterTag; kbState.showHome = true; kbState.mobileTab = "editor"; kbCtx.render(); }));
   workspace.querySelectorAll("[data-kb-clear-tag]").forEach((btn) => btn.addEventListener("click", () => { kbState.selectedTag = ""; kbCtx.render(); }));
 
-  const syncMultiSelectUi = () => {
-    const bar = workspace.querySelector("#kb-multi-bar");
-    const countEl = workspace.querySelector("[data-kb-multi-count]");
-    if (bar) bar.hidden = kbState.selectedPages.size === 0;
-    if (countEl) countEl.textContent = `已选 ${kbState.selectedPages.size} 项`;
-    workspace.querySelectorAll("#kb-tree [data-kb-node]").forEach((row) => {
-      row.classList.toggle("is-selected", kbState.selectedPages.has(row.dataset.kbNode));
-    });
-  };
+  syncTreeMultiSelect(workspace);
 
-  // Tree nodes & drag-nest (Shift+Click multi-select, Cmd/Ctrl+Click opens in right split)
+  workspace.querySelector("#kb-sidebar")?.addEventListener("click", (e) => {
+    if (!kbState.selectedPages.size) return;
+    if (e.target.closest("[data-kb-node], #kb-multi-bar, button, a, input")) return;
+    kbState.selectedPages.clear();
+    syncTreeMultiSelect(workspace);
+  });
+
+  // Tree nodes: Cmd/Ctrl+Click toggles selection, Shift+Click selects contiguous range
   workspace.querySelectorAll("[data-kb-open]").forEach((btn) => btn.addEventListener("click", (e) => {
-    if (e.shiftKey && btn.closest("#kb-tree")) {
+    const inTree = Boolean(btn.closest("#kb-tree"));
+    if (inTree && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      const clickedId = btn.dataset.kbOpen;
+      if (kbState.selectedPages.has(clickedId)) kbState.selectedPages.delete(clickedId);
+      else kbState.selectedPages.add(clickedId);
+      kbState.lastSelectedPageId = clickedId;
+      syncTreeMultiSelect(workspace);
+      return;
+    }
+    if (inTree && e.shiftKey) {
       e.preventDefault();
       const orderedIds = [...workspace.querySelectorAll("#kb-tree [data-kb-node]")].map((n) => n.dataset.kbNode);
       const clickedId = btn.dataset.kbOpen;
@@ -2113,24 +2147,69 @@ export function bindKnowledgeWorkspace() {
         kbState.selectedPages.add(clickedId);
       }
       kbState.lastSelectedPageId = clickedId;
-      syncMultiSelectUi();
+      syncTreeMultiSelect(workspace);
       return;
     }
     if (kbState.selectedPages.size) {
       kbState.selectedPages.clear();
-      syncMultiSelectUi();
+      syncTreeMultiSelect(workspace);
     }
     kbState.lastSelectedPageId = btn.dataset.kbOpen;
     const paneEl = btn.closest("[data-kb-pane]");
     openKnowledgePage(btn.dataset.kbOpen, {
       paneId: paneEl?.dataset?.kbPane || kbState.activePaneId,
-      splitRight: Boolean(e.metaKey || e.ctrlKey)
+      splitRight: Boolean(!inTree && (e.metaKey || e.ctrlKey))
     });
   }));
 
   workspace.querySelector("[data-kb-multi-clear]")?.addEventListener("click", () => {
     kbState.selectedPages.clear();
-    syncMultiSelectUi();
+    syncTreeMultiSelect(workspace);
+  });
+
+  workspace.querySelector("[data-kb-multi-tag]")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const ids = [...kbState.selectedPages].filter((id) => findPage(id));
+    if (!ids.length) return;
+    const menu = document.querySelector("#kb-node-menu");
+    if (!menu) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const existingTags = allKnowledgeTags().map(([tag]) => tag).slice(0, 10);
+    menu.style.left = `${Math.max(12, Math.min(window.innerWidth - 220, rect.left))}px`;
+    menu.style.top = `${Math.max(12, Math.min(window.innerHeight - 240, rect.top - 160))}px`;
+    menu.innerHTML = `<div class="kb-menu-label">批量加标签 (${ids.length} 项)</div>
+      <form class="kb-menu-tag-form" data-kb-mtag-form>
+        <input type="text" placeholder="新标签名…" data-kb-mtag-input />
+        <button type="submit">添加</button>
+      </form>
+      ${existingTags.map((tag) => `<button type="button" class="kb-menu-item" data-kb-mtag-pick="${esc(tag)}"><span># ${esc(tag)}</span></button>`).join("")}`;
+    menu.hidden = false;
+    const applyBatchTag = (raw) => {
+      const tag = String(raw || "").trim().replace(/^#/, "");
+      if (!tag) return;
+      ids.forEach((sid) => {
+        const p = findPage(sid);
+        if (!p) return;
+        p.tags = [...new Set([...(p.tags || []), tag])];
+        savePage(p, { immediate: true });
+      });
+      menu.hidden = true;
+      kbState.selectedPages.clear();
+      kbCtx.render();
+      kbCtx.showToast(`已为 ${ids.length} 项添加标签 #${tag}`);
+    };
+    menu.querySelector("[data-kb-mtag-form]")?.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      applyBatchTag(menu.querySelector("[data-kb-mtag-input]")?.value);
+    });
+    menu.querySelector("[data-kb-mtag-input]")?.focus();
+    menu.querySelectorAll("[data-kb-mtag-pick]").forEach((item) => {
+      item.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        applyBatchTag(item.dataset.kbMtagPick);
+      });
+    });
   });
 
   workspace.querySelector("[data-kb-multi-trash]")?.addEventListener("click", () => {
@@ -2231,6 +2310,15 @@ export function bindKnowledgeWorkspace() {
       draggedPageId = row.dataset.kbNode;
       e.dataTransfer.setData("text/plain", draggedPageId);
       row.classList.add("is-dragging");
+      if (kbState.selectedPages.has(draggedPageId) && kbState.selectedPages.size > 1) {
+        const page = findPage(draggedPageId);
+        const ghost = document.createElement("div");
+        ghost.className = "kb-drag-ghost";
+        ghost.innerHTML = `<span>${esc(page?.data?.emoji || "📄")}</span><span class="kb-drag-ghost-title">${esc(page?.title || "无标题页面")}</span><span class="kb-drag-badge">${kbState.selectedPages.size}</span>`;
+        document.body.appendChild(ghost);
+        e.dataTransfer.setDragImage(ghost, 20, 16);
+        requestAnimationFrame(() => ghost.remove());
+      }
     });
     row.addEventListener("dragend", () => {
       row.classList.remove("is-dragging");

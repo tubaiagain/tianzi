@@ -8,7 +8,7 @@ import {
   openKnowledgeTrash,
   openCommandPalette,
   blocksToPlainText
-} from "./knowledge.js?v=knowledge-notion-24";
+} from "./knowledge.js?v=knowledge-notion-25";
 
 const APP_WEB_VERSION = "2026.11.30.2";
 const APP_WEB_UPDATED_AT = "2026-11-30 21:28";
