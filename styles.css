@@ -327,6 +327,7 @@ body.novel-fullscreen .main-area:has(#novel-workspace) .footer{max-width:none}
 .kb-heading-toggle:hover{background:#efefec;color:#37352f}
 .kb-heading-badge{flex:none;font-size:11px;color:#8e8d89;background:#f2f2ef;border-radius:999px;padding:1px 7px;user-select:none;-webkit-user-select:none}
 .kb-heading-row .kb-editable{flex:1;min-width:0}
+.kb-heading-children{margin-left:26px;display:grid;gap:4px}
 .kb-heading-h1{font-size:28px;font-weight:700;line-height:1.35;margin-top:14px}
 .kb-heading-h2{font-size:22px;font-weight:700;line-height:1.4;margin-top:10px}
 .kb-heading-h3{font-size:18px;font-weight:600;line-height:1.45;margin-top:6px}

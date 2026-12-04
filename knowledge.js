@@ -851,6 +851,7 @@ function getBlockSubtreeRange(blocks, idx) {
     for (let j = idx + 1; j < blocks.length; j += 1) {
       const nextLvl = HEADING_LEVEL[blocks[j].type] || 0;
       if (nextLvl > 0 && nextLvl <= headingLvl) break;
+      if (nextLvl === 0 && blocks[j].outOfHeading) break;
       end = j;
     }
     return [idx, end];
@@ -865,6 +866,16 @@ function getBlockSubtreeRange(blocks, idx) {
     return [idx, end];
   }
   return [idx, idx];
+}
+
+function findEnclosingHeadingIdx(blocks, idx) {
+  if (idx <= 0 || idx >= blocks.length) return -1;
+  if (HEADING_LEVEL[blocks[idx].type] || blocks[idx].outOfHeading) return -1;
+  for (let i = idx - 1; i >= 0; i -= 1) {
+    if (HEADING_LEVEL[blocks[i].type]) return i;
+    if (blocks[i].outOfHeading) return -1;
+  }
+  return -1;
 }
 
 function cloneBlockDeep(block) {
@@ -947,28 +958,25 @@ async function writeBlocksToClipboard(blocksSlice = []) {
   return true;
 }
 
-function renderBlocksListMarkup(blocks) {
-  let collapsedLevel = 0;
-  return blocks.map((block, index) => {
+function renderBlocksListMarkup(blocks, rangeStart = 0, rangeEnd = blocks.length - 1) {
+  const out = [];
+  for (let i = rangeStart; i <= rangeEnd; i += 1) {
+    const block = blocks[i];
     const level = HEADING_LEVEL[block.type] || 0;
-    if (collapsedLevel > 0) {
-      if (level > 0 && level <= collapsedLevel) {
-        collapsedLevel = 0;
-      } else {
-        return "";
+    if (level > 0) {
+      const [, subEnd] = getBlockSubtreeRange(blocks, i);
+      const cappedEnd = Math.min(rangeEnd, subEnd);
+      const hiddenCount = Math.max(0, cappedEnd - i);
+      out.push(renderBlockMarkup(block, i, blocks, block.collapsed ? hiddenCount : 0));
+      if (hiddenCount > 0 && !block.collapsed) {
+        out.push(`<div class="kb-heading-children" data-kb-heading-children="${esc(block.id)}">${renderBlocksListMarkup(blocks, i + 1, cappedEnd)}</div>`);
       }
+      i = cappedEnd;
+    } else {
+      out.push(renderBlockMarkup(block, i, blocks, 0));
     }
-    let hiddenCount = 0;
-    if (level > 0 && block.collapsed) {
-      collapsedLevel = level;
-      for (let j = index + 1; j < blocks.length; j += 1) {
-        const nextLevel = HEADING_LEVEL[blocks[j].type] || 0;
-        if (nextLevel > 0 && nextLevel <= level) break;
-        hiddenCount += 1;
-      }
-    }
-    return renderBlockMarkup(block, index, blocks, hiddenCount);
-  }).join("");
+  }
+  return out.join("");
 }
 
 function renderBlockMarkup(block, index, blocks, hiddenCount = 0) {
@@ -3353,6 +3361,17 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
         pushUndoSnapshot(page);
+        const isHeading = Boolean(HEADING_LEVEL[block.type]);
+        // 折叠态标题行按 Enter：直接在折叠容器正下方外层新建普通段落
+        if (isHeading && block.collapsed) {
+          const [, hEnd] = getBlockSubtreeRange(blocks, idx);
+          const nextBlock = createBlock("paragraph", { outOfHeading: true });
+          blocks.splice(hEnd + 1, 0, nextBlock);
+          savePage(page);
+          rerenderBlocksOnly(page);
+          focusBlockElement(nextBlock.id, false);
+          return;
+        }
         const isList = ["ul", "ol", "todo"].includes(block.type);
         if (isList && !stripHtmlText(el.innerHTML)) {
           block.type = "paragraph";
@@ -3360,6 +3379,20 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
           savePage(page);
           rerenderBlocksOnly(page);
           focusBlockElement(block.id);
+          return;
+        }
+        // 双回车跳出：在可折叠标题内部空白子行按 Enter，立即提升出当前折叠容器变为外层顶格段落
+        const enclosingIdx = findEnclosingHeadingIdx(blocks, idx);
+        if (!isHeading && !isList && enclosingIdx >= 0 && !stripHtmlText(el.innerHTML)) {
+          const [, hEnd] = getBlockSubtreeRange(blocks, enclosingIdx);
+          const [promoted] = blocks.splice(idx, 1);
+          promoted.type = "paragraph";
+          promoted.indent = 0;
+          promoted.outOfHeading = true;
+          blocks.splice(hEnd, 0, promoted);
+          savePage(page);
+          rerenderBlocksOnly(page);
+          focusBlockElement(promoted.id, false);
           return;
         }
         // 光标位于块中间时，将光标后的内容拆分为下一个块
@@ -3379,12 +3412,13 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
         const nextBlock = createBlock(isList ? block.type : "paragraph", {
           html: tailHtml,
           text: stripHtmlText(tailHtml),
-          indent: isList ? (block.indent || 0) : 0
+          indent: isList ? (block.indent || 0) : 0,
+          ...( !isHeading && block.outOfHeading ? { outOfHeading: true } : {} )
         });
         blocks.splice(idx + 1, 0, nextBlock);
         savePage(page);
         const currentRow = el.closest("[data-kb-block]");
-        if (currentRow && nextBlock.type !== "ol") {
+        if (currentRow && nextBlock.type !== "ol" && !isHeading) {
           const temp = document.createElement("div");
           temp.innerHTML = renderBlockMarkup(nextBlock, idx + 1, blocks);
           const nextRow = temp.firstElementChild;
@@ -3435,6 +3469,18 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
         }
       } else if (e.key === "Tab") {
         e.preventDefault();
+        const enclosingIdx = findEnclosingHeadingIdx(blocks, idx);
+        if (e.shiftKey && (block.indent || 0) === 0 && enclosingIdx >= 0 && !HEADING_LEVEL[block.type]) {
+          pushUndoSnapshot(page);
+          const [, hEnd] = getBlockSubtreeRange(blocks, enclosingIdx);
+          const [promoted] = blocks.splice(idx, 1);
+          promoted.outOfHeading = true;
+          blocks.splice(hEnd, 0, promoted);
+          savePage(page);
+          rerenderBlocksOnly(page);
+          focusBlockElement(promoted.id, false);
+          return;
+        }
         pushUndoSnapshot(page);
         block.indent = e.shiftKey ? Math.max(0, (block.indent || 0) - 1) : Math.min(4, (block.indent || 0) + 1);
         savePage(page);
@@ -3623,10 +3669,12 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
       if (targetIdx < 0 || (fromStart >= 0 && targetIdx >= fromStart && targetIdx <= fromEnd)) return;
       e.preventDefault();
       const targetBlock = blocks[targetIdx];
+      const targetInHeading = findEnclosingHeadingIdx(blocks, targetIdx) >= 0;
       const isExpandedParent = (HEADING_LEVEL[targetBlock.type] && !targetBlock.collapsed)
         || (targetBlock.type === "toggle" && targetBlock.open !== false);
       const rect = row.getBoundingClientRect();
-      const nestInside = Boolean(isExpandedParent && (e.clientY - rect.top > rect.height * 0.45) && (e.clientX - rect.left > 24));
+      const shiftedRight = (e.clientX - rect.left) > 24;
+      const nestInside = Boolean((isExpandedParent && (e.clientY - rect.top > rect.height * 0.45) && shiftedRight) || (targetInHeading && shiftedRight));
       row.classList.toggle("kb-block-drop-inside", nestInside);
       row.classList.toggle("kb-block-drop-target", !nestInside);
     });
@@ -3650,13 +3698,25 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
       const moved = blocks.splice(fromStart, count);
       const adjustedTo = to > fromEnd ? to - count : to;
       const targetBlock = blocks[adjustedTo];
+      const targetIsParent = targetBlock && ((HEADING_LEVEL[targetBlock.type] && !targetBlock.collapsed) || (targetBlock.type === "toggle" && targetBlock.open !== false));
+      const targetInHeading = adjustedTo >= 0 && findEnclosingHeadingIdx(blocks, adjustedTo) >= 0;
       if (nestInside && targetBlock) {
+        delete moved[0].outOfHeading;
         if (targetBlock.type === "toggle") {
           const baseShift = Math.min(4, (targetBlock.indent || 0) + 1) - (moved[0].indent || 0);
           if (baseShift !== 0) moved.forEach((b) => { b.indent = Math.max(0, Math.min(4, (b.indent || 0) + baseShift)); });
         }
-        blocks.splice(adjustedTo + 1, 0, ...moved);
+        blocks.splice(targetIsParent ? adjustedTo + 1 : adjustedTo, 0, ...moved);
       } else {
+        if (!HEADING_LEVEL[moved[0].type]) {
+          if (targetInHeading || (targetBlock && HEADING_LEVEL[targetBlock.type])) {
+            moved[0].outOfHeading = true;
+          } else if (targetBlock?.outOfHeading) {
+            moved[0].outOfHeading = true;
+          } else {
+            delete moved[0].outOfHeading;
+          }
+        }
         blocks.splice(adjustedTo, 0, ...moved);
       }
       savePage(page);
