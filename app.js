@@ -10,7 +10,7 @@ import {
   blocksToPlainText,
   getActiveKbId,
   setActiveKbId
-} from "./knowledge.js?v=knowledge-notion-30";
+} from "./knowledge.js?v=knowledge-notion-31";
 
 const APP_WEB_VERSION = "2026.11.30.2";
 const APP_WEB_UPDATED_AT = "2026-11-30 21:28";

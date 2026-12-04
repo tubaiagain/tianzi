@@ -329,8 +329,19 @@ function computeLayoutRects(node, rect, outMap = new Map()) {
   return outMap;
 }
 
+function expandAncestorsForPage(pageId) {
+  let cur = findPage(pageId);
+  const seen = new Set();
+  while (cur?.data?.parentId && !seen.has(cur.id)) {
+    seen.add(cur.id);
+    kbState.collapsedNodes.delete(cur.data.parentId);
+    cur = findPage(cur.data.parentId);
+  }
+}
+
 function openPageInPane(pageId, { paneId = kbState.activePaneId, newTab = false, splitRight = false } = {}) {
   if (!findPage(pageId)) return;
+  expandAncestorsForPage(pageId);
   ensureSplitLayout();
   if (splitRight) {
     const panes = collectPanes(kbState.layout);
@@ -374,6 +385,9 @@ function openPageInPane(pageId, { paneId = kbState.activePaneId, newTab = false,
   recordRecentPage(pageId);
   saveSplitLayout();
   kbCtx.render();
+  requestAnimationFrame(() => {
+    document.querySelector(`#kb-tree [data-kb-node="${CSS.escape(pageId)}"]`)?.scrollIntoView({ block: "nearest" });
+  });
 }
 
 function setActivePane(paneId) {
@@ -1731,14 +1745,65 @@ function updateBubbleMenu() {
   bar.hidden = false;
 }
 
+function highlightSearchMatch(text, query) {
+  const safe = esc(text || "");
+  const q = (query || "").trim();
+  if (!q) return safe;
+  const escapedQ = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return safe.replace(new RegExp(`(${escapedQ})`, "gi"), `<mark class="kb-cmd-hl">$1</mark>`);
+}
+
+function formatCommandBreadcrumb(page, scopedKbId = null) {
+  const chain = getBreadcrumbs(page);
+  let ancestors = chain.slice(0, -1);
+  if (scopedKbId) {
+    const kbIdx = ancestors.findIndex((a) => a.id === scopedKbId);
+    if (kbIdx >= 0) ancestors = ancestors.slice(kbIdx);
+  }
+  const names = ancestors.map((a) => a.title || "未命名").filter(Boolean);
+  if (!names.length) {
+    const kb = scopedKbId ? findPage(scopedKbId) : null;
+    return kb ? (kb.title || "当前知识库") : "根目录";
+  }
+  if (names.length > 4) {
+    return `${names[0]} / ... / ${names.slice(-2).join(" / ")}`;
+  }
+  return names.join(" / ");
+}
+
+function extractContentSnippet(content, query) {
+  const plain = (content || "").replace(/\s+/g, " ").trim();
+  const q = (query || "").trim().toLowerCase();
+  if (!plain || !q) return "";
+  const idx = plain.toLowerCase().indexOf(q);
+  if (idx < 0) return "";
+  const start = Math.max(0, idx - 24);
+  const end = Math.min(plain.length, idx + q.length + 46);
+  return `${start > 0 ? "…" : ""}${plain.slice(start, end)}${end < plain.length ? "…" : ""}`;
+}
+
 export function openCommandPalette() {
   const modal = document.querySelector("#kb-cmd-modal");
   if (!modal) return;
   kbState.cmdPaletteOpen = true;
   kbState.cmdQuery = "";
   kbState.cmdIndex = 0;
+  const scopeEl = document.querySelector("#kb-cmd-scope");
+  const activeKb = kbState.activeKbId ? findPage(kbState.activeKbId) : null;
+  if (scopeEl) {
+    if (activeKb) {
+      scopeEl.hidden = false;
+      scopeEl.textContent = `${activeKb.data?.emoji || "▤"} ${activeKb.title || "未命名知识库"}`;
+    } else {
+      scopeEl.hidden = true;
+      scopeEl.textContent = "";
+    }
+  }
   const input = document.querySelector("#kb-cmd-input");
-  if (input) input.value = "";
+  if (input) {
+    input.value = "";
+    input.placeholder = activeKb ? `在「${activeKb.title || "当前知识库"}」内搜索标题、路径或正文…` : "搜索全部知识库页面标题或正文…";
+  }
   renderCommandPaletteList();
   kbCtx.showModal("kb-cmd-modal");
   requestAnimationFrame(() => input?.focus());
@@ -1748,18 +1813,52 @@ function renderCommandPaletteList() {
   const container = document.querySelector("#kb-cmd-list");
   if (!container) return;
   const q = kbState.cmdQuery.trim().toLowerCase();
-  const pages = q
-    ? knowledgePages().filter((p) => `${p.title} ${p.content} ${(p.tags || []).join(" ")}`.toLowerCase().includes(q)).slice(0, 12)
-    : getRecentPages(8);
-  if (!pages.length) {
-    container.innerHTML = `<div class="note-trash-empty">没有找到匹配的知识页面。</div>`;
+  const scopedKbId = kbState.activeKbId || null;
+  const pool = scopedKbId
+    ? knowledgePages().filter((p) => getRootKbId(p.id) === scopedKbId)
+    : knowledgePages();
+
+  let results = [];
+  if (!q) {
+    results = pool
+      .slice()
+      .sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt))
+      .slice(0, 10)
+      .map((page) => ({ page, crumb: formatCommandBreadcrumb(page, scopedKbId), snippet: "" }));
+  } else {
+    results = pool
+      .map((page) => {
+        const title = (page.title || "无标题页面");
+        const crumb = formatCommandBreadcrumb(page, scopedKbId);
+        const body = page.content || "";
+        const titleHit = title.toLowerCase().includes(q);
+        const crumbHit = crumb.toLowerCase().includes(q);
+        const bodyHit = body.toLowerCase().includes(q);
+        const tagHit = (page.tags || []).join(" ").toLowerCase().includes(q);
+        if (!titleHit && !crumbHit && !bodyHit && !tagHit) return null;
+        const score = titleHit ? 3 : crumbHit ? 2 : 1;
+        const snippet = bodyHit ? extractContentSnippet(body, q) : "";
+        return { page, crumb, snippet, score };
+      })
+      .filter(Boolean)
+      .sort((a, b) => (b.score - a.score) || (new Date(b.page.updatedAt) - new Date(a.page.updatedAt)))
+      .slice(0, 14);
+  }
+
+  if (!results.length) {
+    container.innerHTML = `<div class="note-trash-empty">${scopedKbId ? "当前知识库内没有找到匹配的文档。" : "没有找到匹配的知识页面。"}</div>`;
     return;
   }
-  kbState.cmdIndex = Math.min(kbState.cmdIndex, pages.length - 1);
-  container.innerHTML = pages.map((page, idx) => `<button type="button" class="kb-cmd-item${idx === kbState.cmdIndex ? " active" : ""}" data-kb-cmd-pick="${esc(page.id)}">
-    <span>${esc(page.data?.emoji || "📄")}</span>
-    <div><strong>${esc(page.title || "无标题页面")}</strong><small>${esc((page.content || "").slice(0, 60) || "空白页面")}</small></div>
+  kbState.cmdIndex = Math.min(kbState.cmdIndex, results.length - 1);
+  container.innerHTML = results.map(({ page, crumb, snippet }, idx) => `<button type="button" class="kb-cmd-item${idx === kbState.cmdIndex ? " active" : ""}" data-kb-cmd-pick="${esc(page.id)}">
+    <span class="kb-cmd-icon">${esc(page.data?.emoji || "📄")}</span>
+    <span class="kb-cmd-body">
+      <span class="kb-cmd-head"><strong>${highlightSearchMatch(page.title || "无标题页面", q)}</strong><time class="kb-cmd-time">${kbCtx.shortDate(page.updatedAt)}</time></span>
+      <span class="kb-cmd-crumb">${highlightSearchMatch(crumb, q)}</span>
+      ${snippet ? `<span class="kb-cmd-snippet">${highlightSearchMatch(snippet, q)}</span>` : ""}
+    </span>
   </button>`).join("");
+  container.querySelector(".kb-cmd-item.active")?.scrollIntoView({ block: "nearest" });
   container.querySelectorAll("[data-kb-cmd-pick]").forEach((btn) => {
     btn.addEventListener("click", () => {
       kbCtx.closeModal("kb-cmd-modal");

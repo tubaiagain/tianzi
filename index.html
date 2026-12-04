@@ -13,7 +13,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./styles.css?v=knowledge-notion-30" />
+    <link rel="stylesheet" href="./styles.css?v=knowledge-notion-31" />
   </head>
   <body>
     <div class="app-shell">
@@ -230,11 +230,11 @@
     </div>
     <div class="modal-backdrop" id="kb-cmd-modal" hidden>
       <section class="modal kb-cmd-modal" role="dialog" aria-modal="true" aria-label="快速搜索知识页面">
-        <div class="kb-cmd-search"><span>⌕</span><input id="kb-cmd-input" type="search" placeholder="搜索知识库页面标题或正文…" autocomplete="off" /><kbd>ESC</kbd></div>
+        <div class="kb-cmd-search"><span>⌕</span><span class="kb-cmd-scope" id="kb-cmd-scope" hidden></span><input id="kb-cmd-input" type="search" placeholder="搜索知识库页面标题或正文…" autocomplete="off" /><kbd>ESC</kbd></div>
         <div class="kb-cmd-list" id="kb-cmd-list"></div>
       </section>
     </div>
     <div class="toast" id="toast" role="status"></div>
-    <script type="module" src="./app.js?v=knowledge-notion-30"></script>
+    <script type="module" src="./app.js?v=knowledge-notion-31"></script>
   </body>
 </html>
