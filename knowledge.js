@@ -751,7 +751,14 @@ export function setActiveKbId(kbId) {
 }
 
 function knowledgeBases() {
-  return knowledgePages().filter((p) => !p.data?.parentId);
+  return knowledgePages()
+    .filter((p) => !p.data?.parentId)
+    .sort((a, b) => {
+      const pa = a.data?.pinned ? 1 : 0;
+      const pb = b.data?.pinned ? 1 : 0;
+      if (pa !== pb) return pb - pa;
+      return Number(a.data?.sortOrder ?? 0) - Number(b.data?.sortOrder ?? 0);
+    });
 }
 
 function getRootKbId(pageId) {
@@ -869,10 +876,10 @@ function renderTreeNodes(parentId = "", depth = 0) {
 }
 
 function renderFavoritesSection() {
-  const favs = knowledgePages().filter((p) => p.data?.favorite);
+  const favs = knowledgePages().filter((p) => p.data?.favorite && (!kbState.activeKbId || getRootKbId(p.id) === kbState.activeKbId));
   if (!favs.length) return "";
   return `<div class="kb-side-section">
-    <button type="button" class="kb-side-heading" data-kb-toggle-favs><span>${kbState.favoritesOpen ? "▾" : "▸"} 收藏</span><small>${favs.length}</small></button>
+    <button type="button" class="kb-side-heading" data-kb-toggle-favs><span>${kbState.favoritesOpen ? "▾" : "▸"} 库内收藏</span><small>${favs.length}</small></button>
     ${kbState.favoritesOpen ? `<div class="kb-fav-list">${favs.map((page) => `<button type="button" class="kb-tree-link kb-fav-item${!kbState.showHome && kbState.activePageId === page.id ? " active" : ""}" data-kb-open="${esc(page.id)}"><span class="kb-tree-emoji">${esc(page.data?.emoji || "📄")}</span><span class="kb-tree-title">${esc(page.title || "无标题页面")}</span></button>`).join("")}</div>` : ""}
   </div>`;
 }
@@ -925,8 +932,8 @@ function renderDashboard() {
       ${recentList.length ? `<div class="kb-recent-grid">${recentList.map((page) => `<button type="button" class="kb-recent-card" data-kb-open="${esc(page.id)}">
         <div class="kb-recent-cover" style="${page.data?.cover && KB_COVERS[page.data.cover]?.css ? `background:${KB_COVERS[page.data.cover].css}` : ""}"></div>
         <div class="kb-recent-body">
+          <div class="kb-recent-crumb">${esc(formatCommandBreadcrumb(page, null))}</div>
           <div class="kb-recent-title"><span>${esc(page.data?.emoji || "📄")}</span><strong>${esc(page.title || "无标题页面")}</strong></div>
-          <p>${esc(blocksToPlainText(ensureKnowledgeBlocks(page)).slice(0, 90) || "空白页面")}</p>
           <small>${kbCtx.shortDate(page.updatedAt)}</small>
         </div>
       </button>`).join("")}</div>` : `<div class="kb-tree-empty">暂无匹配的文档</div>`}
@@ -939,13 +946,18 @@ function renderDashboard() {
       </div>
       ${bases.length ? `<div class="kb-bases-grid">${bases.map((kb) => {
         const docCount = countKbDescendants(kb.id) + 1;
-        return `<button type="button" class="kb-base-card" data-kb-enter-kb="${esc(kb.id)}">
+        const pinned = Boolean(kb.data?.pinned);
+        const desc = (kb.data?.description || "").trim();
+        return `<div class="kb-base-card${pinned ? " is-pinned" : ""}" role="button" tabindex="0" draggable="true" data-kb-base-id="${esc(kb.id)}" data-kb-enter-kb="${esc(kb.id)}">
+          <button type="button" class="kb-base-more-btn" data-kb-base-menu="${esc(kb.id)}" title="知识库操作" aria-label="知识库操作">···</button>
           <div class="kb-base-card-top">
             <span class="kb-base-icon">${esc(kb.data?.emoji || "▤")}</span>
             <span class="kb-base-title">${esc(kb.title || "未命名知识库")}</span>
           </div>
+          ${pinned ? `<span class="kb-base-pin-badge">📌 置顶</span>` : ""}
+          ${desc ? `<p class="kb-base-desc">${esc(desc)}</p>` : ""}
           <div class="kb-base-meta"><span>共 ${docCount} 篇文档</span><span>${kbCtx.shortDate(kb.updatedAt)}</span></div>
-        </button>`;
+        </div>`;
       }).join("")}</div>` : `<div class="empty-state"><div class="empty-illustration">▤</div><h3>还没有知识库</h3><p>点击右上角「＋ 新建知识库」创建你的第一个知识库。</p><button type="button" class="button primary" data-kb-new-base>＋ 新建知识库</button></div>`}
     </section>
   </div>`;
@@ -1343,6 +1355,7 @@ export function renderKnowledgeWorkspace() {
       <main class="kb-main">
         <div class="kb-canvas-scroll">${renderDashboard()}</div>
       </main>
+      <div class="kb-floating-menu" id="kb-node-menu" hidden></div>
     </div>`;
   }
 
@@ -1391,12 +1404,14 @@ export function renderKnowledgeWorkspace() {
         </div>
       </div>
       <div class="kb-side-top">
-        <button type="button" class="kb-side-btn" data-kb-open-cmd><span>⌕ 快速搜索</span><kbd>⌘K</kbd></button>
+        <div class="kb-side-top-row">
+          <button type="button" class="kb-side-btn" data-kb-open-cmd><span>⌕ 快速搜索</span><kbd>⌘K</kbd></button>
+          <button type="button" class="kb-side-icon-btn${kbState.selectedTag ? " active" : ""}" data-kb-tag-filter-btn title="按标签筛选">🏷</button>
+        </div>
         <button type="button" class="kb-side-btn${kbState.activePageId === kbState.activeKbId ? " active" : ""}" data-kb-open="${esc(kbState.activeKbId)}"><span>${esc(currentKb?.data?.emoji || "▤")} 知识库首页 / 简介</span></button>
       </div>
       <div class="kb-side-scroll">
         ${renderFavoritesSection()}
-        ${renderTagFilterSection()}
         <div class="kb-side-section">
           <div class="kb-side-heading"><span>文档目录</span><button type="button" class="kb-side-add-inline" data-kb-new-root title="新建文档">＋</button></div>
           <div class="kb-tree" id="kb-tree">${treeHtml || `<div class="kb-tree-empty">暂无子文档</div>`}</div>
@@ -2534,9 +2549,165 @@ export function bindKnowledgeWorkspace() {
     kbState.mobileTab = "editor";
     kbCtx.render();
   }));
-  workspace.querySelectorAll("[data-kb-enter-kb]").forEach((btn) => btn.addEventListener("click", () => {
-    enterKnowledgeBase(btn.dataset.kbEnterKb);
+  workspace.querySelectorAll("[data-kb-enter-kb]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      if (e.target.closest("[data-kb-base-menu]")) return;
+      enterKnowledgeBase(btn.dataset.kbEnterKb);
+    });
+    btn.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        enterKnowledgeBase(btn.dataset.kbEnterKb);
+      }
+    });
+  });
+
+  // 知识库首页卡片拖拽排序（置顶组与普通组各自独立排序）
+  let draggedBaseId = "";
+  workspace.querySelectorAll(".kb-base-card[data-kb-base-id]").forEach((card) => {
+    card.addEventListener("dragstart", (e) => {
+      draggedBaseId = card.dataset.kbBaseId;
+      e.dataTransfer?.setData("text/plain", draggedBaseId);
+    });
+    card.addEventListener("dragover", (e) => {
+      if (!draggedBaseId || draggedBaseId === card.dataset.kbBaseId) return;
+      const src = findPage(draggedBaseId);
+      const dst = findPage(card.dataset.kbBaseId);
+      if (!src || !dst || Boolean(src.data?.pinned) !== Boolean(dst.data?.pinned)) return;
+      e.preventDefault();
+      card.classList.add("kb-base-drop");
+    });
+    card.addEventListener("dragleave", () => card.classList.remove("kb-base-drop"));
+    card.addEventListener("drop", (e) => {
+      e.preventDefault();
+      card.classList.remove("kb-base-drop");
+      if (!draggedBaseId || draggedBaseId === card.dataset.kbBaseId) return;
+      const src = findPage(draggedBaseId);
+      const dst = findPage(card.dataset.kbBaseId);
+      draggedBaseId = "";
+      if (!src || !dst || Boolean(src.data?.pinned) !== Boolean(dst.data?.pinned)) return;
+      const sameGroup = knowledgeBases().filter((b) => Boolean(b.data?.pinned) === Boolean(src.data?.pinned));
+      const fromIdx = sameGroup.findIndex((b) => b.id === src.id);
+      const toIdx = sameGroup.findIndex((b) => b.id === dst.id);
+      if (fromIdx < 0 || toIdx < 0) return;
+      sameGroup.splice(fromIdx, 1);
+      sameGroup.splice(toIdx, 0, src);
+      sameGroup.forEach((b, idx) => {
+        b.data = { ...(b.data || {}), sortOrder: idx };
+        savePage(b, { immediate: true });
+      });
+      kbCtx.render();
+    });
+  });
+
+  // 知识库卡片右上角菜单（置顶、编辑信息、导出备份、二次确认删除）
+  workspace.querySelectorAll("[data-kb-base-menu]").forEach((btn) => btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const kb = findPage(btn.dataset.kbBaseMenu);
+    const menu = document.querySelector("#kb-node-menu");
+    if (!kb || !menu) return;
+    const rect = btn.getBoundingClientRect();
+    menu.style.left = `${Math.max(12, Math.min(window.innerWidth - 210, rect.right - 190))}px`;
+    menu.style.top = `${Math.min(window.innerHeight - 220, rect.bottom + 6)}px`;
+    const pinned = Boolean(kb.data?.pinned);
+    menu.innerHTML = `
+      <button type="button" class="kb-menu-item" data-kb-bm="pin">${pinned ? "取消置顶" : "📌 置顶知识库"}</button>
+      <button type="button" class="kb-menu-item" data-kb-bm="edit">✎ 编辑信息（名称/图标/简介）</button>
+      <button type="button" class="kb-menu-item" data-kb-bm="export">⇩ 导出全库备份</button>
+      <button type="button" class="kb-menu-item danger" data-kb-bm="delete">⌫ 删除知识库</button>
+    `;
+    menu.hidden = false;
+    menu.querySelectorAll("[data-kb-bm]").forEach((item) => {
+      item.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const act = item.dataset.kbBm;
+        if (act === "pin") {
+          menu.hidden = true;
+          const nextPinned = !pinned;
+          const groupLen = knowledgeBases().filter((b) => Boolean(b.data?.pinned) === nextPinned).length;
+          kb.data = { ...(kb.data || {}), pinned: nextPinned, sortOrder: nextPinned ? 0 : groupLen };
+          savePage(kb, { immediate: true });
+          kbCtx.render();
+          kbCtx.showToast(nextPinned ? "已置顶知识库" : "已取消置顶");
+        } else if (act === "edit") {
+          menu.innerHTML = `<form class="kb-menu-tag-form" style="flex-direction:column;gap:6px;padding:6px" data-kb-bedit-form>
+            <div style="display:flex;gap:6px">
+              <input type="text" maxlength="4" style="width:44px;text-align:center" value="${esc(kb.data?.emoji || "▤")}" data-kb-be-emoji placeholder="图标" />
+              <input type="text" maxlength="60" value="${esc(kb.title || "")}" data-kb-be-title placeholder="知识库名称" />
+            </div>
+            <input type="text" maxlength="120" value="${esc(kb.data?.description || "")}" data-kb-be-desc placeholder="一句话简介（可选）" />
+            <button type="submit">保存信息</button>
+          </form>`;
+          menu.querySelector("[data-kb-be-title]")?.focus();
+          menu.querySelector("[data-kb-bedit-form]")?.addEventListener("submit", (fe) => {
+            fe.preventDefault();
+            fe.stopPropagation();
+            const nextTitle = (menu.querySelector("[data-kb-be-title]")?.value || "").trim() || "未命名知识库";
+            const nextEmoji = (menu.querySelector("[data-kb-be-emoji]")?.value || "").trim() || "▤";
+            const nextDesc = (menu.querySelector("[data-kb-be-desc]")?.value || "").trim();
+            kb.title = nextTitle;
+            kb.data = { ...(kb.data || {}), emoji: nextEmoji, description: nextDesc };
+            savePage(kb, { immediate: true });
+            menu.hidden = true;
+            kbCtx.render();
+            kbCtx.showToast("已更新知识库信息");
+          });
+        } else if (act === "export") {
+          menu.hidden = true;
+          const allDocs = knowledgePages().filter((p) => p.id === kb.id || getRootKbId(p.id) === kb.id);
+          const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), kbId: kb.id, title: kb.title, pages: allDocs }, null, 2)], { type: "application/json" });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = `${(kb.title || "knowledge-base").replace(/[\\/:*?"<>|]/g, "_")}-backup.json`;
+          a.click();
+          URL.revokeObjectURL(url);
+          kbCtx.showToast(`已导出「${kb.title || "知识库"}」（${allDocs.length} 篇）`);
+        } else if (act === "delete") {
+          const docCount = countKbDescendants(kb.id) + 1;
+          menu.innerHTML = `<div class="kb-menu-label">确认删除「${esc(kb.title || "知识库")}」（含 ${docCount} 篇）？</div>
+            <button type="button" class="kb-menu-item danger" data-kb-bm-confirm>确认移入回收站</button>
+            <button type="button" class="kb-menu-item" data-kb-bm-cancel>取消</button>`;
+          menu.querySelector("[data-kb-bm-cancel]")?.addEventListener("click", (ce) => { ce.stopPropagation(); menu.hidden = true; });
+          menu.querySelector("[data-kb-bm-confirm]")?.addEventListener("click", (ce) => {
+            ce.stopPropagation();
+            menu.hidden = true;
+            trashKnowledgePage(kb.id);
+          });
+        }
+      });
+    });
   }));
+
+  // 侧栏标签筛选图标浮层
+  workspace.querySelector("[data-kb-tag-filter-btn]")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const menu = document.querySelector("#kb-node-menu");
+    if (!menu) return;
+    const tags = allKnowledgeTags();
+    const rect = e.currentTarget.getBoundingClientRect();
+    menu.style.left = `${Math.max(12, Math.min(window.innerWidth - 200, rect.left - 120))}px`;
+    menu.style.top = `${Math.min(window.innerHeight - 240, rect.bottom + 6)}px`;
+    menu.innerHTML = `<div class="kb-menu-label">按标签筛选</div>`
+      + (kbState.selectedTag ? `<button type="button" class="kb-menu-item" data-kb-clear-tag>清除当前筛选 (#${esc(kbState.selectedTag)})</button>` : "")
+      + (tags.length
+        ? tags.map(([tag, count]) => `<button type="button" class="kb-menu-item${kbState.selectedTag === tag ? " active" : ""}" data-kb-filter-tag="${esc(tag)}"><span># ${esc(tag)}</span><small>${count}</small></button>`).join("")
+        : `<div class="kb-menu-label">暂无标签</div>`);
+    menu.hidden = false;
+    menu.querySelectorAll("[data-kb-filter-tag]").forEach((btn) => btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      menu.hidden = true;
+      kbState.selectedTag = kbState.selectedTag === btn.dataset.kbFilterTag ? "" : btn.dataset.kbFilterTag;
+      setActiveKbId(null);
+      kbCtx.render();
+    }));
+    menu.querySelector("[data-kb-clear-tag]")?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      menu.hidden = true;
+      kbState.selectedTag = "";
+      kbCtx.render();
+    });
+  });
   workspace.querySelectorAll("[data-kb-new-base]").forEach((btn) => btn.addEventListener("click", () => {
     void createKnowledgePage({ parentId: "", title: "新建知识库", emoji: "📚", enterKb: true });
   }));
