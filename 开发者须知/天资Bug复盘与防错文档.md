@@ -103,12 +103,13 @@
 #### （7）【重点标注】Edge 浏览器剪贴板竞争与原生事件放行（问题 20、22、23）
 - **原因**：
   1. 在 `copy` / `cut` 事件中**同时**调用同步 `event.clipboardData.setData(...)` 和异步 `navigator.clipboard.write(...)`（`writeRichClipboard`），会导致 Edge 下异步剪贴板写入与同步写入竞争、甚至在权限/手势受限时覆写或清空系统剪贴板；
-  2. 对单块行内普通复制放行原生 `copy` 时若忘记同步设置 `copyEventHandled = true`，`keydown` 中的 `setTimeout` 兜底逻辑会误判为“未触发 copy”并再次调用 `writeRichClipboard()`，导致 Edge 下连站内复制也被破坏。
+  2. 对单块行内普通复制放行原生 `copy` 时若忘记同步设置 `copyEventHandled = true`，`keydown` 中的 `setTimeout` 兜底逻辑会误判为“未触发 copy”并再次调用 `writeRichClipboard()`，导致 Edge 下连站内复制也被破坏；
+  3. **刷新标签页仍无效、重启后恢复的原因**：前期异步竞争或 Edge 剪贴板写入异常会造成 **Edge 浏览器主进程剪贴板句柄（`ui::ClipboardWin`）或 Windows 系统剪贴板服务链（`cbdhsvc`）卡死在异常状态**——此时即使强刷页面加载到最新版 `knowledge-notion-37`，站内因走 `internalClipboard` 仍可粘贴，但浏览器进程无法把数据真正写入 Windows 系统剪贴板；只有重启 Edge / 系统才会重置该剪贴板句柄并恢复外部粘贴。
 - **防错**：
   - `document` 级 `copy` 监听器只要命中知识库选区，无论是否拦截都要第一时间置 `copyEventHandled = true`；
   - 单块行内普通复制（`!payload.isMultiBlock`）不调用 `event.preventDefault()`，完全交由浏览器原生写入系统剪贴板；
   - `copy` / `cut` 事件处理内部仅使用同步 `event.clipboardData.setData("text/plain", ...)`（先写纯文本确保外部软件可读）+ `setData("text/html", ...)`，绝不在同一次 `copy`/`cut` 事件里并发调用异步 `navigator.clipboard.write`；
-  - `internalClipboard`（内存剪贴板）仅用于站内 `paste` 时补充被 Edge 剥离的 `data-kb-*` 结构信息。
+  - `internalClipboard`（内存剪贴板）仅用于站内 `paste` 时补充被 Edge 剥离的 `data-kb-*` 结构信息；若验证剪贴板修复前曾触发过 Edge 剪贴板锁死，需彻底关闭并重启 Edge 进程（而非仅刷新标签页）。
 
 ---
 
