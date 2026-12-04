@@ -38,8 +38,10 @@ const KB_SLASH_COMMANDS = [
 ];
 
 const kbState = {
+  activeKbId: null,
   activePageId: "",
   showHome: false,
+  homeSearchQuery: "",
   selectedTag: "",
   mobileTab: "editor", // "tree" | "editor"
   collapsedNodes: new Set(),
@@ -47,7 +49,7 @@ const kbState = {
   backlinksOpen: false,
   tagsOpen: false,
   sidebarCollapsed: localStorage.getItem(KB_SIDEBAR_COLLAPSED_KEY) === "true",
-  sidebarWidth: Math.min(420, Math.max(200, Number(localStorage.getItem(KB_SIDEBAR_WIDTH_KEY) || 240))),
+  sidebarWidth: Math.min(420, Math.max(200, Number(localStorage.getItem(KB_SIDEBAR_WIDTH_KEY) || 250))),
   saveTimer: 0,
   slash: null, // { blockId, paneId, query, activeIndex }
   linkPicker: null, // { blockId, paneId, query, activeIndex }
@@ -725,9 +727,58 @@ function savePage(entry, { immediate = false } = {}) {
   }
 }
 
-export async function createKnowledgePage({ parentId = "", title = "无标题页面", emoji = "📄", blocks = null, focusTitle = true, newTab = false } = {}) {
+export function getActiveKbId() {
+  return kbState.activeKbId || null;
+}
+
+export function setActiveKbId(kbId) {
+  kbState.activeKbId = kbId || null;
+  if (!kbState.activeKbId) kbState.selectedPages.clear();
+}
+
+function knowledgeBases() {
+  return knowledgePages().filter((p) => !p.data?.parentId);
+}
+
+function getRootKbId(pageId) {
+  let cur = findPage(pageId);
+  const seen = new Set();
+  while (cur && cur.data?.parentId && !seen.has(cur.id)) {
+    seen.add(cur.id);
+    const parent = findPage(cur.data.parentId);
+    if (!parent || parent.data?.trashedAt) break;
+    cur = parent;
+  }
+  return cur?.id || null;
+}
+
+function countKbDescendants(kbId) {
+  let total = 0;
+  const walk = (pid) => {
+    for (const child of childrenOf(pid)) {
+      total += 1;
+      walk(child.id);
+    }
+  };
+  walk(kbId);
+  return total;
+}
+
+function enterKnowledgeBase(kbId, targetPageId = "") {
+  const kb = findPage(kbId);
+  if (!kb || kb.data?.trashedAt) return;
+  kbState.activeKbId = kb.id;
+  kbState.showHome = false;
+  kbState.selectedTag = "";
+  kbState.selectedPages.clear();
+  const initialPageId = targetPageId || childrenOf(kb.id)[0]?.id || kb.id;
+  openPageInPane(initialPageId);
+}
+
+export async function createKnowledgePage({ parentId = "", title = "无标题页面", emoji = "📄", blocks = null, focusTitle = true, newTab = false, enterKb = false } = {}) {
+  const effectiveParentId = enterKb ? "" : (parentId || kbState.activeKbId || "");
   const now = new Date().toISOString();
-  const siblings = childrenOf(parentId);
+  const siblings = childrenOf(effectiveParentId);
   const entry = {
     id: crypto.randomUUID(),
     kind: "knowledge",
@@ -735,7 +786,7 @@ export async function createKnowledgePage({ parentId = "", title = "无标题页
     content: "",
     tags: [],
     data: {
-      parentId,
+      parentId: effectiveParentId,
       sortOrder: siblings.length,
       emoji,
       cover: "",
@@ -749,7 +800,11 @@ export async function createKnowledgePage({ parentId = "", title = "无标题页
   };
   entry.content = blocksToPlainText(entry.data.blocks);
   kbCtx.getEntries().unshift(entry);
-  if (parentId) kbState.collapsedNodes.delete(parentId);
+  if (effectiveParentId) kbState.collapsedNodes.delete(effectiveParentId);
+  if (enterKb || !kbState.activeKbId) {
+    kbState.activeKbId = getRootKbId(entry.id) || entry.id;
+  }
+  kbState.showHome = false;
   kbCtx.markPendingSync?.(entry.id);
   kbCtx.persistLocal();
   openPageInPane(entry.id, { newTab });
@@ -764,6 +819,9 @@ export async function createKnowledgePage({ parentId = "", title = "无标题页
 }
 
 export function openKnowledgePage(id, options = {}) {
+  const rootKb = getRootKbId(id);
+  if (rootKb) kbState.activeKbId = rootKb;
+  kbState.showHome = false;
   openPageInPane(id, options);
 }
 
@@ -815,28 +873,67 @@ function renderTagFilterSection() {
 }
 
 function renderDashboard() {
-  const recent = getRecentPages(6);
+  const q = kbState.homeSearchQuery.trim().toLowerCase();
+  const allBases = knowledgeBases();
+  const bases = q
+    ? allBases.filter((kb) => `${kb.title} ${kb.content}`.toLowerCase().includes(q))
+    : allBases;
+  const recentPool = q
+    ? knowledgePages().filter((p) => `${p.title} ${p.content} ${(p.tags || []).join(" ")}`.toLowerCase().includes(q)).slice(0, 6)
+    : getRecentPages(6);
   const tagFiltered = kbState.selectedTag
     ? knowledgePages().filter((p) => (p.tags || []).includes(kbState.selectedTag))
     : null;
-  const list = tagFiltered || recent;
-  const heading = tagFiltered ? `标签：${esc(kbState.selectedTag)}` : "最近访问";
+  const recentList = tagFiltered || recentPool;
+  const trashCount = trashedKnowledgePages().length;
+
   return `<div class="kb-dashboard">
     <div class="kb-dashboard-head">
-      <div><h2>${heading}</h2><p>${tagFiltered ? `共 ${list.length} 篇相关页面` : "最近打开或编辑的知识页面"}</p></div>
+      <div><h2>知识库</h2><p>选择一个知识库进入单库聚焦模式，或从最近访问继续写作</p></div>
       <div class="kb-dashboard-actions">
         ${tagFiltered ? `<button type="button" class="button quiet" data-kb-clear-tag>清除筛选</button>` : ""}
-        <button type="button" class="button primary" data-kb-new-root>＋ 快速新建</button>
+        <button type="button" class="button quiet" data-kb-open-trash>⌫ 回收站${trashCount ? ` (${trashCount})` : ""}</button>
+        <button type="button" class="button primary" data-kb-new-base>＋ 新建知识库</button>
       </div>
     </div>
-    ${list.length ? `<div class="kb-recent-grid">${list.map((page) => `<button type="button" class="kb-recent-card" data-kb-open="${esc(page.id)}">
-      <div class="kb-recent-cover" style="${page.data?.cover && KB_COVERS[page.data.cover]?.css ? `background:${KB_COVERS[page.data.cover].css}` : ""}"></div>
-      <div class="kb-recent-body">
-        <div class="kb-recent-title"><span>${esc(page.data?.emoji || "📄")}</span><strong>${esc(page.title || "无标题页面")}</strong></div>
-        <p>${esc(blocksToPlainText(ensureKnowledgeBlocks(page)).slice(0, 90) || "空白页面")}</p>
-        <small>${kbCtx.shortDate(page.updatedAt)}</small>
+
+    <div class="kb-home-search">
+      <span>⌕</span>
+      <input id="kb-home-search-input" type="search" value="${esc(kbState.homeSearchQuery)}" placeholder="搜索全部知识库与文档…" aria-label="搜索全部知识库" />
+      <kbd data-kb-open-cmd title="打开快速跳转">⌘K</kbd>
+    </div>
+
+    <section class="kb-home-section">
+      <div class="kb-home-section-head">
+        <h3>${tagFiltered ? `标签：${esc(kbState.selectedTag)}` : (q ? "匹配的文档" : "最近访问")}</h3>
+        <small>${recentList.length} 篇</small>
       </div>
-    </button>`).join("")}</div>` : `<div class="empty-state"><div class="empty-illustration">▤</div><h3>还没有知识页面</h3><p>像 Notion 一样用块级结构沉淀你的思考，支持无限嵌套与双向链接。</p><button type="button" class="button primary" data-kb-new-root>创建第一篇页面 <span>↗</span></button></div>`}
+      ${recentList.length ? `<div class="kb-recent-grid">${recentList.map((page) => `<button type="button" class="kb-recent-card" data-kb-open="${esc(page.id)}">
+        <div class="kb-recent-cover" style="${page.data?.cover && KB_COVERS[page.data.cover]?.css ? `background:${KB_COVERS[page.data.cover].css}` : ""}"></div>
+        <div class="kb-recent-body">
+          <div class="kb-recent-title"><span>${esc(page.data?.emoji || "📄")}</span><strong>${esc(page.title || "无标题页面")}</strong></div>
+          <p>${esc(blocksToPlainText(ensureKnowledgeBlocks(page)).slice(0, 90) || "空白页面")}</p>
+          <small>${kbCtx.shortDate(page.updatedAt)}</small>
+        </div>
+      </button>`).join("")}</div>` : `<div class="kb-tree-empty">暂无匹配的文档</div>`}
+    </section>
+
+    <section class="kb-home-section">
+      <div class="kb-home-section-head">
+        <h3>全部知识库</h3>
+        <small>${bases.length} 个</small>
+      </div>
+      ${bases.length ? `<div class="kb-bases-grid">${bases.map((kb) => {
+        const docCount = countKbDescendants(kb.id) + 1;
+        return `<button type="button" class="kb-base-card" data-kb-enter-kb="${esc(kb.id)}">
+          <div class="kb-base-card-top">
+            <span class="kb-base-icon">${esc(kb.data?.emoji || "▤")}</span>
+            <span class="kb-base-title">${esc(kb.title || "未命名知识库")}</span>
+          </div>
+          <div class="kb-base-meta"><span>共 ${docCount} 篇文档</span><span>${kbCtx.shortDate(kb.updatedAt)}</span></div>
+        </button>`;
+      }).join("")}</div>` : `<div class="empty-state"><div class="empty-illustration">▤</div><h3>还没有知识库</h3><p>点击右上角「＋ 新建知识库」创建你的第一个知识库。</p><button type="button" class="button primary" data-kb-new-base>＋ 新建知识库</button></div>`}
+    </section>
   </div>`;
 }
 
@@ -1220,26 +1317,43 @@ function renderSplitNode(node, totalPanes, isBottomRight = true) {
 }
 
 export function renderKnowledgeWorkspace() {
-  const pages = knowledgePages();
-  if (kbState.selectedTag) kbState.showHome = true;
-  let activePage = kbState.activePageId ? findPage(kbState.activePageId) : null;
-  if (activePage?.data?.trashedAt) activePage = null;
-  if (!kbState.showHome && !activePage && pages.length) {
-    activePage = getRecentPages(1)[0] || pages[0];
-    kbState.activePageId = activePage.id;
+  if (kbState.activeKbId) {
+    const kb = findPage(kbState.activeKbId);
+    if (!kb || kb.data?.trashedAt) kbState.activeKbId = null;
   }
-  if (!activePage && !kbState.showHome) kbState.showHome = true;
+
+  // 状态 2：知识库首页 / 全局模式（activeSpaceModule === 'kb' && activeKbId === null）
+  if (!kbState.activeKbId) {
+    window.__tianziKbActivePageId = "";
+    return `<div class="kb-workspace is-kb-home" id="kb-workspace" data-kb-mobile-tab="editor">
+      <main class="kb-main">
+        <div class="kb-canvas-scroll">${renderDashboard()}</div>
+      </main>
+    </div>`;
+  }
+
+  // 状态 3：单库聚焦模式（activeSpaceModule === 'kb' && activeKbId !== null）
+  const currentKb = findPage(kbState.activeKbId);
+  const allBases = knowledgeBases();
+  const pages = knowledgePages();
+  let activePage = kbState.activePageId ? findPage(kbState.activePageId) : null;
+  if (activePage?.data?.trashedAt || (activePage && getRootKbId(activePage.id) !== kbState.activeKbId)) activePage = null;
+  if (!activePage) {
+    activePage = childrenOf(kbState.activeKbId)[0] || currentKb;
+    kbState.activePageId = activePage?.id || "";
+  }
+  kbState.showHome = false;
 
   const layout = ensureSplitLayout(activePage?.id || "");
   const panes = collectPanes(layout);
   const activePane = findPane(kbState.activePaneId) || panes[0];
-  if (activePane && !kbState.showHome) {
+  if (activePane) {
     kbState.activePageId = activePane.activeTabId || activePage?.id || "";
   }
-  window.__tianziKbActivePageId = kbState.showHome ? "" : (kbState.activePageId || "");
+  window.__tianziKbActivePageId = kbState.activePageId || "";
 
   const trashCount = trashedKnowledgePages().length;
-  const treeHtml = renderTreeNodes("");
+  const treeHtml = renderTreeNodes(kbState.activeKbId, 0);
 
   return `<div class="kb-workspace${kbState.sidebarCollapsed ? " is-collapsed" : ""}" id="kb-workspace" data-kb-mobile-tab="${kbState.mobileTab}" style="--kb-sidebar-width:${kbState.sidebarWidth}px">
     <div class="kb-mobile-tabs">
@@ -1247,16 +1361,31 @@ export function renderKnowledgeWorkspace() {
       <button type="button" class="${kbState.mobileTab === "editor" ? "active" : ""}" data-kb-mobile-switch="editor">正文</button>
     </div>
     <aside class="kb-sidebar" id="kb-sidebar">
+      <div class="kb-focus-header">
+        <button type="button" class="kb-back-home-btn" data-kb-back-home title="返回知识库首页">← 知识库</button>
+        <span class="kb-focus-sep">/</span>
+        <div class="kb-switcher-wrap">
+          <button type="button" class="kb-switcher-btn" data-kb-switcher aria-expanded="false" title="切换知识库">
+            <span class="kb-switcher-emoji">${esc(currentKb?.data?.emoji || "▤")}</span>
+            <span class="kb-switcher-name">${esc(currentKb?.title || "未命名知识库")}</span>
+            <span class="kb-switcher-caret">⌄</span>
+          </button>
+          <div class="kb-popover-menu kb-switcher-menu" hidden>
+            <div class="kb-menu-label">切换知识库</div>
+            ${allBases.map((kb) => `<button type="button" class="kb-menu-item${kb.id === currentKb?.id ? " active" : ""}" data-kb-switch-id="${esc(kb.id)}"><span>${esc(kb.data?.emoji || "▤")} ${esc(kb.title || "未命名知识库")}</span>${kb.id === currentKb?.id ? "<small>✓</small>" : ""}</button>`).join("")}
+          </div>
+        </div>
+      </div>
       <div class="kb-side-top">
         <button type="button" class="kb-side-btn" data-kb-open-cmd><span>⌕ 快速搜索</span><kbd>⌘K</kbd></button>
-        <button type="button" class="kb-side-btn${kbState.showHome && !kbState.selectedTag ? " active" : ""}" data-kb-go-home><span>⌂ 主页 / 最近访问</span></button>
+        <button type="button" class="kb-side-btn${kbState.activePageId === kbState.activeKbId ? " active" : ""}" data-kb-open="${esc(kbState.activeKbId)}"><span>${esc(currentKb?.data?.emoji || "▤")} 知识库首页 / 简介</span></button>
       </div>
       <div class="kb-side-scroll">
         ${renderFavoritesSection()}
         ${renderTagFilterSection()}
         <div class="kb-side-section">
-          <div class="kb-side-heading"><span>页面目录</span><button type="button" class="kb-side-add-inline" data-kb-new-root title="新建根页面">＋</button></div>
-          <div class="kb-tree" id="kb-tree">${treeHtml || `<div class="kb-tree-empty">暂无页面</div>`}</div>
+          <div class="kb-side-heading"><span>文档目录</span><button type="button" class="kb-side-add-inline" data-kb-new-root title="新建文档">＋</button></div>
+          <div class="kb-tree" id="kb-tree">${treeHtml || `<div class="kb-tree-empty">暂无子文档</div>`}</div>
         </div>
       </div>
       <div class="kb-multi-bar" id="kb-multi-bar" ${kbState.selectedPages.size >= 2 ? "" : "hidden"}>
@@ -1673,6 +1802,7 @@ export function bindKnowledgeWorkspace() {
       if (!event.target.closest(".kb-block-menu") && !event.target.closest("[data-kb-block-menu]")) { document.querySelectorAll(".kb-block-menu").forEach((m) => { m.hidden = true; }); }
       if (!event.target.closest("#kb-node-menu") && !event.target.closest("[data-kb-node-menu]")) { const m = document.querySelector("#kb-node-menu"); if (m) m.hidden = true; }
       if (!event.target.closest(".kb-page-menu-wrap")) { document.querySelectorAll(".kb-page-menu").forEach((m) => { m.hidden = true; }); }
+      if (!event.target.closest(".kb-switcher-wrap")) { document.querySelectorAll(".kb-switcher-menu").forEach((m) => { m.hidden = true; }); }
     });
     // 解析当前选区跨越的块范围（兼容选区边界落在 #kb-blocks 或非编辑块上的情况）
     const getSelectionBlockSpan = (range, blocksRoot, blocks) => {
@@ -2297,16 +2427,51 @@ export function bindKnowledgeWorkspace() {
     });
   });
 
-  // Sidebar actions
+  // Sidebar & Knowledge Base Home actions
   workspace.querySelectorAll("[data-kb-open-cmd]").forEach((btn) => btn.addEventListener("click", openCommandPalette));
-  workspace.querySelectorAll("[data-kb-go-home]").forEach((btn) => btn.addEventListener("click", () => { kbState.showHome = true; kbState.selectedTag = ""; kbState.mobileTab = "editor"; kbCtx.render(); }));
+  workspace.querySelectorAll("[data-kb-back-home], [data-kb-go-home]").forEach((btn) => btn.addEventListener("click", () => {
+    setActiveKbId(null);
+    kbState.selectedTag = "";
+    kbState.mobileTab = "editor";
+    kbCtx.render();
+  }));
+  workspace.querySelectorAll("[data-kb-enter-kb]").forEach((btn) => btn.addEventListener("click", () => {
+    enterKnowledgeBase(btn.dataset.kbEnterKb);
+  }));
+  workspace.querySelectorAll("[data-kb-new-base]").forEach((btn) => btn.addEventListener("click", () => {
+    void createKnowledgePage({ parentId: "", title: "新建知识库", emoji: "📚", enterKb: true });
+  }));
+  const switcherBtn = workspace.querySelector("[data-kb-switcher]");
+  const switcherMenu = workspace.querySelector(".kb-switcher-menu");
+  switcherBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (!switcherMenu) return;
+    const nextHidden = !switcherMenu.hidden;
+    switcherMenu.hidden = nextHidden;
+    switcherBtn.setAttribute("aria-expanded", String(!nextHidden));
+  });
+  workspace.querySelectorAll("[data-kb-switch-id]").forEach((btn) => btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (switcherMenu) switcherMenu.hidden = true;
+    enterKnowledgeBase(btn.dataset.kbSwitchId);
+  }));
+  workspace.querySelector("#kb-home-search-input")?.addEventListener("input", (e) => {
+    kbState.homeSearchQuery = e.target.value;
+    const caret = e.target.selectionStart ?? kbState.homeSearchQuery.length;
+    kbCtx.render();
+    const nextInput = document.querySelector("#kb-home-search-input");
+    if (nextInput) {
+      nextInput.focus();
+      nextInput.setSelectionRange(caret, caret);
+    }
+  });
   workspace.querySelectorAll("[data-kb-new-root]").forEach((btn) => btn.addEventListener("click", () => { void createKnowledgePage(); }));
   workspace.querySelectorAll("[data-kb-open-trash]").forEach((btn) => btn.addEventListener("click", openKnowledgeTrash));
   workspace.querySelectorAll("[data-kb-collapse-sidebar]").forEach((btn) => btn.addEventListener("click", () => { kbState.sidebarCollapsed = true; localStorage.setItem(KB_SIDEBAR_COLLAPSED_KEY, "true"); kbCtx.render(); }));
   workspace.querySelectorAll("[data-kb-expand-sidebar]").forEach((btn) => btn.addEventListener("click", () => { kbState.sidebarCollapsed = false; localStorage.setItem(KB_SIDEBAR_COLLAPSED_KEY, "false"); kbCtx.render(); }));
   workspace.querySelectorAll("[data-kb-toggle-favs]").forEach((btn) => btn.addEventListener("click", () => { kbState.favoritesOpen = !kbState.favoritesOpen; kbCtx.render(); }));
   workspace.querySelectorAll("[data-kb-toggle-tags]").forEach((btn) => btn.addEventListener("click", () => { kbState.tagsOpen = !kbState.tagsOpen; kbCtx.render(); }));
-  workspace.querySelectorAll("[data-kb-filter-tag]").forEach((btn) => btn.addEventListener("click", () => { kbState.selectedTag = kbState.selectedTag === btn.dataset.kbFilterTag ? "" : btn.dataset.kbFilterTag; kbState.showHome = true; kbState.mobileTab = "editor"; kbCtx.render(); }));
+  workspace.querySelectorAll("[data-kb-filter-tag]").forEach((btn) => btn.addEventListener("click", () => { kbState.selectedTag = kbState.selectedTag === btn.dataset.kbFilterTag ? "" : btn.dataset.kbFilterTag; setActiveKbId(null); kbState.mobileTab = "editor"; kbCtx.render(); }));
   workspace.querySelectorAll("[data-kb-clear-tag]").forEach((btn) => btn.addEventListener("click", () => { kbState.selectedTag = ""; kbCtx.render(); }));
 
   syncTreeMultiSelect(workspace);
@@ -2974,6 +3139,9 @@ export function bindKnowledgeWorkspace() {
       workspace.querySelectorAll(`[data-kb-open="${CSS.escape(page.id)}"] .kb-tree-title, [data-kb-tab="${CSS.escape(page.id)}"] .kb-tab-title`).forEach((el) => {
         el.textContent = page.title || "无标题页面";
       });
+      if (page.id === kbState.activeKbId) {
+        workspace.querySelectorAll(".kb-switcher-name").forEach((el) => { el.textContent = page.title || "未命名知识库"; });
+      }
       syncLinkedPageTitle(page);
       savePage(page);
     });

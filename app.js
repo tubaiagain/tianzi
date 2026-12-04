@@ -7,8 +7,10 @@ import {
   openKnowledgePage,
   openKnowledgeTrash,
   openCommandPalette,
-  blocksToPlainText
-} from "./knowledge.js?v=knowledge-notion-29";
+  blocksToPlainText,
+  getActiveKbId,
+  setActiveKbId
+} from "./knowledge.js?v=knowledge-notion-30";
 
 const APP_WEB_VERSION = "2026.11.30.2";
 const APP_WEB_UPDATED_AT = "2026-11-30 21:28";
@@ -303,6 +305,10 @@ function updateCounts() { for (const [kind] of Object.entries(names)) { if (kind
 function setView(view) {
   const nextView = names[view] ? view : "home";
   if (currentView === "notes" && nextView !== "notes") void flushInlineNoteDraftAsDraft();
+  if (nextView !== "knowledge") {
+    setActiveKbId(null);
+    document.body.classList.remove("kb-space-overlay-open");
+  }
   currentView = nextView;
   document.body.classList.toggle("notes-view", currentView === "notes");
   document.querySelectorAll(".nav-item").forEach((item) => item.classList.toggle("active", item.dataset.view === currentView));
@@ -764,6 +770,7 @@ function renderCollection(kind) {
   return `${pageHeading(names[kind], desc, kind)}${extra}${list.length ? `<div class="entry-list">${list.map(card).join("")}</div>` : empty(kind)}`;
 }
 function render() {
+  document.body.classList.toggle("kb-focus-mode", currentView === "knowledge" && Boolean(getActiveKbId()));
   document.body.classList.toggle("novel-fullscreen", Boolean(activeNovelBookId && novelFullscreen));
   document.body.classList.toggle("mobile-fab-view", ["notes", "knowledge", "skills", "assets", "todos"].includes(currentView) || (currentView === "novels" && !activeNovelBookId));
   updateCounts();
@@ -2443,6 +2450,25 @@ setKnowledgeContext({
   showModal,
   closeModal,
   setView
+});
+
+const edgeHotzone = document.querySelector("#app-edge-hotzone");
+const primarySidebar = document.querySelector("#sidebar");
+let spaceOverlayTimer = 0;
+edgeHotzone?.addEventListener("mouseenter", () => {
+  if (!document.body.classList.contains("kb-focus-mode")) return;
+  clearTimeout(spaceOverlayTimer);
+  document.body.classList.add("kb-space-overlay-open");
+});
+primarySidebar?.addEventListener("mouseenter", () => {
+  clearTimeout(spaceOverlayTimer);
+});
+primarySidebar?.addEventListener("mouseleave", () => {
+  if (!document.body.classList.contains("kb-focus-mode")) return;
+  clearTimeout(spaceOverlayTimer);
+  spaceOverlayTimer = setTimeout(() => {
+    document.body.classList.remove("kb-space-overlay-open");
+  }, 160);
 });
 
 document.body.classList.toggle("notes-view", currentView === "notes");
