@@ -1111,8 +1111,8 @@ function renderEditor(page, pane) {
               ${[["sans", "默认"], ["serif", "衬线"], ["mono", "等宽"]].map(([key, label]) => `<button type="button" class="${(page.data?.font || "sans") === key ? "active" : ""}" data-kb-set-font="${key}">${label}</button>`).join("")}
             </div>
             <button type="button" class="kb-menu-item" data-kb-toggle-width><span>全宽模式</span><small>${page.data?.fullWidth ? "开" : "关"}</small></button>
-            <button type="button" class="kb-menu-item" data-kb-split-pane="${esc(pane.id)}" data-dir="horizontal"><span>向右拆分 (左右分屏)</span></button>
-            <button type="button" class="kb-menu-item" data-kb-split-pane="${esc(pane.id)}" data-dir="vertical"><span>向下拆分 (上下分屏)</span></button>
+            ${knowledgePages().length > 1 ? `<button type="button" class="kb-menu-item" data-kb-split-pane="${esc(pane.id)}" data-dir="horizontal"><span>向右拆分 (左右分屏)</span></button>
+            <button type="button" class="kb-menu-item" data-kb-split-pane="${esc(pane.id)}" data-dir="vertical"><span>向下拆分 (上下分屏)</span></button>` : ""}
             <button type="button" class="kb-menu-item" data-kb-add-child="${esc(page.id)}"><span>新建子页面</span></button>
             <button type="button" class="kb-menu-item" data-kb-duplicate-page="${esc(page.id)}"><span>复制页面</span></button>
             <button type="button" class="kb-menu-item danger" data-kb-trash-page="${esc(page.id)}"><span>移入回收站</span></button>
@@ -1162,7 +1162,7 @@ function renderEditor(page, pane) {
   </div>`;
 }
 
-function renderSplitNode(node, totalPanes) {
+function renderSplitNode(node, totalPanes, isBottomRight = true) {
   if (!node) return "";
   if (node.type === "split" && Array.isArray(node.children) && node.children.length === 2) {
     const dir = node.direction === "vertical" ? "vertical" : "horizontal";
@@ -1173,9 +1173,9 @@ function renderSplitNode(node, totalPanes) {
       ? `grid-template-rows:minmax(0,${pct1}fr) 6px minmax(0,${pct2}fr)`
       : `grid-template-columns:minmax(0,${pct1}fr) 6px minmax(0,${pct2}fr)`;
     return `<div class="kb-split-node is-${dir}" data-kb-split="${esc(node.id)}" style="${track}">
-      ${renderSplitNode(node.children[0], totalPanes)}
+      ${renderSplitNode(node.children[0], totalPanes, false)}
       <div class="kb-split-resizer is-${dir}" data-kb-split-resizer="${esc(node.id)}" data-dir="${dir}" title="拖拽调整分屏比例，双击均分 50%"></div>
-      ${renderSplitNode(node.children[1], totalPanes)}
+      ${renderSplitNode(node.children[1], totalPanes, isBottomRight)}
     </div>`;
   }
 
@@ -1195,7 +1195,7 @@ function renderSplitNode(node, totalPanes) {
     </div>`;
   }).join("");
 
-  return `<section class="kb-pane${isActive ? " is-active-pane" : ""}" data-kb-pane="${esc(node.id)}" data-kb-page-id="${esc(showDashboard ? "" : (page?.id || ""))}">
+  return `<section class="kb-pane${isActive ? " is-active-pane" : ""}${isBottomRight ? " is-bottom-right-pane" : ""}" data-kb-pane="${esc(node.id)}" data-kb-page-id="${esc(showDashboard ? "" : (page?.id || ""))}">
     ${showMultiChrome ? `<div class="kb-tabbar" data-kb-tabbar="${esc(node.id)}">
       <div class="kb-tabs-scroll">${tabsHtml}</div>
       <div class="kb-tabbar-actions">
@@ -2315,7 +2315,11 @@ export function bindKnowledgeWorkspace() {
     const inTree = Boolean(btn.closest("#kb-tree"));
     if (inTree && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
+      btn.blur();
       const clickedId = btn.dataset.kbOpen;
+      if (kbState.selectedPages.size === 0 && kbState.activePageId && kbState.activePageId !== clickedId && workspace.querySelector(`#kb-tree [data-kb-node="${CSS.escape(kbState.activePageId)}"]`)) {
+        kbState.selectedPages.add(kbState.activePageId);
+      }
       if (kbState.selectedPages.has(clickedId)) kbState.selectedPages.delete(clickedId);
       else kbState.selectedPages.add(clickedId);
       kbState.lastSelectedPageId = clickedId;
@@ -2324,6 +2328,7 @@ export function bindKnowledgeWorkspace() {
     }
     if (inTree && e.shiftKey) {
       e.preventDefault();
+      btn.blur();
       const orderedIds = [...workspace.querySelectorAll("#kb-tree [data-kb-node]")].map((n) => n.dataset.kbNode);
       const clickedId = btn.dataset.kbOpen;
       const anchorId = kbState.lastSelectedPageId || kbState.activePageId || orderedIds[0];
@@ -2497,6 +2502,7 @@ export function bindKnowledgeWorkspace() {
   workspace.querySelectorAll("[data-kb-node]").forEach((row) => {
     row.addEventListener("dragstart", (e) => {
       draggedPageId = row.dataset.kbNode;
+      workspace.dataset.kbDragSidebarPageId = draggedPageId;
       e.dataTransfer.setData("text/plain", draggedPageId);
       row.classList.add("is-dragging");
       if (kbState.selectedPages.has(draggedPageId) && kbState.selectedPages.size > 1) {
@@ -2510,6 +2516,9 @@ export function bindKnowledgeWorkspace() {
       }
     });
     row.addEventListener("dragend", () => {
+      workspace.dataset.kbDragSidebarPageId = "";
+      const gOv = workspace.querySelector("#kb-global-drop-overlay");
+      if (gOv) gOv.hidden = true;
       row.classList.remove("is-dragging");
       workspace.querySelectorAll(".kb-drop-inside, .kb-drop-before").forEach((el) => el.classList.remove("kb-drop-inside", "kb-drop-before"));
     });
@@ -2663,13 +2672,15 @@ export function bindKnowledgeWorkspace() {
   const computeDockPreview = (e) => {
     const tabId = workspace.dataset.kbDragTabId;
     const fromPaneId = workspace.dataset.kbDragFromPane;
-    if (!tabId || !fromPaneId || !kbMain) return null;
-    const fromPane = findPane(fromPaneId);
-    if (!fromPane) return null;
+    const sidebarPageId = workspace.dataset.kbDragSidebarPageId;
+    if ((!tabId || !fromPaneId) && !sidebarPageId) return null;
+    if (!kbMain) return null;
+    const fromPane = fromPaneId ? findPane(fromPaneId) : null;
+    if (tabId && !fromPane) return null;
     const mainRect = kbMain.getBoundingClientRect();
     const W = mainRect.width;
     const H = mainRect.height;
-    const isSingleTab = fromPane.tabs.length <= 1;
+    const isSingleTab = fromPane ? fromPane.tabs.length <= 1 : false;
 
     // Tier 1: Outer 24px global edge ring -> Root Split
     const EDGE = 24;
@@ -2680,7 +2691,7 @@ export function bindKnowledgeWorkspace() {
       { zone: "bottom", dist: mainRect.bottom - e.clientY }
     ].filter((d) => d.dist >= 0 && d.dist <= EDGE).sort((a, b) => a.dist - b.dist);
 
-    if (dEdges.length && !(kbState.layout.type === "pane" && isSingleTab)) {
+    if (dEdges.length && !(kbState.layout.type === "pane" && isSingleTab && !sidebarPageId)) {
       const z = dEdges[0].zone;
       const rect = z === "left" ? { left: 0, top: 0, width: W * 0.5, height: H }
         : z === "right" ? { left: W * 0.5, top: 0, width: W * 0.5, height: H }
@@ -2697,10 +2708,10 @@ export function bindKnowledgeWorkspace() {
       });
     if (!paneEl) return null;
     const toPaneId = paneEl.dataset.kbPane;
-    if (toPaneId === fromPaneId && isSingleTab) return null;
+    if (!sidebarPageId && toPaneId === fromPaneId && isSingleTab) return null;
 
     const pRect = paneEl.getBoundingClientRect();
-    let zone = "center";
+    let zone = sidebarPageId ? "right" : "center";
     if (!e.target?.closest?.("[data-kb-tabbar]")) {
       const rx = (e.clientX - pRect.left) / Math.max(1, pRect.width);
       const ry = (e.clientY - pRect.top) / Math.max(1, pRect.height);
@@ -2720,7 +2731,7 @@ export function bindKnowledgeWorkspace() {
       width: pRect.width,
       height: pRect.height
     };
-    if (isSingleTab && toPaneId !== fromPaneId && kbState.layout.type !== "pane") {
+    if (!sidebarPageId && isSingleTab && toPaneId !== fromPaneId && kbState.layout.type !== "pane") {
       const postTree = removePaneFromTree(JSON.parse(JSON.stringify(kbState.layout)), fromPaneId);
       const postRects = computeLayoutRects(postTree, { left: 0, top: 0, width: W, height: H });
       const compensated = postRects.get(toPaneId);
@@ -2737,7 +2748,7 @@ export function bindKnowledgeWorkspace() {
   };
 
   kbMain?.addEventListener("dragover", (e) => {
-    if (!workspace.dataset.kbDragTabId || !globalOverlay) return;
+    if ((!workspace.dataset.kbDragTabId && !workspace.dataset.kbDragSidebarPageId) || !globalOverlay) return;
     const target = computeDockPreview(e);
     if (!target) {
       globalOverlay.hidden = true;
@@ -2764,12 +2775,23 @@ export function bindKnowledgeWorkspace() {
   kbMain?.addEventListener("drop", (e) => {
     const tabId = workspace.dataset.kbDragTabId;
     const fromPane = workspace.dataset.kbDragFromPane;
-    if (!tabId || !fromPane || !globalOverlay) return;
+    const sidebarPageId = workspace.dataset.kbDragSidebarPageId;
+    if ((!tabId || !fromPane) && !sidebarPageId) return;
+    if (!globalOverlay) return;
     const target = computeDockPreview(e) || currentDockTarget;
     globalOverlay.hidden = true;
     currentDockTarget = null;
     if (!target) return;
     e.preventDefault();
+    if (sidebarPageId && !tabId) {
+      workspace.dataset.kbDragSidebarPageId = "";
+      kbState.showHome = false;
+      const toPaneId = target.toPaneId || kbState.activePaneId || collectPanes(kbState.layout)[0]?.id;
+      const splitDir = target.zone === "top" || target.zone === "bottom" ? "vertical" : "horizontal";
+      const insertBefore = target.zone === "left" || target.zone === "top";
+      splitPane(toPaneId, splitDir, { initialPageId: sidebarPageId, insertBefore });
+      return;
+    }
     if (target.kind === "root") {
       const splitDir = target.zone === "top" || target.zone === "bottom" ? "vertical" : "horizontal";
       const insertBefore = target.zone === "left" || target.zone === "top";
