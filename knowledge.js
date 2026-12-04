@@ -840,7 +840,33 @@ function renderDashboard() {
   </div>`;
 }
 
-function renderBlockMarkup(block, index, blocks) {
+const HEADING_LEVEL = { h1: 1, h2: 2, h3: 3 };
+
+function renderBlocksListMarkup(blocks) {
+  let collapsedLevel = 0;
+  return blocks.map((block, index) => {
+    const level = HEADING_LEVEL[block.type] || 0;
+    if (collapsedLevel > 0) {
+      if (level > 0 && level <= collapsedLevel) {
+        collapsedLevel = 0;
+      } else {
+        return "";
+      }
+    }
+    let hiddenCount = 0;
+    if (level > 0 && block.collapsed) {
+      collapsedLevel = level;
+      for (let j = index + 1; j < blocks.length; j += 1) {
+        const nextLevel = HEADING_LEVEL[blocks[j].type] || 0;
+        if (nextLevel > 0 && nextLevel <= level) break;
+        hiddenCount += 1;
+      }
+    }
+    return renderBlockMarkup(block, index, blocks, hiddenCount);
+  }).join("");
+}
+
+function renderBlockMarkup(block, index, blocks, hiddenCount = 0) {
   const indentStyle = block.indent ? `style="margin-left:${Math.min(4, block.indent) * 24}px"` : "";
   const placeholderMap = {
     h1: "一级标题",
@@ -856,7 +882,7 @@ function renderBlockMarkup(block, index, blocks) {
     body = `<div class="kb-divider-line" tabindex="0" data-kb-block-focus="${esc(block.id)}"></div>`;
   } else if (block.type === "code") {
     body = `<div class="kb-code-block">
-      <div class="kb-code-head">
+      <div class="kb-code-head" contenteditable="false">
         <select class="kb-code-lang" data-kb-code-lang="${esc(block.id)}" aria-label="代码语言">
           ${["text", "javascript", "typescript", "python", "html", "css", "sql", "json", "bash"].map((l) => `<option value="${l}"${block.lang === l ? " selected" : ""}>${l}</option>`).join("")}
         </select>
@@ -872,7 +898,7 @@ function renderBlockMarkup(block, index, blocks) {
           ${rows.map((row, rIdx) => `<tr>${row.map((cell, cIdx) => `<td contenteditable="true" class="${rIdx === 0 ? "is-header" : ""}" data-kb-cell="${esc(block.id)}" data-row="${rIdx}" data-col="${cIdx}">${esc(cell)}</td>`).join("")}</tr>`).join("")}
         </tbody>
       </table>
-      <div class="kb-table-controls">
+      <div class="kb-table-controls" contenteditable="false">
         <button type="button" data-kb-table-op="add-row" data-block-id="${esc(block.id)}">＋ 行</button>
         <button type="button" data-kb-table-op="add-col" data-block-id="${esc(block.id)}">＋ 列</button>
         <button type="button" data-kb-table-op="del-row" data-block-id="${esc(block.id)}">－ 行</button>
@@ -886,7 +912,7 @@ function renderBlockMarkup(block, index, blocks) {
     </div>`;
   } else if (block.type === "todo") {
     body = `<div class="kb-todo-row${block.checked ? " is-checked" : ""}">
-      <button type="button" class="kb-todo-check" data-kb-todo-toggle="${esc(block.id)}" aria-label="完成待办">${block.checked ? "✓" : ""}</button>
+      <button type="button" class="kb-todo-check" contenteditable="false" data-kb-todo-toggle="${esc(block.id)}" aria-label="完成待办">${block.checked ? "✓" : ""}</button>
       <div class="kb-editable" contenteditable="true" data-kb-editable="${esc(block.id)}" data-placeholder="${placeholderMap.paragraph}">${block.html || ""}</div>
     </div>`;
   } else if (block.type === "ul" || block.type === "ol") {
@@ -899,31 +925,37 @@ function renderBlockMarkup(block, index, blocks) {
     }
     const marker = block.type === "ol" ? `${orderNum}.` : "•";
     body = `<div class="kb-list-row">
-      <span class="kb-list-marker">${marker}</span>
+      <span class="kb-list-marker" contenteditable="false">${marker}</span>
       <div class="kb-editable" contenteditable="true" data-kb-editable="${esc(block.id)}" data-placeholder="${placeholderMap.paragraph}">${block.html || ""}</div>
     </div>`;
   } else if (block.type === "toggle") {
     body = `<div class="kb-toggle-block${block.open !== false ? " is-open" : ""}">
       <div class="kb-toggle-head">
-        <button type="button" class="kb-toggle-btn" data-kb-toggle-block="${esc(block.id)}">${block.open !== false ? "▾" : "▸"}</button>
+        <button type="button" class="kb-toggle-btn" contenteditable="false" data-kb-toggle-block="${esc(block.id)}">${block.open !== false ? "▾" : "▸"}</button>
         <div class="kb-editable kb-toggle-title" contenteditable="true" data-kb-editable="${esc(block.id)}" data-placeholder="${placeholderMap.toggle}">${block.html || ""}</div>
       </div>
       ${block.open !== false ? `<textarea class="kb-toggle-detail" data-kb-toggle-detail="${esc(block.id)}" rows="2" placeholder="输入折叠内容…">${esc(block.text || "")}</textarea>` : ""}
     </div>`;
   } else if (block.type === "callout") {
     body = `<div class="kb-callout-block">
-      <button type="button" class="kb-callout-emoji" data-kb-callout-emoji="${esc(block.id)}" title="切换图标">${esc(block.emoji || "💡")}</button>
+      <button type="button" class="kb-callout-emoji" contenteditable="false" data-kb-callout-emoji="${esc(block.id)}" title="切换图标">${esc(block.emoji || "💡")}</button>
       <div class="kb-editable" contenteditable="true" data-kb-editable="${esc(block.id)}" data-placeholder="${placeholderMap.callout}">${block.html || ""}</div>
     </div>`;
   } else if (block.type === "quote") {
     body = `<blockquote class="kb-quote-block"><div class="kb-editable" contenteditable="true" data-kb-editable="${esc(block.id)}" data-placeholder="${placeholderMap.quote}">${block.html || ""}</div></blockquote>`;
+  } else if (["h1", "h2", "h3"].includes(block.type)) {
+    const cls = `kb-heading-${block.type}`;
+    body = `<div class="kb-heading-row${block.collapsed ? " is-collapsed" : ""}">
+      <button type="button" class="kb-heading-toggle" contenteditable="false" data-kb-heading-toggle="${esc(block.id)}" aria-label="${block.collapsed ? "展开标题" : "折叠标题"}" title="${block.collapsed ? "展开" : "折叠"}">${block.collapsed ? "▸" : "▾"}</button>
+      <div class="kb-editable ${cls}" contenteditable="true" data-kb-editable="${esc(block.id)}" data-placeholder="${placeholderMap[block.type]}">${block.html || ""}</div>
+      ${block.collapsed && hiddenCount > 0 ? `<span class="kb-heading-badge" contenteditable="false">已折叠 ${hiddenCount} 项</span>` : ""}
+    </div>`;
   } else {
-    const cls = ["h1", "h2", "h3"].includes(block.type) ? `kb-heading-${block.type}` : "kb-paragraph";
-    body = `<div class="kb-editable ${cls}" contenteditable="true" data-kb-editable="${esc(block.id)}" data-placeholder="${placeholderMap[block.type] || placeholderMap.paragraph}">${block.html || ""}</div>`;
+    body = `<div class="kb-editable kb-paragraph" contenteditable="true" data-kb-editable="${esc(block.id)}" data-placeholder="${placeholderMap.paragraph}">${block.html || ""}</div>`;
   }
 
   return `<div class="kb-block" data-kb-block="${esc(block.id)}" data-block-type="${esc(block.type)}" ${indentStyle}>
-    <div class="kb-block-gutter">
+    <div class="kb-block-gutter" contenteditable="false">
       <button type="button" class="kb-gutter-btn" data-kb-insert-below="${esc(block.id)}" title="在下方插入块">＋</button>
       <button type="button" class="kb-gutter-btn kb-drag-handle" draggable="true" data-kb-block-menu="${esc(block.id)}" title="拖动排序或点击打开块菜单">⋮⋮</button>
     </div>
@@ -1007,7 +1039,7 @@ function renderEditor(page, pane) {
         </div>
 
         <div class="kb-blocks">
-          ${blocks.map((block, index) => renderBlockMarkup(block, index, blocks)).join("")}
+          ${renderBlocksListMarkup(blocks)}
         </div>
 
         <div class="kb-canvas-tail" data-kb-append-end title="点击在末尾继续书写"></div>
@@ -2829,7 +2861,7 @@ function rerenderBlocksOnly(page) {
   matchingPanes.forEach((paneEl) => {
     const blocksRoot = paneEl.querySelector(".kb-blocks");
     if (!blocksRoot) return;
-    blocksRoot.innerHTML = blocks.map((block, index) => renderBlockMarkup(block, index, blocks)).join("");
+    blocksRoot.innerHTML = renderBlocksListMarkup(blocks);
     bindBlocksScope(blocksRoot, page, blocks, paneEl);
   });
 }
@@ -3257,6 +3289,15 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
     savePage(page);
     rerenderBlocksOnly(page);
   }));
+  root.querySelectorAll("[data-kb-heading-toggle]").forEach((btn) => btn.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const block = blocks.find((b) => b.id === btn.dataset.kbHeadingToggle);
+    if (!block) return;
+    block.collapsed = !block.collapsed;
+    savePage(page, { immediate: true });
+    rerenderBlocksOnly(page);
+  }));
   root.querySelectorAll("[data-kb-toggle-detail]").forEach((ta) => ta.addEventListener("input", () => {
     const block = blocks.find((b) => b.id === ta.dataset.kbToggleDetail);
     if (!block) return;
@@ -3398,6 +3439,7 @@ function attachBlocksRuntime(paneEl, page, blocks) {
     const saved = sel && sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
     blocksRoot.contentEditable = "true";
     blocksRoot.querySelectorAll("[data-kb-editable], [data-kb-cell]").forEach((node) => { node.removeAttribute("contenteditable"); });
+    blocksRoot.focus({ preventScroll: true });
     if (saved && sel) {
       try {
         sel.removeAllRanges();
@@ -3497,8 +3539,12 @@ function attachBlocksRuntime(paneEl, page, blocks) {
           }
           lastCrossRange = crossRange.cloneRange();
           const sel = window.getSelection();
-          sel?.removeAllRanges();
-          sel?.addRange(crossRange);
+          if (sel?.setBaseAndExtent) {
+            sel.setBaseAndExtent(dragStartCaret.startContainer, dragStartCaret.startOffset, endCaret.startContainer, endCaret.startOffset);
+          } else {
+            sel?.removeAllRanges();
+            sel?.addRange(crossRange);
+          }
         } catch { /* ignore invalid boundary */ }
       }
     }
