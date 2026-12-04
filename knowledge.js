@@ -61,7 +61,8 @@ const kbState = {
   linkedScrollPanes: new Set(),
   undoStacks: new Map(), // pageId -> { past: [], future: [] }
   selectedPages: new Set(),
-  lastSelectedPageId: ""
+  lastSelectedPageId: "",
+  internalClipboard: null // { html, text, ts } Edge/浏览器剪贴板兜底
 };
 
 function makePaneNode(tabs = [], activeTabId = "") {
@@ -2215,6 +2216,13 @@ export function bindKnowledgeWorkspace() {
       return getActivePaneEl()?.querySelector(".kb-blocks") || null;
     };
     let cutEventHandled = false;
+    let copyEventHandled = false;
+    let pasteEventHandled = false;
+
+    const saveInternalClipboard = (payload) => {
+      if (!payload) return;
+      kbState.internalClipboard = { html: payload.html || "", text: payload.text || "", ts: Date.now() };
+    };
 
     document.addEventListener("copy", (event) => {
       const sel = window.getSelection();
@@ -2231,6 +2239,8 @@ export function bindKnowledgeWorkspace() {
         const [start, end] = getBlockSubtreeRange(blocks, idx);
         const payload = serializeBlocksClipboardPayload(blocks.slice(start, end + 1));
         event.preventDefault();
+        copyEventHandled = true;
+        saveInternalClipboard(payload);
         event.clipboardData?.setData("text/html", payload.html);
         event.clipboardData?.setData("text/plain", payload.text);
         kbCtx.showToast(`已复制折叠子树（${end - start + 1} 块）`);
@@ -2245,6 +2255,8 @@ export function bindKnowledgeWorkspace() {
       const payload = serializeKbSelection(range, blocksRoot, ensureKnowledgeBlocks(page));
       if (!payload) return;
       event.preventDefault();
+      copyEventHandled = true;
+      saveInternalClipboard(payload);
       event.clipboardData?.setData("text/html", payload.html);
       event.clipboardData?.setData("text/plain", payload.text);
     });
@@ -2268,6 +2280,7 @@ export function bindKnowledgeWorkspace() {
         if (!payload) return;
         event.preventDefault();
         cutEventHandled = true;
+        saveInternalClipboard(payload);
         event.clipboardData?.setData("text/html", payload.html);
         event.clipboardData?.setData("text/plain", payload.text);
         deleteKbSelection(range, blocksRoot);
@@ -2284,6 +2297,7 @@ export function bindKnowledgeWorkspace() {
         const [start, end] = getBlockSubtreeRange(blocks, idx);
         const count = end - start + 1;
         const payload = serializeBlocksClipboardPayload(blocks.slice(start, end + 1));
+        saveInternalClipboard(payload);
         event.clipboardData?.setData("text/html", payload.html);
         event.clipboardData?.setData("text/plain", payload.text);
         if (blocks.length > count) {
@@ -2303,6 +2317,7 @@ export function bindKnowledgeWorkspace() {
     });
 
     document.addEventListener("paste", (event) => {
+      pasteEventHandled = true;
       const targetNode = event.target?.nodeType === 1 ? event.target : event.target?.parentElement;
       const blocksRoot = resolvePaneBlocksRoot(targetNode);
       if (!blocksRoot) return;
@@ -2326,8 +2341,17 @@ export function bindKnowledgeWorkspace() {
       if (!block) return;
 
       const items = [...(event.clipboardData?.items || [])];
-      const htmlData = event.clipboardData?.getData("text/html") || "";
-      const plainData = event.clipboardData?.getData("text/plain") || "";
+      let htmlData = event.clipboardData?.getData("text/html") || "";
+      let plainData = event.clipboardData?.getData("text/plain") || "";
+      const internal = kbState.internalClipboard;
+      if (internal && (Date.now() - internal.ts < 300_000)) {
+        const plainNorm = plainData.replace(/\r\n/g, "\n").trim();
+        const intNorm = (internal.text || "").replace(/\r\n/g, "\n").trim();
+        if ((!htmlData && !plainData) || (!htmlData.includes("data-kb-") && plainNorm && plainNorm === intNorm)) {
+          htmlData = internal.html || htmlData;
+          if (!plainData) plainData = internal.text || "";
+        }
+      }
       const imgItem = items.find((item) => item.type.startsWith("image/"));
       const isPureImagePaste = Boolean(imgItem && !plainData.trim() && (!htmlData || /^(\s|<meta[^>]*>|<!--[^>]*-->|<img\b[^>]*>|<\/?(html|body)>)+$/i.test(htmlData)));
       if (isPureImagePaste) {
@@ -2471,7 +2495,25 @@ export function bindKnowledgeWorkspace() {
         return;
       }
 
-      // 剪切快捷键 Cmd/Ctrl + X（若原生 cut 事件因跨块 contentEditable=false 未触发，则走兜底富文本剪切）
+      // 复制/剪切快捷键 Cmd/Ctrl + C / X（若原生事件被 Edge 拦截，则走内存剪贴板 + writeRichClipboard 兜底）
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "c") {
+        const selInBlocks = Boolean(sel && !sel.isCollapsed && sel.rangeCount && rangeIntersectsBlocks(sel.getRangeAt(0), blocksRoot));
+        if (!selInBlocks || isNativeTextControl(document.activeElement)) return;
+        copyEventHandled = false;
+        const rangeSnapshot = sel.getRangeAt(0).cloneRange();
+        setTimeout(() => {
+          if (copyEventHandled) return;
+          const page = getPanePage(blocksRoot.closest("[data-kb-pane]"));
+          if (!page) return;
+          const payload = serializeKbSelection(rangeSnapshot, blocksRoot, ensureKnowledgeBlocks(page));
+          if (payload) {
+            saveInternalClipboard(payload);
+            void writeRichClipboard(payload);
+          }
+        }, 0);
+        return;
+      }
+
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "x") {
         const activeEditable = document.activeElement?.closest?.(".kb-blocks [data-kb-editable]");
         const selInBlocks = Boolean(sel && sel.rangeCount && rangeIntersectsBlocks(sel.getRangeAt(0), blocksRoot));
@@ -2486,7 +2528,10 @@ export function bindKnowledgeWorkspace() {
           const blocks = ensureKnowledgeBlocks(page);
           if (rangeSnapshot) {
             const payload = serializeKbSelection(rangeSnapshot, blocksRoot, blocks);
-            if (payload) void writeRichClipboard(payload);
+            if (payload) {
+              saveInternalClipboard(payload);
+              void writeRichClipboard(payload);
+            }
             deleteKbSelection(rangeSnapshot, blocksRoot);
           }
         }, 0);

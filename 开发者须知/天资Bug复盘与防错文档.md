@@ -47,6 +47,7 @@
 | 20 | Edge 浏览器线上跨块选中后按 `Backspace` 无法删除（Chrome 正常，关闭 Edge 迷你菜单后恢复） | **浏览器内置划词浮层抢占焦点/选区** |
 | 21 | 从后往前跨块选中无蓝色文字高亮；从前往后跨块选中时块菜单/控件一并高亮；最右侧激活面板右下角高亮边框被 Edge 等浏览器窗口圆角遮挡 | **`setBaseAndExtent` 保留反向焦点 + `contenteditable="false"` 隔离控件 + `.kb-main` 留白与 `inset: 2px; border-radius: 8px`** |
 | 22 | 跨块选择后直接粘贴失效、以及 Edge/Windows 在剪贴板 `<body>` 内附带 `<meta>` 导致行内文本粘贴漏判 | **粘贴前还原 `_kbRestoreEditable()` 并兜底首个可编辑块 + 用 `querySelector("[data-kb-inline]")` 替代 `children.length === 1` 判断** |
+| 23 | Edge 浏览器中复制/剪切后无法粘贴（本地/Chrome 正常，Edge 剪贴板可能剥离 `data-kb-*` 属性或拦截剪贴板事件） | **新增 `kbState.internalClipboard` 站内内存剪贴板与 `Cmd/Ctrl+C/X` 兜底（当 Edge 剥离 `data-kb-*` 或 `htmlData` 为空且纯文本匹配站内最近复制时自动还原富文本结构）** |
 
 ### 2. 根本原因分析与防错规范
 
