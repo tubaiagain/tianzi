@@ -2314,6 +2314,8 @@ export function bindKnowledgeWorkspace() {
         deleteKbSelection(sel0.getRangeAt(0), blocksRoot);
         el = document.activeElement?.closest?.(".kb-blocks [data-kb-editable]") || blocksRoot.querySelector("[data-kb-editable]");
       }
+      if (!hasCrossSel) blocksRoot._kbRestoreEditable?.();
+      if (!el) el = blocksRoot.querySelector("[data-kb-editable]");
       if (!el) return;
       const paneEl = blocksRoot.closest("[data-kb-pane]");
       const page = getPanePage(paneEl);
@@ -3544,9 +3546,8 @@ function parseClipboardHtmlToBlocks(html = "") {
     } catch { /* fallback to HTML parsing */ }
   }
   const isKbClipboard = Boolean(root.querySelector("[data-kb-clipboard]"));
-  const inlineWrapper = root.children.length === 1 && root.firstElementChild?.hasAttribute("data-kb-inline")
-    ? root.firstElementChild
-    : null;
+  const hasBlockMarkup = Boolean(root.querySelector("[data-kb-clipboard], [data-kb-blocks], h1,h2,h3,h4,h5,h6,p,ul,ol,blockquote,pre,hr,table"));
+  const inlineWrapper = !hasBlockMarkup ? root.querySelector("[data-kb-inline]") : null;
   if (inlineWrapper) {
     return { isMultiBlock: false, inlineHtml: sanitizeInlineHtml(inlineWrapper.innerHTML) };
   }
