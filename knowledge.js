@@ -398,6 +398,14 @@ function setActivePane(paneId) {
     kbState.activePageId = pane.activeTabId;
     kbState.showHome = false;
   }
+  const nextRootKb = kbState.activePageId ? getRootKbId(kbState.activePageId) : null;
+  if (kbState.activeKbId && nextRootKb && nextRootKb !== kbState.activeKbId) {
+    kbState.activeKbId = nextRootKb;
+    kbState.selectedPages.clear();
+    saveSplitLayout();
+    kbCtx.render();
+    return;
+  }
   window.__tianziKbActivePageId = kbState.showHome ? "" : (kbState.activePageId || "");
   const showMultiChrome = collectPanes(kbState.layout).length > 1;
   document.querySelectorAll(".kb-pane").forEach((el) => {
@@ -1242,8 +1250,8 @@ function renderEditor(page, pane) {
               ${[["sans", "默认"], ["serif", "衬线"], ["mono", "等宽"]].map(([key, label]) => `<button type="button" class="${(page.data?.font || "sans") === key ? "active" : ""}" data-kb-set-font="${key}">${label}</button>`).join("")}
             </div>
             <button type="button" class="kb-menu-item" data-kb-toggle-width><span>全宽模式</span><small>${page.data?.fullWidth ? "开" : "关"}</small></button>
-            ${knowledgePages().length > 1 ? `<button type="button" class="kb-menu-item" data-kb-split-pane="${esc(pane.id)}" data-dir="horizontal"><span>向右拆分 (左右分屏)</span></button>
-            <button type="button" class="kb-menu-item" data-kb-split-pane="${esc(pane.id)}" data-dir="vertical"><span>向下拆分 (上下分屏)</span></button>` : ""}
+            <button type="button" class="kb-menu-item" data-kb-split-pane="${esc(pane.id)}" data-dir="horizontal"><span>向右拆分 (左右分屏)</span></button>
+            <button type="button" class="kb-menu-item" data-kb-split-pane="${esc(pane.id)}" data-dir="vertical"><span>向下拆分 (上下分屏)</span></button>
             <button type="button" class="kb-menu-item" data-kb-add-child="${esc(page.id)}"><span>新建子页面</span></button>
             <button type="button" class="kb-menu-item" data-kb-duplicate-page="${esc(page.id)}"><span>复制页面</span></button>
             <button type="button" class="kb-menu-item danger" data-kb-trash-page="${esc(page.id)}"><span>移入回收站</span></button>
@@ -1374,9 +1382,15 @@ export function renderKnowledgeWorkspace() {
   const layout = ensureSplitLayout(activePage?.id || "");
   const panes = collectPanes(layout);
   const activePane = findPane(kbState.activePaneId) || panes[0];
-  if (activePane) {
-    kbState.activePageId = activePane.activeTabId || activePage?.id || "";
+  if (activePane?.activeTabId) {
+    const panePage = findPage(activePane.activeTabId);
+    if (panePage && !panePage.data?.trashedAt) {
+      kbState.activePageId = panePage.id;
+      const paneRoot = getRootKbId(panePage.id);
+      if (paneRoot && paneRoot !== kbState.activeKbId) kbState.activeKbId = paneRoot;
+    }
   }
+  const activeKbFinal = findPage(kbState.activeKbId) || currentKb;
   window.__tianziKbActivePageId = kbState.activePageId || "";
 
   const trashCount = trashedKnowledgePages().length;
@@ -1393,13 +1407,13 @@ export function renderKnowledgeWorkspace() {
         <span class="kb-focus-sep">/</span>
         <div class="kb-switcher-wrap">
           <button type="button" class="kb-switcher-btn" data-kb-switcher aria-expanded="false" title="切换知识库">
-            <span class="kb-switcher-emoji">${esc(currentKb?.data?.emoji || "▤")}</span>
-            <span class="kb-switcher-name">${esc(currentKb?.title || "未命名知识库")}</span>
+            <span class="kb-switcher-emoji">${esc(activeKbFinal?.data?.emoji || "▤")}</span>
+            <span class="kb-switcher-name">${esc(activeKbFinal?.title || "未命名知识库")}</span>
             <span class="kb-switcher-caret">⌄</span>
           </button>
           <div class="kb-popover-menu kb-switcher-menu" hidden>
             <div class="kb-menu-label">切换知识库</div>
-            ${allBases.map((kb) => `<button type="button" class="kb-menu-item${kb.id === currentKb?.id ? " active" : ""}" data-kb-switch-id="${esc(kb.id)}"><span>${esc(kb.data?.emoji || "▤")} ${esc(kb.title || "未命名知识库")}</span>${kb.id === currentKb?.id ? "<small>✓</small>" : ""}</button>`).join("")}
+            ${allBases.map((kb) => `<button type="button" class="kb-menu-item${kb.id === activeKbFinal?.id ? " active" : ""}" data-kb-switch-id="${esc(kb.id)}"><span>${esc(kb.data?.emoji || "▤")} ${esc(kb.title || "未命名知识库")}</span>${kb.id === activeKbFinal?.id ? "<small>✓</small>" : ""}</button>`).join("")}
           </div>
         </div>
       </div>
@@ -1408,7 +1422,7 @@ export function renderKnowledgeWorkspace() {
           <button type="button" class="kb-side-btn" data-kb-open-cmd><span>⌕ 快速搜索</span><kbd>⌘K</kbd></button>
           <button type="button" class="kb-side-icon-btn${kbState.selectedTag ? " active" : ""}" data-kb-tag-filter-btn title="按标签筛选">🏷</button>
         </div>
-        <button type="button" class="kb-side-btn${kbState.activePageId === kbState.activeKbId ? " active" : ""}" data-kb-open="${esc(kbState.activeKbId)}"><span>${esc(currentKb?.data?.emoji || "▤")} 知识库首页 / 简介</span></button>
+        <button type="button" class="kb-side-btn${kbState.activePageId === kbState.activeKbId ? " active" : ""}" data-kb-open="${esc(kbState.activeKbId)}"><span>${esc(activeKbFinal?.data?.emoji || "▤")} 知识库首页 / 简介</span></button>
       </div>
       <div class="kb-side-scroll">
         ${renderFavoritesSection()}
