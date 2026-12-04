@@ -46,6 +46,7 @@
 | 19 | 点击反向链接展开/收起跳回页面顶部、超链接页面改名不同步、顶部 `＋` 覆盖当前页、无法撤销复制/删除等块操作 | **局部更新反向链接 + 标题联动同步 + 新建标签页 + 页面级 Undo/Redo 栈** |
 | 20 | Edge 浏览器线上跨块选中后按 `Backspace` 无法删除（Chrome 正常，关闭 Edge 迷你菜单后恢复） | **浏览器内置划词浮层抢占焦点/选区** |
 | 21 | 从后往前跨块选中无蓝色文字高亮；从前往后跨块选中时块菜单/控件一并高亮；最右侧激活面板右下角高亮边框被 Edge 等浏览器窗口圆角遮挡 | **`setBaseAndExtent` 保留反向焦点 + `contenteditable="false"` 隔离控件 + `.kb-main` 留白与 `inset: 2px; border-radius: 8px`** |
+| 22 | 跨块选择后直接粘贴失效、以及 Edge/Windows 在剪贴板 `<body>` 内附带 `<meta>` 导致行内文本粘贴漏判 | **粘贴前还原 `_kbRestoreEditable()` 并兜底首个可编辑块 + 用 `querySelector("[data-kb-inline]")` 替代 `children.length === 1` 判断** |
 
 ### 2. 根本原因分析与防错规范
 
