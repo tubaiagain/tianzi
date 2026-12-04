@@ -47,7 +47,7 @@
 | 20 | Edge 浏览器线上跨块选中后按 `Backspace` 无法删除（Chrome 正常，关闭 Edge 迷你菜单后恢复） | **浏览器内置划词浮层抢占焦点/选区** |
 | 21 | 从后往前跨块选中无蓝色文字高亮；从前往后跨块选中时块菜单/控件一并高亮；最右侧激活面板右下角高亮边框被 Edge 等浏览器窗口圆角遮挡 | **`setBaseAndExtent` 保留反向焦点 + `contenteditable="false"` 隔离控件 + `.kb-main` 留白与 `inset: 2px; border-radius: 8px`** |
 | 22 | 跨块选择后直接粘贴失效、以及 Edge/Windows 在剪贴板 `<body>` 内附带 `<meta>` 导致行内文本粘贴漏判 | **粘贴前还原 `_kbRestoreEditable()` 并兜底首个可编辑块 + 用 `querySelector("[data-kb-inline]")` 替代 `children.length === 1` 判断** |
-| 23 | Edge 浏览器中复制/剪切后无法粘贴（含站内与粘贴到外部软件均失败） | **单块行内复制不拦截原生 `copy` 放行系统剪贴板；跨块/剪切先写 `text/plain` 再写 `text/html` 并双写 `writeRichClipboard` + 站内 `internalClipboard` 兜底** |
+| 23 | **【重点】** Edge 浏览器中复制/剪切后无法粘贴（含粘贴到外部软件失败及内部无法复制） | **异步 `writeRichClipboard()` 与同步 `clipboardData` 竞争覆写 + 未置 `copyEventHandled = true` 导致 `Ctrl+C` 兜底误触发；改为单块放行原生 `copy`、仅在事件未触发时才走兜底** |
 
 ### 2. 根本原因分析与防错规范
 
@@ -99,6 +99,16 @@
 #### （6）浮层菜单定位坐标系错位（问题 11）
 - **原因**：`/` 与块菜单挂在外部并用 `position: fixed`，随 `#kb-canvas-scroll` 滚动时发生视觉漂移。
 - **防错**：跟随文档块出现的浮层必须放在滚动容器内部并用 `position: absolute` 相对锚定；仅划词气泡条与全局弹窗使用视口坐标。
+
+#### （7）【重点标注】Edge 浏览器剪贴板竞争与原生事件放行（问题 20、22、23）
+- **原因**：
+  1. 在 `copy` / `cut` 事件中**同时**调用同步 `event.clipboardData.setData(...)` 和异步 `navigator.clipboard.write(...)`（`writeRichClipboard`），会导致 Edge 下异步剪贴板写入与同步写入竞争、甚至在权限/手势受限时覆写或清空系统剪贴板；
+  2. 对单块行内普通复制放行原生 `copy` 时若忘记同步设置 `copyEventHandled = true`，`keydown` 中的 `setTimeout` 兜底逻辑会误判为“未触发 copy”并再次调用 `writeRichClipboard()`，导致 Edge 下连站内复制也被破坏。
+- **防错**：
+  - `document` 级 `copy` 监听器只要命中知识库选区，无论是否拦截都要第一时间置 `copyEventHandled = true`；
+  - 单块行内普通复制（`!payload.isMultiBlock`）不调用 `event.preventDefault()`，完全交由浏览器原生写入系统剪贴板；
+  - `copy` / `cut` 事件处理内部仅使用同步 `event.clipboardData.setData("text/plain", ...)`（先写纯文本确保外部软件可读）+ `setData("text/html", ...)`，绝不在同一次 `copy`/`cut` 事件里并发调用异步 `navigator.clipboard.write`；
+  - `internalClipboard`（内存剪贴板）仅用于站内 `paste` 时补充被 Edge 剥离的 `data-kb-*` 结构信息。
 
 ---
 

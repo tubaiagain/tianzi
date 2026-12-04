@@ -2255,13 +2255,12 @@ export function bindKnowledgeWorkspace() {
       const payload = serializeKbSelection(range, blocksRoot, ensureKnowledgeBlocks(page));
       if (!payload) return;
       saveInternalClipboard(payload);
-      // 单块行内普通复制：不拦截浏览器原生 copy，确保 Edge 等浏览器 100% 写入系统剪贴板供外部粘贴
+      copyEventHandled = true;
+      // 单块行内普通复制：不拦截浏览器原生 copy，也不调用异步 writeRichClipboard 避免覆盖系统剪贴板
       if (!payload.isMultiBlock) return;
       event.preventDefault();
-      copyEventHandled = true;
       event.clipboardData?.setData("text/plain", payload.text);
       event.clipboardData?.setData("text/html", payload.html);
-      void writeRichClipboard(payload);
     });
 
     document.addEventListener("cut", (event) => {
@@ -2286,7 +2285,6 @@ export function bindKnowledgeWorkspace() {
         saveInternalClipboard(payload);
         event.clipboardData?.setData("text/plain", payload.text);
         event.clipboardData?.setData("text/html", payload.html);
-        void writeRichClipboard(payload);
         deleteKbSelection(range, blocksRoot);
         return;
       }
@@ -2304,7 +2302,6 @@ export function bindKnowledgeWorkspace() {
         saveInternalClipboard(payload);
         event.clipboardData?.setData("text/plain", payload.text);
         event.clipboardData?.setData("text/html", payload.html);
-        void writeRichClipboard(payload);
         if (blocks.length > count) {
           blocks.splice(start, count);
           savePage(page);
