@@ -842,6 +842,111 @@ function renderDashboard() {
 
 const HEADING_LEVEL = { h1: 1, h2: 2, h3: 3 };
 
+function getBlockSubtreeRange(blocks, idx) {
+  if (idx < 0 || idx >= blocks.length) return [idx, idx];
+  const root = blocks[idx];
+  const headingLvl = HEADING_LEVEL[root.type] || 0;
+  if (headingLvl > 0) {
+    let end = idx;
+    for (let j = idx + 1; j < blocks.length; j += 1) {
+      const nextLvl = HEADING_LEVEL[blocks[j].type] || 0;
+      if (nextLvl > 0 && nextLvl <= headingLvl) break;
+      end = j;
+    }
+    return [idx, end];
+  }
+  if (root.type === "toggle") {
+    const baseIndent = root.indent || 0;
+    let end = idx;
+    for (let j = idx + 1; j < blocks.length; j += 1) {
+      if (HEADING_LEVEL[blocks[j].type] || (blocks[j].indent || 0) <= baseIndent) break;
+      end = j;
+    }
+    return [idx, end];
+  }
+  return [idx, idx];
+}
+
+function cloneBlockDeep(block) {
+  const copy = JSON.parse(JSON.stringify(block || {}));
+  copy.id = crypto.randomUUID();
+  return copy;
+}
+
+function cloneBlockSubtree(blocks, idx) {
+  const [start, end] = getBlockSubtreeRange(blocks, idx);
+  return { start, end, cloned: blocks.slice(start, end + 1).map(cloneBlockDeep) };
+}
+
+function blocksToMarkdown(blocksSlice = []) {
+  return blocksSlice.map((b) => {
+    const pad = "  ".repeat(Math.max(0, b.indent || 0));
+    const txt = (b.text || stripHtmlText(b.html || "") || "").trim();
+    if (b.type === "h1") return `# ${txt}`;
+    if (b.type === "h2") return `## ${txt}`;
+    if (b.type === "h3") return `### ${txt}`;
+    if (b.type === "ul") return `${pad}- ${txt}`;
+    if (b.type === "ol") return `${pad}1. ${txt}`;
+    if (b.type === "todo") return `${pad}- [${b.checked ? "x" : " "}] ${txt}`;
+    if (b.type === "quote") return `${pad}> ${txt}`;
+    if (b.type === "callout") return `${pad}> ${b.emoji || "💡"} ${txt}`;
+    if (b.type === "toggle") return `${pad}- ${b.open === false ? "▸" : "▾"} ${txt}`;
+    if (b.type === "divider") return `${pad}---`;
+    if (b.type === "code") return `${pad}\`\`\`${b.lang || ""}\n${b.text || ""}\n${pad}\`\`\``;
+    if (b.type === "table") {
+      const rows = Array.isArray(b.rows) ? b.rows : [];
+      return rows.map((r, i) => `| ${r.join(" | ")} |${i === 0 ? `\n| ${r.map(() => "---").join(" | ")} |` : ""}`).join("\n");
+    }
+    return `${pad}${txt}`;
+  }).join("\n");
+}
+
+function serializeBlockFragment(block, innerHtmlOverride = null) {
+  const inner = innerHtmlOverride !== null ? sanitizeInlineHtml(innerHtmlOverride) : sanitizeInlineHtml(block.html || "");
+  const indentAttr = block.indent ? ` data-indent="${Math.min(4, block.indent)}"` : "";
+  if (block.type === "h1" || block.type === "h2" || block.type === "h3") {
+    return `<${block.type} data-kb-type="${block.type}"${indentAttr}>${inner}</${block.type}>`;
+  }
+  if (block.type === "ul") return `<ul data-kb-type="ul"${indentAttr}><li>${inner}</li></ul>`;
+  if (block.type === "ol") return `<ol data-kb-type="ol"${indentAttr}><li>${inner}</li></ol>`;
+  if (block.type === "todo") return `<ul data-kb-type="todo" data-checked="${block.checked ? "true" : "false"}"${indentAttr}><li>${inner}</li></ul>`;
+  if (block.type === "quote") return `<blockquote data-kb-type="quote"${indentAttr}>${inner}</blockquote>`;
+  if (block.type === "callout") return `<div data-kb-type="callout" data-emoji="${esc(block.emoji || "💡")}"${indentAttr}>${inner}</div>`;
+  if (block.type === "toggle") return `<div data-kb-type="toggle"${indentAttr}>${inner}</div>`;
+  if (block.type === "code") return `<pre data-kb-type="code" data-lang="${esc(block.lang || "text")}"><code>${esc(block.text || "")}</code></pre>`;
+  if (block.type === "table") {
+    const rows = Array.isArray(block.rows) && block.rows.length ? block.rows : [["列 1", "列 2"], ["", ""]];
+    return `<table data-kb-type="table"><tbody>${rows.map((row) => `<tr>${row.map((cell) => `<td>${esc(cell)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+  }
+  if (block.type === "divider") return `<hr data-kb-type="divider">`;
+  if (block.type === "image") return block.url ? `<img data-kb-type="image" src="${esc(block.url)}" alt="${esc(block.text || "")}">` : "";
+  return `<p data-kb-type="paragraph"${indentAttr}>${inner}</p>`;
+}
+
+function serializeBlocksClipboardPayload(blocksSlice = []) {
+  const json = JSON.stringify(blocksSlice);
+  const html = `<div data-kb-clipboard="1" data-kb-blocks="${esc(json)}">${blocksSlice.map((b) => serializeBlockFragment(b, b.html || esc(b.text || ""))).join("")}</div>`;
+  const text = blocksToMarkdown(blocksSlice);
+  return { html, text, json };
+}
+
+async function writeBlocksToClipboard(blocksSlice = []) {
+  const payload = serializeBlocksClipboardPayload(blocksSlice);
+  try {
+    if (navigator.clipboard?.write && typeof ClipboardItem !== "undefined") {
+      await navigator.clipboard.write([
+        new ClipboardItem({
+          "text/html": new Blob([payload.html], { type: "text/html" }),
+          "text/plain": new Blob([payload.text], { type: "text/plain" })
+        })
+      ]);
+      return true;
+    }
+  } catch { /* fallback below */ }
+  await navigator.clipboard?.writeText?.(payload.text);
+  return true;
+}
+
 function renderBlocksListMarkup(blocks) {
   let collapsedLevel = 0;
   return blocks.map((block, index) => {
@@ -1378,35 +1483,93 @@ function openBlockActionMenu(blockId, anchorEl) {
   if (!menu) return;
   positionAnchoredMenu(menu, anchorEl, 0);
   menu.innerHTML = `
-    <button type="button" class="kb-menu-item" data-kb-bact="duplicate">复制块 (⌘D)</button>
+    <button type="button" class="kb-menu-item" data-kb-bact="duplicate">复制块/子树 (⌘D)</button>
+    <button type="button" class="kb-menu-item" data-kb-bact="copy-subtree">复制到剪贴板</button>
+    <button type="button" class="kb-menu-item" data-kb-bact="move-page">移动到其他页面…</button>
     <button type="button" class="kb-menu-item" data-kb-bact="up">上移 (Alt+↑)</button>
     <button type="button" class="kb-menu-item" data-kb-bact="down">下移 (Alt+↓)</button>
     <div class="kb-menu-label">转换为</div>
     ${[["paragraph", "正文"], ["h1", "一级标题"], ["h2", "二级标题"], ["todo", "待办清单"], ["callout", "提示块"], ["quote", "引用块"]].map(([t, l]) => `<button type="button" class="kb-menu-item" data-kb-bact="type:${t}">${l}</button>`).join("")}
-    <button type="button" class="kb-menu-item danger" data-kb-bact="delete">删除块</button>
+    <button type="button" class="kb-menu-item danger" data-kb-bact="delete">删除块/子树</button>
   `;
   menu.hidden = false;
   menu.querySelectorAll("[data-kb-bact]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
-      menu.hidden = true;
       const act = btn.dataset.kbBact;
       const page = getPanePage(scope);
-      if (!page) return;
-      pushUndoSnapshot(page);
+      if (!page) { menu.hidden = true; return; }
       const blocks = ensureKnowledgeBlocks(page);
       const idx = blocks.findIndex((b) => b.id === blockId);
-      if (idx < 0) return;
+      if (idx < 0) { menu.hidden = true; return; }
+      const [start, end] = getBlockSubtreeRange(blocks, idx);
+      const count = end - start + 1;
+
+      if (act === "copy-subtree") {
+        menu.hidden = true;
+        void writeBlocksToClipboard(blocks.slice(start, end + 1)).then(() => {
+          kbCtx.showToast(count > 1 ? `已复制子树（${count} 块）` : "已复制当前块");
+        });
+        return;
+      }
+      if (act === "move-page") {
+        const targets = knowledgePages().filter((p) => p.id !== page.id);
+        if (!targets.length) {
+          menu.hidden = true;
+          kbCtx.showToast("暂无其他可移入的页面");
+          return;
+        }
+        menu.innerHTML = `<div class="kb-menu-label">移动到页面 (${count} 块)</div>`
+          + targets.slice(0, 14).map((p) => `<button type="button" class="kb-menu-item" data-kb-bmove="${esc(p.id)}"><span>${esc(p.data?.emoji || "📄")} ${esc(p.title || "无标题页面")}</span></button>`).join("");
+        menu.querySelectorAll("[data-kb-bmove]").forEach((item) => {
+          item.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            menu.hidden = true;
+            const targetPage = findPage(item.dataset.kbBmove);
+            if (!targetPage) return;
+            pushUndoSnapshot(page);
+            const moved = blocks.splice(start, count);
+            if (!blocks.length) blocks.push(createBlock("paragraph"));
+            const targetBlocks = ensureKnowledgeBlocks(targetPage);
+            targetBlocks.push(...moved.map(cloneBlockDeep));
+            savePage(page, { immediate: true });
+            savePage(targetPage, { immediate: true });
+            rerenderBlocksOnly(page);
+            kbCtx.showToast(`已将 ${count} 块移至「${targetPage.title || "无标题页面"}」`);
+          });
+        });
+        return;
+      }
+
+      menu.hidden = true;
+      pushUndoSnapshot(page);
       if (act === "delete") {
-        if (blocks.length === 1) blocks[0] = createBlock("paragraph");
-        else blocks.splice(idx, 1);
+        if (count >= blocks.length) {
+          blocks.splice(0, blocks.length, createBlock("paragraph"));
+        } else {
+          blocks.splice(start, count);
+        }
       } else if (act === "duplicate") {
-        const copy = { ...blocks[idx], id: crypto.randomUUID() };
-        blocks.splice(idx + 1, 0, copy);
-      } else if (act === "up" && idx > 0) {
-        [blocks[idx - 1], blocks[idx]] = [blocks[idx], blocks[idx - 1]];
-      } else if (act === "down" && idx < blocks.length - 1) {
-        [blocks[idx], blocks[idx + 1]] = [blocks[idx + 1], blocks[idx]];
+        const { cloned } = cloneBlockSubtree(blocks, idx);
+        blocks.splice(end + 1, 0, ...cloned);
+      } else if (act === "up" && start > 0) {
+        const moved = blocks.splice(start, count);
+        let insertAt = start - 1;
+        const prevLvl = HEADING_LEVEL[blocks[insertAt]?.type] || 0;
+        if (!prevLvl && insertAt > 0) {
+          // If previous block is inside a toggle subtree, jump before that toggle root
+          for (let k = insertAt; k >= 0; k -= 1) {
+            if (blocks[k].type === "toggle") {
+              const [, tEnd] = getBlockSubtreeRange(blocks, k);
+              if (tEnd >= insertAt) { insertAt = k; break; }
+            }
+          }
+        }
+        blocks.splice(insertAt, 0, ...moved);
+      } else if (act === "down" && end < blocks.length - 1) {
+        const moved = blocks.splice(start, count);
+        const [, nextEnd] = getBlockSubtreeRange(blocks, start);
+        blocks.splice(nextEnd + 1, 0, ...moved);
       } else if (act.startsWith("type:")) {
         blocks[idx].type = act.slice(5);
       }
@@ -1521,28 +1684,6 @@ export function bindKnowledgeWorkspace() {
       if (startIdx < 0 || endIdx < 0) return null;
       const [lo, hi] = startIdx <= endIdx ? [startIdx, endIdx] : [endIdx, startIdx];
       return { lo, hi, startBlockEl, endBlockEl };
-    };
-
-    const serializeBlockFragment = (block, innerHtmlOverride = null) => {
-      const inner = innerHtmlOverride !== null ? sanitizeInlineHtml(innerHtmlOverride) : sanitizeInlineHtml(block.html || "");
-      const indentAttr = block.indent ? ` data-indent="${Math.min(4, block.indent)}"` : "";
-      if (block.type === "h1" || block.type === "h2" || block.type === "h3") {
-        return `<${block.type} data-kb-type="${block.type}"${indentAttr}>${inner}</${block.type}>`;
-      }
-      if (block.type === "ul") return `<ul data-kb-type="ul"${indentAttr}><li>${inner}</li></ul>`;
-      if (block.type === "ol") return `<ol data-kb-type="ol"${indentAttr}><li>${inner}</li></ol>`;
-      if (block.type === "todo") return `<ul data-kb-type="todo" data-checked="${block.checked ? "true" : "false"}"${indentAttr}><li>${inner}</li></ul>`;
-      if (block.type === "quote") return `<blockquote data-kb-type="quote"${indentAttr}>${inner}</blockquote>`;
-      if (block.type === "callout") return `<div data-kb-type="callout" data-emoji="${esc(block.emoji || "💡")}"${indentAttr}>${inner}</div>`;
-      if (block.type === "toggle") return `<div data-kb-type="toggle"${indentAttr}>${inner}</div>`;
-      if (block.type === "code") return `<pre data-kb-type="code" data-lang="${esc(block.lang || "text")}"><code>${esc(block.text || "")}</code></pre>`;
-      if (block.type === "table") {
-        const rows = Array.isArray(block.rows) && block.rows.length ? block.rows : [["列 1", "列 2"], ["", ""]];
-        return `<table data-kb-type="table"><tbody>${rows.map((row) => `<tr>${row.map((cell) => `<td>${esc(cell)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
-      }
-      if (block.type === "divider") return `<hr data-kb-type="divider">`;
-      if (block.type === "image") return block.url ? `<img data-kb-type="image" src="${esc(block.url)}" alt="${esc(block.text || "")}">` : "";
-      return `<p data-kb-type="paragraph"${indentAttr}>${inner}</p>`;
     };
 
     const extractEdgeHtml = (editableEl, boundaryNode, boundaryOffset, side) => {
@@ -1811,7 +1952,24 @@ export function bindKnowledgeWorkspace() {
 
     document.addEventListener("copy", (event) => {
       const sel = window.getSelection();
-      if (!sel || sel.isCollapsed || !sel.rangeCount) return;
+      if (!sel || !sel.rangeCount) return;
+      if (sel.isCollapsed) {
+        const activeEditable = document.activeElement?.closest?.(".kb-blocks [data-kb-editable]");
+        if (!activeEditable || isNativeTextControl(document.activeElement)) return;
+        const page = getPanePage(activeEditable.closest("[data-kb-pane]"));
+        if (!page) return;
+        const blocks = ensureKnowledgeBlocks(page);
+        const idx = blocks.findIndex((b) => b.id === activeEditable.dataset.kbEditable);
+        const block = blocks[idx];
+        if (!block || (!block.collapsed && !(block.type === "toggle" && block.open === false))) return;
+        const [start, end] = getBlockSubtreeRange(blocks, idx);
+        const payload = serializeBlocksClipboardPayload(blocks.slice(start, end + 1));
+        event.preventDefault();
+        event.clipboardData?.setData("text/html", payload.html);
+        event.clipboardData?.setData("text/plain", payload.text);
+        kbCtx.showToast(`已复制折叠子树（${end - start + 1} 块）`);
+        return;
+      }
       const range = sel.getRangeAt(0);
       const blocksRoot = resolvePaneBlocksRoot(range.commonAncestorContainer);
       if (!blocksRoot || !rangeIntersectsBlocks(range, blocksRoot)) return;
@@ -1857,25 +2015,24 @@ export function bindKnowledgeWorkspace() {
         event.preventDefault();
         cutEventHandled = true;
         pushUndoSnapshot(page);
-        const block = blocks[idx];
-        const html = `<div data-kb-clipboard="1">${serializeBlockFragment(block, activeEditable.innerHTML)}</div>`;
-        const text = (activeEditable.textContent || "").replace(/\u200B/g, "");
-        event.clipboardData?.setData("text/html", html);
-        event.clipboardData?.setData("text/plain", text);
-        if (blocks.length > 1) {
-          blocks.splice(idx, 1);
+        const [start, end] = getBlockSubtreeRange(blocks, idx);
+        const count = end - start + 1;
+        const payload = serializeBlocksClipboardPayload(blocks.slice(start, end + 1));
+        event.clipboardData?.setData("text/html", payload.html);
+        event.clipboardData?.setData("text/plain", payload.text);
+        if (blocks.length > count) {
+          blocks.splice(start, count);
           savePage(page);
           rerenderBlocksOnly(page);
-          const target = blocks[Math.min(idx, blocks.length - 1)];
+          const target = blocks[Math.min(start, blocks.length - 1)];
           if (target) focusBlockElement(target.id, false, paneEl);
         } else {
-          blocks[0].html = "";
-          blocks[0].text = "";
-          activeEditable.innerHTML = "";
+          blocks.splice(0, blocks.length, createBlock("paragraph"));
           savePage(page);
+          rerenderBlocksOnly(page);
           focusBlockElement(blocks[0].id, false, paneEl);
         }
-        kbCtx.showToast("已剪切当前块");
+        kbCtx.showToast(count > 1 ? `已剪切子树（${count} 块）` : "已剪切当前块");
       }
     });
 
@@ -2895,6 +3052,15 @@ function parseClipboardHtmlToBlocks(html = "") {
   const doc = new DOMParser().parseFromString(html, "text/html");
   const root = doc.body;
   if (!root) return { isMultiBlock: false, inlineHtml: "" };
+  const jsonHost = root.querySelector("[data-kb-blocks]");
+  if (jsonHost?.dataset?.kbBlocks) {
+    try {
+      const rawBlocks = JSON.parse(jsonHost.dataset.kbBlocks);
+      if (Array.isArray(rawBlocks) && rawBlocks.length) {
+        return { isMultiBlock: true, blocks: rawBlocks.map(cloneBlockDeep) };
+      }
+    } catch { /* fallback to HTML parsing */ }
+  }
   const isKbClipboard = Boolean(root.querySelector("[data-kb-clipboard]"));
   const inlineWrapper = root.children.length === 1 && root.firstElementChild?.hasAttribute("data-kb-inline")
     ? root.firstElementChild
@@ -3255,17 +3421,27 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "d") {
         e.preventDefault();
         pushUndoSnapshot(page);
-        const copy = { ...block, id: crypto.randomUUID() };
-        blocks.splice(idx + 1, 0, copy);
+        const { end, cloned } = cloneBlockSubtree(blocks, idx);
+        blocks.splice(end + 1, 0, ...cloned);
         savePage(page);
         rerenderBlocksOnly(page);
-        focusBlockElement(copy.id);
+        focusBlockElement(cloned[0].id);
       } else if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
         e.preventDefault();
-        const targetIdx = e.key === "ArrowUp" ? idx - 1 : idx + 1;
-        if (targetIdx >= 0 && targetIdx < blocks.length) {
+        const [start, end] = getBlockSubtreeRange(blocks, idx);
+        const count = end - start + 1;
+        if (e.key === "ArrowUp" && start > 0) {
           pushUndoSnapshot(page);
-          [blocks[idx], blocks[targetIdx]] = [blocks[targetIdx], blocks[idx]];
+          const moved = blocks.splice(start, count);
+          blocks.splice(start - 1, 0, ...moved);
+          savePage(page);
+          rerenderBlocksOnly(page);
+          focusBlockElement(block.id);
+        } else if (e.key === "ArrowDown" && end < blocks.length - 1) {
+          pushUndoSnapshot(page);
+          const moved = blocks.splice(start, count);
+          const [, nextEnd] = getBlockSubtreeRange(blocks, start);
+          blocks.splice(nextEnd + 1, 0, ...moved);
           savePage(page);
           rerenderBlocksOnly(page);
           focusBlockElement(block.id);
@@ -3387,27 +3563,80 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
   rowsToBind.forEach((row) => {
     const handle = row.querySelector(".kb-drag-handle");
     handle?.addEventListener("dragstart", (e) => {
-      workspace.dataset.kbDraggedBlock = row.dataset.kbBlock;
-      e.dataTransfer.setData("text/plain", row.dataset.kbBlock);
+      const draggedId = row.dataset.kbBlock;
+      const fromIdx = blocks.findIndex((b) => b.id === draggedId);
+      const [fromStart, fromEnd] = getBlockSubtreeRange(blocks, fromIdx);
+      workspace.dataset.kbDraggedBlock = draggedId;
+      workspace.dataset.kbDraggedStart = String(fromStart);
+      workspace.dataset.kbDraggedEnd = String(fromEnd);
+      e.dataTransfer.setData("text/plain", draggedId);
+      const count = fromEnd - fromStart + 1;
+      if (count > 1) {
+        const subIds = new Set(blocks.slice(fromStart + 1, fromEnd + 1).map((b) => b.id));
+        root.querySelectorAll("[data-kb-block]").forEach((el) => {
+          if (subIds.has(el.dataset.kbBlock)) el.classList.add("kb-drag-temp-hidden");
+        });
+        const label = stripHtmlText(blocks[fromStart]?.html || blocks[fromStart]?.text || "") || "折叠块";
+        const ghost = document.createElement("div");
+        ghost.className = "kb-drag-ghost";
+        ghost.innerHTML = `<span class="kb-drag-ghost-title">${esc(label)}</span><span class="kb-drag-badge">${count}</span>`;
+        document.body.appendChild(ghost);
+        e.dataTransfer.setDragImage(ghost, 20, 16);
+        requestAnimationFrame(() => ghost.remove());
+      }
+    });
+    handle?.addEventListener("dragend", () => {
+      root.querySelectorAll(".kb-drag-temp-hidden").forEach((el) => el.classList.remove("kb-drag-temp-hidden"));
+      root.querySelectorAll(".kb-block-drop-target, .kb-block-drop-inside").forEach((el) => el.classList.remove("kb-block-drop-target", "kb-block-drop-inside"));
+      workspace.dataset.kbDraggedBlock = "";
+      workspace.dataset.kbDraggedStart = "";
+      workspace.dataset.kbDraggedEnd = "";
     });
     row.addEventListener("dragover", (e) => {
       const draggedId = workspace.dataset.kbDraggedBlock || "";
-      if (!draggedId || draggedId === row.dataset.kbBlock) return;
+      if (!draggedId) return;
+      const fromStart = Number(workspace.dataset.kbDraggedStart ?? -1);
+      const fromEnd = Number(workspace.dataset.kbDraggedEnd ?? -1);
+      const targetIdx = blocks.findIndex((b) => b.id === row.dataset.kbBlock);
+      if (targetIdx < 0 || (fromStart >= 0 && targetIdx >= fromStart && targetIdx <= fromEnd)) return;
       e.preventDefault();
-      row.classList.add("kb-block-drop-target");
+      const targetBlock = blocks[targetIdx];
+      const isExpandedParent = (HEADING_LEVEL[targetBlock.type] && !targetBlock.collapsed)
+        || (targetBlock.type === "toggle" && targetBlock.open !== false);
+      const rect = row.getBoundingClientRect();
+      const nestInside = Boolean(isExpandedParent && (e.clientY - rect.top > rect.height * 0.45) && (e.clientX - rect.left > 24));
+      row.classList.toggle("kb-block-drop-inside", nestInside);
+      row.classList.toggle("kb-block-drop-target", !nestInside);
     });
-    row.addEventListener("dragleave", () => row.classList.remove("kb-block-drop-target"));
+    row.addEventListener("dragleave", () => row.classList.remove("kb-block-drop-target", "kb-block-drop-inside"));
     row.addEventListener("drop", (e) => {
       e.preventDefault();
-      row.classList.remove("kb-block-drop-target");
+      const nestInside = row.classList.contains("kb-block-drop-inside");
+      row.classList.remove("kb-block-drop-target", "kb-block-drop-inside");
+      root.querySelectorAll(".kb-drag-temp-hidden").forEach((el) => el.classList.remove("kb-drag-temp-hidden"));
       const draggedId = workspace.dataset.kbDraggedBlock || "";
       const targetId = row.dataset.kbBlock;
       const from = blocks.findIndex((b) => b.id === draggedId);
+      const [fromStart, fromEnd] = getBlockSubtreeRange(blocks, from);
       const to = blocks.findIndex((b) => b.id === targetId);
-      if (from < 0 || to < 0 || from === to) return;
-      const [moved] = blocks.splice(from, 1);
-      blocks.splice(to, 0, moved);
       workspace.dataset.kbDraggedBlock = "";
+      workspace.dataset.kbDraggedStart = "";
+      workspace.dataset.kbDraggedEnd = "";
+      if (from < 0 || to < 0 || (to >= fromStart && to <= fromEnd)) return;
+      pushUndoSnapshot(page);
+      const count = fromEnd - fromStart + 1;
+      const moved = blocks.splice(fromStart, count);
+      const adjustedTo = to > fromEnd ? to - count : to;
+      const targetBlock = blocks[adjustedTo];
+      if (nestInside && targetBlock) {
+        if (targetBlock.type === "toggle") {
+          const baseShift = Math.min(4, (targetBlock.indent || 0) + 1) - (moved[0].indent || 0);
+          if (baseShift !== 0) moved.forEach((b) => { b.indent = Math.max(0, Math.min(4, (b.indent || 0) + baseShift)); });
+        }
+        blocks.splice(adjustedTo + 1, 0, ...moved);
+      } else {
+        blocks.splice(adjustedTo, 0, ...moved);
+      }
       savePage(page);
       rerenderBlocksOnly(page);
     });
