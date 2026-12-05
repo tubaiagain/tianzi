@@ -54,8 +54,11 @@ const kbState = {
   slash: null, // { blockId, paneId, query, activeIndex }
   linkPicker: null, // { blockId, paneId, query, activeIndex }
   cmdPaletteOpen: false,
+  cmdGlobalMode: false,
   cmdQuery: "",
   cmdIndex: 0,
+  pendingHighlightQuery: "",
+  pendingTargetPaneId: "",
   layout: null, // recursive split tree
   activePaneId: "pane-1",
   linkedScrollPanes: new Set(),
@@ -386,8 +389,33 @@ function openPageInPane(pageId, { paneId = kbState.activePaneId, newTab = false,
   recordRecentPage(pageId);
   saveSplitLayout();
   kbCtx.render();
+  const flashQuery = kbState.pendingHighlightQuery;
+  kbState.pendingHighlightQuery = "";
   requestAnimationFrame(() => {
     document.querySelector(`#kb-tree [data-kb-node="${CSS.escape(pageId)}"]`)?.scrollIntoView({ block: "nearest" });
+    if (flashQuery) {
+      const targetPane = document.querySelector(`[data-kb-pane="${CSS.escape(pane?.id || kbState.activePaneId)}"]`) || document;
+      const needle = flashQuery.toLowerCase();
+      const pageObj = findPage(pageId);
+      const blocks = pageObj ? ensureKnowledgeBlocks(pageObj) : [];
+      const hitBlock = blocks.find((b) => (b.text || stripHtmlText(b.html || "") || "").toLowerCase().includes(needle));
+      if (hitBlock) {
+        let blockEl = targetPane.querySelector(`[data-kb-block="${CSS.escape(hitBlock.id)}"]`);
+        if (!blockEl) {
+          // 若命中块被折叠标题收起，自动展开其父标题后再定位
+          blocks.forEach((b) => { if (HEADING_LEVEL[b.type] && b.collapsed) b.collapsed = false; });
+          rerenderBlocksOnly(pageObj);
+          blockEl = targetPane.querySelector(`[data-kb-block="${CSS.escape(hitBlock.id)}"]`);
+        }
+        if (blockEl) {
+          blockEl.scrollIntoView({ behavior: "smooth", block: "center" });
+          blockEl.classList.remove("kb-search-flash");
+          void blockEl.offsetWidth;
+          blockEl.classList.add("kb-search-flash");
+          window.setTimeout(() => blockEl.classList.remove("kb-search-flash"), 1550);
+        }
+      }
+    }
   });
 }
 
@@ -958,13 +986,13 @@ function renderDashboard() {
         const pinned = Boolean(kb.data?.pinned);
         const desc = (kb.data?.description || "").trim();
         return `<div class="kb-base-card${pinned ? " is-pinned" : ""}" role="button" tabindex="0" draggable="true" data-kb-base-id="${esc(kb.id)}" data-kb-enter-kb="${esc(kb.id)}">
+          ${pinned ? `<span class="kb-base-pin-badge">📌 置顶</span>` : ""}
           <button type="button" class="kb-base-more-btn" data-kb-base-menu="${esc(kb.id)}" title="知识库操作" aria-label="知识库操作">···</button>
           <div class="kb-base-card-top">
             <span class="kb-base-icon">${esc(kb.data?.emoji || "▤")}</span>
             <span class="kb-base-title">${esc(kb.title || "未命名知识库")}</span>
           </div>
-          ${pinned ? `<span class="kb-base-pin-badge">📌 置顶</span>` : ""}
-          ${desc ? `<p class="kb-base-desc">${esc(desc)}</p>` : ""}
+          <p class="kb-base-desc${desc ? "" : " is-empty"}">${esc(desc || "暂无简介")}</p>
           <div class="kb-base-meta"><span>共 ${docCount} 篇文档</span><span>${kbCtx.shortDate(kb.updatedAt)}</span></div>
         </div>`;
       }).join("")}</div>` : `<div class="empty-state"><div class="empty-illustration">▤</div><h3>还没有知识库</h3><p>点击右上角「＋ 新建知识库」创建你的第一个知识库。</p><button type="button" class="button primary" data-kb-new-base>＋ 新建知识库</button></div>`}
@@ -1340,6 +1368,7 @@ function renderSplitNode(node, totalPanes, isBottomRight = true) {
       <div class="kb-tabs-scroll">${tabsHtml}</div>
       <div class="kb-tabbar-actions">
         <button type="button" class="kb-tab-act" data-kb-new-tab="${esc(node.id)}" title="新建标签页">＋</button>
+        <button type="button" class="kb-tab-act" data-kb-tabbar-search="${esc(node.id)}" title="跨知识库搜索文档">⌕</button>
         <button type="button" class="kb-tab-act" data-kb-split-pane="${esc(node.id)}" data-dir="horizontal" title="向右拆分 (左右分屏)">◫</button>
         <button type="button" class="kb-tab-act" data-kb-split-pane="${esc(node.id)}" data-dir="vertical" title="向下拆分 (上下分屏)">⊟</button>
         <button type="button" class="kb-tab-act${isLinked ? " active" : ""}" data-kb-toggle-link-scroll="${esc(node.id)}" title="与另一面板同步滚动">⇅</button>
@@ -1812,14 +1841,16 @@ function extractContentSnippet(content, query) {
   return `${start > 0 ? "…" : ""}${plain.slice(start, end)}${end < plain.length ? "…" : ""}`;
 }
 
-export function openCommandPalette() {
+export function openCommandPalette({ global = false, paneId = "" } = {}) {
   const modal = document.querySelector("#kb-cmd-modal");
   if (!modal) return;
   kbState.cmdPaletteOpen = true;
+  kbState.cmdGlobalMode = Boolean(global);
+  kbState.pendingTargetPaneId = paneId || "";
   kbState.cmdQuery = "";
   kbState.cmdIndex = 0;
   const scopeEl = document.querySelector("#kb-cmd-scope");
-  const activeKb = kbState.activeKbId ? findPage(kbState.activeKbId) : null;
+  const activeKb = !kbState.cmdGlobalMode && kbState.activeKbId ? findPage(kbState.activeKbId) : null;
   if (scopeEl) {
     if (activeKb) {
       scopeEl.hidden = false;
@@ -1832,7 +1863,7 @@ export function openCommandPalette() {
   const input = document.querySelector("#kb-cmd-input");
   if (input) {
     input.value = "";
-    input.placeholder = activeKb ? `在「${activeKb.title || "当前知识库"}」内搜索标题、路径或正文…` : "搜索全部知识库页面标题或正文…";
+    input.placeholder = activeKb ? `在「${activeKb.title || "当前知识库"}」内搜索标题、路径或正文…` : "跨知识库搜索全部文档标题或正文…";
   }
   renderCommandPaletteList();
   kbCtx.showModal("kb-cmd-modal");
@@ -1843,7 +1874,7 @@ function renderCommandPaletteList() {
   const container = document.querySelector("#kb-cmd-list");
   if (!container) return;
   const q = kbState.cmdQuery.trim().toLowerCase();
-  const scopedKbId = kbState.activeKbId || null;
+  const scopedKbId = kbState.cmdGlobalMode ? null : (kbState.activeKbId || null);
   const pool = scopedKbId
     ? knowledgePages().filter((p) => getRootKbId(p.id) === scopedKbId)
     : knowledgePages();
@@ -1854,7 +1885,7 @@ function renderCommandPaletteList() {
       .slice()
       .sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt))
       .slice(0, 10)
-      .map((page) => ({ page, crumb: formatCommandBreadcrumb(page, scopedKbId), snippet: "" }));
+      .map((page) => ({ page, crumb: formatCommandBreadcrumb(page, scopedKbId), snippet: "", bodyHit: false }));
   } else {
     results = pool
       .map((page) => {
@@ -1868,7 +1899,7 @@ function renderCommandPaletteList() {
         if (!titleHit && !crumbHit && !bodyHit && !tagHit) return null;
         const score = titleHit ? 3 : crumbHit ? 2 : 1;
         const snippet = bodyHit ? extractContentSnippet(body, q) : "";
-        return { page, crumb, snippet, score };
+        return { page, crumb, snippet, bodyHit, score };
       })
       .filter(Boolean)
       .sort((a, b) => (b.score - a.score) || (new Date(b.page.updatedAt) - new Date(a.page.updatedAt)))
@@ -1880,20 +1911,22 @@ function renderCommandPaletteList() {
     return;
   }
   kbState.cmdIndex = Math.min(kbState.cmdIndex, results.length - 1);
-  container.innerHTML = results.map(({ page, crumb, snippet }, idx) => `<button type="button" class="kb-cmd-item${idx === kbState.cmdIndex ? " active" : ""}" data-kb-cmd-pick="${esc(page.id)}">
+  container.innerHTML = results.map(({ page, crumb, snippet, bodyHit }, idx) => `<button type="button" class="kb-cmd-item${idx === kbState.cmdIndex ? " active" : ""}" data-kb-cmd-pick="${esc(page.id)}" data-kb-body-hit="${bodyHit ? "1" : "0"}">
     <span class="kb-cmd-icon">${esc(page.data?.emoji || "📄")}</span>
     <span class="kb-cmd-body">
-      <span class="kb-cmd-head"><strong>${highlightSearchMatch(page.title || "无标题页面", q)}</strong><time class="kb-cmd-time">${kbCtx.shortDate(page.updatedAt)}</time></span>
-      <span class="kb-cmd-crumb">${highlightSearchMatch(crumb, q)}</span>
+      <span class="kb-cmd-head"><span class="kb-cmd-title-group"><strong>${highlightSearchMatch(page.title || "无标题页面", q)}</strong><span class="kb-cmd-inline-crumb">${highlightSearchMatch(crumb, q)}</span></span><time class="kb-cmd-time">${kbCtx.shortDate(page.updatedAt)}</time></span>
       ${snippet ? `<span class="kb-cmd-snippet">${highlightSearchMatch(snippet, q)}</span>` : ""}
     </span>
   </button>`).join("");
   container.querySelector(".kb-cmd-item.active")?.scrollIntoView({ block: "nearest" });
   container.querySelectorAll("[data-kb-cmd-pick]").forEach((btn) => {
     btn.addEventListener("click", () => {
+      kbState.pendingHighlightQuery = btn.dataset.kbBodyHit === "1" ? kbState.cmdQuery.trim() : "";
+      const targetPaneId = kbState.pendingTargetPaneId || kbState.activePaneId;
+      kbState.pendingTargetPaneId = "";
       kbCtx.closeModal("kb-cmd-modal");
       kbCtx.setView("knowledge");
-      openKnowledgePage(btn.dataset.kbCmdPick);
+      openKnowledgePage(btn.dataset.kbCmdPick, { paneId: targetPaneId });
     });
   });
 }
@@ -3157,6 +3190,12 @@ export function bindKnowledgeWorkspace() {
     setActivePane(btn.dataset.kbNewTab);
     void createKnowledgePage({ newTab: true });
   }));
+  workspace.querySelectorAll("[data-kb-tabbar-search]").forEach((btn) => btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const paneId = btn.dataset.kbTabbarSearch;
+    setActivePane(paneId);
+    openCommandPalette({ global: true, paneId });
+  }));
   workspace.querySelectorAll("[data-kb-split-pane]").forEach((btn) => btn.addEventListener("click", (e) => {
     e.stopPropagation();
     splitPane(btn.dataset.kbSplitPane, btn.dataset.dir || "horizontal");
@@ -3745,10 +3784,22 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
     const block = blocks.find((b) => b.id === blockId);
     if (!block) return;
 
+    el.querySelectorAll("[data-kb-link]").forEach((link) => {
+      const target = findPage(link.dataset.kbLink);
+      const broken = !target || Boolean(target.data?.trashedAt);
+      link.classList.toggle("is-broken", broken);
+      link.title = broken ? "该页面已删除或移入回收站（已失效）" : "";
+    });
+
     el.addEventListener("click", (e) => {
       const link = e.target.closest("[data-kb-link]");
       if (link) {
         e.preventDefault();
+        const target = findPage(link.dataset.kbLink);
+        if (!target || target.data?.trashedAt) {
+          kbCtx.showToast("该超链接指向的页面已失效（已删除或在回收站中）");
+          return;
+        }
         openKnowledgePage(link.dataset.kbLink, {
           paneId: workspace?.dataset?.kbPane || kbState.activePaneId,
           splitRight: Boolean(e.metaKey || e.ctrlKey)
@@ -3879,20 +3930,6 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
           savePage(page);
           rerenderBlocksOnly(page);
           focusBlockElement(block.id);
-          return;
-        }
-        // 双回车跳出：在可折叠标题内部空白子行按 Enter，立即提升出当前折叠容器变为外层顶格段落
-        const enclosingIdx = findEnclosingHeadingIdx(blocks, idx);
-        if (!isHeading && !isList && enclosingIdx >= 0 && !stripHtmlText(el.innerHTML)) {
-          const [, hEnd] = getBlockSubtreeRange(blocks, enclosingIdx);
-          const [promoted] = blocks.splice(idx, 1);
-          promoted.type = "paragraph";
-          promoted.indent = 0;
-          promoted.outOfHeading = true;
-          blocks.splice(hEnd, 0, promoted);
-          savePage(page);
-          rerenderBlocksOnly(page);
-          focusBlockElement(promoted.id, false);
           return;
         }
         // 光标位于块中间时，将光标后的内容拆分为下一个块
