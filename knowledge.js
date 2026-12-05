@@ -4,21 +4,24 @@
  * 并保持 entry.content 同步为纯文本摘要，以兼容全局搜索、总览卡片与旧版记录。
  */
 
+import {
+  ICON_THEME_COLORS,
+  KB_COVERS,
+  CURATED_COVER_PHOTOS,
+  EMOJI_CATALOG,
+  ensureAllLucideIcons,
+  getLucideIconNames,
+  renderLucideSvg,
+  renderPageIconHtml,
+  compressFileTo64Icon,
+  compressFileToCoverImage,
+  searchOnlineCovers
+} from "./kb-pickers.js?v=knowledge-notion-39";
+
 const KB_SIDEBAR_WIDTH_KEY = "tianzi.kb-sidebar-width.v1";
 const KB_SIDEBAR_COLLAPSED_KEY = "tianzi.kb-sidebar-collapsed.v1";
 const KB_RECENT_KEY = "tianzi.kb-recent.v1";
 const KB_SPLIT_LAYOUT_KEY = "tianzi.kb-split-layout.v1";
-
-const KB_COVERS = {
-  "": { label: "无封面", css: "" },
-  sage: { label: "青苔微光", css: "linear-gradient(120deg, #dce6d8 0%, #eef2ea 55%, #f7f7f2 100%)" },
-  sand: { label: "暖沙晨雾", css: "linear-gradient(120deg, #ede4d5 0%, #f5efe6 60%, #faf8f4 100%)" },
-  slate: { label: "远山青黛", css: "linear-gradient(120deg, #d7e0e6 0%, #eaeff2 60%, #f6f8f9 100%)" },
-  dusk: { label: "暮色浅紫", css: "linear-gradient(120deg, #e5dce6 0%, #f1ecf2 60%, #f9f7fa 100%)" },
-  rose: { label: "陶土暖杏", css: "linear-gradient(120deg, #ecdcd6 0%, #f5ece8 60%, #faf6f4 100%)" }
-};
-
-const KB_EMOJIS = ["📄", "💡", "📚", "🧠", "✨", "🌿", "🧭", "📌", "🔖", "🗂️", "🛠️", "🎯"];
 
 const KB_SLASH_COMMANDS = [
   { type: "paragraph", icon: "¶", label: "正文段落", keywords: "text paragraph zhengwen wenben p" },
@@ -901,7 +904,7 @@ function renderTreeNodes(parentId = "", depth = 0) {
     return `<div class="kb-tree-branch" data-kb-branch="${esc(page.id)}">
       <div class="kb-tree-row${active ? " active" : ""}${selected ? " is-selected" : ""}" style="padding-left:${8 + depth * 14}px" draggable="true" data-kb-node="${esc(page.id)}">
         <button type="button" class="kb-tree-toggle${hasKids ? "" : " is-empty"}${collapsed ? " is-collapsed" : ""}" data-kb-toggle="${esc(page.id)}" aria-label="折叠/展开">${hasKids ? "▾" : "·"}</button>
-        <button type="button" class="kb-tree-link" data-kb-open="${esc(page.id)}"><span class="kb-tree-emoji">${esc(emoji)}</span><span class="kb-tree-title">${esc(page.title || "无标题页面")}</span></button>
+        <button type="button" class="kb-tree-link" data-kb-open="${esc(page.id)}">${renderPageIconHtml(page, { size: 14, className: "kb-tree-emoji" })}<span class="kb-tree-title">${esc(page.title || "无标题页面")}</span></button>
         <span class="kb-tree-actions">
           <button type="button" class="kb-tree-act" data-kb-add-child="${esc(page.id)}" title="新建子页面">＋</button>
           <button type="button" class="kb-tree-act" data-kb-node-menu="${esc(page.id)}" title="更多操作">···</button>
@@ -970,7 +973,7 @@ function renderDashboard() {
         <div class="kb-recent-cover" style="${page.data?.cover && KB_COVERS[page.data.cover]?.css ? `background:${KB_COVERS[page.data.cover].css}` : ""}"></div>
         <div class="kb-recent-body">
           <div class="kb-recent-crumb">${esc(formatCommandBreadcrumb(page, null))}</div>
-          <div class="kb-recent-title"><span>${esc(page.data?.emoji || "📄")}</span><strong>${esc(page.title || "无标题页面")}</strong></div>
+          <div class="kb-recent-title">${renderPageIconHtml(page, { size: 15 })}<strong>${esc(page.title || "无标题页面")}</strong></div>
           <small>${kbCtx.shortDate(page.updatedAt)}</small>
         </div>
       </button>`).join("")}</div>` : `<div class="kb-tree-empty">暂无匹配的文档</div>`}
@@ -989,7 +992,7 @@ function renderDashboard() {
           ${pinned ? `<span class="kb-base-pin-badge">📌 置顶</span>` : ""}
           <button type="button" class="kb-base-more-btn" data-kb-base-menu="${esc(kb.id)}" title="知识库操作" aria-label="知识库操作">···</button>
           <div class="kb-base-card-top">
-            <span class="kb-base-icon">${esc(kb.data?.emoji || "▤")}</span>
+            ${renderPageIconHtml(kb, { size: 20, fallback: "▤", className: "kb-base-icon" })}
             <span class="kb-base-title">${esc(kb.title || "未命名知识库")}</span>
           </div>
           <p class="kb-base-desc${desc ? "" : " is-empty"}">${esc(desc || "暂无简介")}</p>
@@ -1250,12 +1253,29 @@ function renderMiniToc(blocks) {
   </aside>`;
 }
 
+function renderCoverBannerMarkup(page) {
+  const cover = page?.data?.cover || "";
+  if (!cover) return "";
+  const preset = KB_COVERS[cover];
+  const isImage = !preset && (/^(https?:\/\/|data:image\/)/i.test(cover));
+  if (!preset && !isImage) return "";
+  const pos = Math.min(100, Math.max(0, Number(page?.data?.coverPosition ?? 50)));
+  return `<div class="kb-cover-banner${isImage ? " is-photo" : ""}" data-kb-cover-banner="${esc(page.id)}" ${preset ? `style="background:${preset.css}"` : ""}>
+    ${isImage ? `<img class="kb-cover-img" src="${esc(cover)}" alt="" style="object-position:center ${pos}%" draggable="false" />` : ""}
+    <div class="kb-cover-actions">
+      <button type="button" class="kb-cover-change" data-kb-cycle-cover="${esc(page.id)}">更换封面</button>
+      ${isImage ? `<button type="button" class="kb-cover-change" data-kb-reposition-cover="${esc(page.id)}">调整位置</button>` : ""}
+      <button type="button" class="kb-cover-change" data-kb-remove-cover="${esc(page.id)}">移除</button>
+    </div>
+  </div>`;
+}
+
 function renderEditor(page, pane) {
   const blocks = ensureKnowledgeBlocks(page);
   const breadcrumbs = getBreadcrumbs(page);
   const fontClass = `kb-font-${page.data?.font || "sans"}`;
   const widthClass = page.data?.fullWidth ? "is-full-width" : "";
-  const coverCss = page.data?.cover && KB_COVERS[page.data.cover]?.css ? KB_COVERS[page.data.cover].css : "";
+  const hasCover = Boolean(page.data?.cover && (KB_COVERS[page.data.cover] || /^(https?:\/\/|data:image\/)/i.test(page.data.cover)));
   const backlinks = getBacklinks(page.id);
   const tags = page.tags || [];
 
@@ -1290,16 +1310,16 @@ function renderEditor(page, pane) {
     </div>
 
     <div class="kb-canvas-scroll">
-      ${coverCss ? `<div class="kb-cover-banner" style="background:${coverCss}"><button type="button" class="kb-cover-change" data-kb-cycle-cover="${esc(page.id)}">更换封面</button></div>` : ""}
+      ${renderCoverBannerMarkup(page)}
       <div class="kb-canvas-inner">
         <div class="kb-page-header">
           <div class="kb-header-hover-tools">
             <button type="button" data-kb-cycle-emoji="${esc(page.id)}">添加/切换图标</button>
-            <button type="button" data-kb-cycle-cover="${esc(page.id)}">${coverCss ? "切换封面" : "添加封面"}</button>
+            <button type="button" data-kb-cycle-cover="${esc(page.id)}">${hasCover ? "切换封面" : "添加封面"}</button>
             <button type="button" data-kb-focus-tag-input>添加标签</button>
           </div>
           <div class="kb-title-row">
-            ${page.data?.emoji ? `<button type="button" class="kb-page-emoji" data-kb-cycle-emoji="${esc(page.id)}" title="点击切换图标">${esc(page.data.emoji)}</button>` : ""}
+            ${(page.data?.icon || page.data?.emoji) ? `<button type="button" class="kb-page-emoji" data-kb-cycle-emoji="${esc(page.id)}" title="点击切换图标">${renderPageIconHtml(page, { size: 32, className: "kb-page-icon-glyph" })}</button>` : ""}
             <input class="kb-page-title" value="${esc(page.title || "")}" maxlength="120" placeholder="无标题页面" />
           </div>
           <div class="kb-page-meta-row">
@@ -1357,7 +1377,7 @@ function renderSplitNode(node, totalPanes, isBottomRight = true) {
     if (!tabPage) return "";
     const activeTab = !showDashboard && tabId === node.activeTabId;
     return `<div class="kb-tab${activeTab ? " active" : ""}" draggable="true" data-kb-tab="${esc(tabId)}" data-kb-pane-id="${esc(node.id)}" title="${esc(tabPage.title || "无标题页面")}">
-      <span class="kb-tab-emoji">${esc(tabPage.data?.emoji || "📄")}</span>
+      ${renderPageIconHtml(tabPage, { size: 13, className: "kb-tab-emoji" })}
       <span class="kb-tab-title">${esc(tabPage.title || "无标题页面")}</span>
       <button type="button" class="kb-tab-close" data-kb-close-tab="${esc(tabId)}" data-kb-pane-id="${esc(node.id)}" aria-label="关闭标签">×</button>
     </div>`;
@@ -1492,6 +1512,7 @@ export function renderKnowledgeWorkspace() {
       <button type="button" data-kb-format="highlight" title="高亮底纹">🖍</button>
     </div>
     <div class="kb-floating-menu" id="kb-node-menu" hidden></div>
+    <div class="kb-picker-popover" id="kb-picker-popover" hidden></div>
   </div>`;
 }
 
@@ -1963,6 +1984,7 @@ export function bindKnowledgeWorkspace() {
       if (!event.target.closest(".kb-link-menu")) { document.querySelectorAll(".kb-link-menu").forEach((m) => { m.hidden = true; }); kbState.linkPicker = null; }
       if (!event.target.closest(".kb-block-menu") && !event.target.closest("[data-kb-block-menu]")) { document.querySelectorAll(".kb-block-menu").forEach((m) => { m.hidden = true; }); }
       if (!event.target.closest("#kb-node-menu") && !event.target.closest("[data-kb-node-menu]")) { const m = document.querySelector("#kb-node-menu"); if (m) m.hidden = true; }
+      if (!event.target.closest("#kb-picker-popover") && !event.target.closest("[data-kb-cycle-emoji]") && !event.target.closest("[data-kb-cycle-cover]")) { const p = document.querySelector("#kb-picker-popover"); if (p) p.hidden = true; }
       if (!event.target.closest(".kb-page-menu-wrap")) { document.querySelectorAll(".kb-page-menu").forEach((m) => { m.hidden = true; }); }
       if (!event.target.closest(".kb-switcher-wrap")) { document.querySelectorAll(".kb-switcher-menu").forEach((m) => { m.hidden = true; }); }
     });
@@ -3487,19 +3509,275 @@ export function bindKnowledgeWorkspace() {
       renderBacklinksSection();
     });
 
-    paneEl.querySelectorAll("[data-kb-cycle-emoji]").forEach((btn) => btn.addEventListener("click", () => {
-      const idx = KB_EMOJIS.indexOf(page.data?.emoji || "");
-      page.data = { ...(page.data || {}), emoji: KB_EMOJIS[(idx + 1) % KB_EMOJIS.length] };
-      syncLinkedPageTitle(page);
+function openIconPicker(page, anchorEl) {
+  const pop = document.querySelector("#kb-picker-popover");
+  if (!pop || !page) return;
+  const rect = anchorEl.getBoundingClientRect();
+  pop.style.left = `${Math.max(12, Math.min(window.innerWidth - 360, rect.left))}px`;
+  pop.style.top = `${Math.max(12, Math.min(window.innerHeight - 380, rect.bottom + 6))}px`;
+
+  let activeTab = page.data?.icon?.type === "lucide" ? "lucide" : (page.data?.icon?.type === "image" ? "upload" : "emoji");
+  let query = "";
+  let selectedColor = page.data?.icon?.color || ICON_THEME_COLORS[0].hex;
+
+  const applyIcon = (nextData) => {
+    page.data = { ...(page.data || {}), ...nextData };
+    syncLinkedPageTitle(page);
+    savePage(page, { immediate: true });
+    pop.hidden = true;
+    kbCtx.render();
+  };
+
+  const renderBody = () => {
+    const q = query.trim().toLowerCase();
+    let bodyHtml = "";
+    if (activeTab === "emoji") {
+      const items = q ? EMOJI_CATALOG.filter(([e, kw]) => e.includes(q) || kw.toLowerCase().includes(q)) : EMOJI_CATALOG;
+      bodyHtml = `
+        <input class="kb-picker-search" type="search" value="${esc(query)}" placeholder="搜索 Emoji（如：书、火箭、book）…" data-kb-ip-search />
+        <div class="kb-emoji-grid">
+          ${items.map(([e]) => `<button type="button" class="kb-emoji-cell" data-kb-pick-emoji="${esc(e)}">${e}</button>`).join("") || `<div class="kb-tree-empty">未找到匹配 Emoji</div>`}
+        </div>`;
+    } else if (activeTab === "lucide") {
+      const names = getLucideIconNames();
+      const filtered = (q ? names.filter((n) => n.includes(q)) : names).slice(0, 120);
+      bodyHtml = `
+        <input class="kb-picker-search" type="search" value="${esc(query)}" placeholder="搜索 1000+ 矢量图标（英文关键词，如 book, star, code）…" data-kb-ip-search />
+        <div class="kb-color-swatches">
+          ${ICON_THEME_COLORS.map((c) => `<button type="button" class="kb-color-dot${selectedColor === c.hex ? " active" : ""}" style="background:${c.hex}" data-kb-ip-color="${c.hex}" title="${c.label}"></button>`).join("")}
+        </div>
+        <div class="kb-lucide-grid">
+          ${filtered.map((n) => `<button type="button" class="kb-lucide-cell" data-kb-pick-lucide="${esc(n)}" title="${esc(n)}">${renderLucideSvg(n, selectedColor, 18)}</button>`).join("") || `<div class="kb-tree-empty">未找到匹配图标</div>`}
+        </div>`;
+    } else {
+      bodyHtml = `
+        <div class="kb-upload-pane">
+          <p>上传本地图片，自动居中裁剪并压缩为 64×64 图标</p>
+          <label class="button primary kb-upload-btn">选择图片文件<input type="file" accept="image/*" hidden data-kb-ip-file /></label>
+        </div>`;
+    }
+
+    pop.innerHTML = `
+      <div class="kb-picker-head">
+        <div class="kb-picker-tabs">
+          <button type="button" class="${activeTab === "emoji" ? "active" : ""}" data-kb-ip-tab="emoji">Emoji</button>
+          <button type="button" class="${activeTab === "lucide" ? "active" : ""}" data-kb-ip-tab="lucide">矢量图标</button>
+          <button type="button" class="${activeTab === "upload" ? "active" : ""}" data-kb-ip-tab="upload">自定义上传</button>
+        </div>
+        <button type="button" class="kb-picker-clear" data-kb-ip-remove>移除</button>
+      </div>
+      <div class="kb-picker-body">${bodyHtml}</div>`;
+    pop.hidden = false;
+
+    pop.querySelectorAll("[data-kb-ip-tab]").forEach((b) => b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      activeTab = b.dataset.kbIpTab;
+      query = "";
+      renderBody();
+      if (activeTab === "lucide") void ensureAllLucideIcons().then(() => { if (!pop.hidden && activeTab === "lucide") renderBody(); });
+    }));
+    pop.querySelector("[data-kb-ip-remove]")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      applyIcon({ emoji: "", icon: null });
+    });
+    const searchEl = pop.querySelector("[data-kb-ip-search]");
+    searchEl?.addEventListener("input", () => {
+      query = searchEl.value;
+      const pos = searchEl.selectionStart ?? query.length;
+      renderBody();
+      const next = pop.querySelector("[data-kb-ip-search]");
+      if (next) { next.focus(); next.setSelectionRange(pos, pos); }
+    });
+    pop.querySelectorAll("[data-kb-pick-emoji]").forEach((b) => b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      applyIcon({ emoji: b.dataset.kbPickEmoji, icon: null });
+    }));
+    pop.querySelectorAll("[data-kb-ip-color]").forEach((b) => b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      selectedColor = b.dataset.kbIpColor;
+      if (page.data?.icon?.type === "lucide") {
+        page.data.icon.color = selectedColor;
+        savePage(page, { immediate: true });
+      }
+      renderBody();
+    }));
+    pop.querySelectorAll("[data-kb-pick-lucide]").forEach((b) => b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      applyIcon({ icon: { type: "lucide", name: b.dataset.kbPickLucide, color: selectedColor } });
+    }));
+    pop.querySelector("[data-kb-ip-file]")?.addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      try {
+        const src = await compressFileTo64Icon(file);
+        applyIcon({ icon: { type: "image", src } });
+      } catch {
+        kbCtx.showToast("图片处理失败，请更换图片");
+      }
+    });
+  };
+  renderBody();
+}
+
+function openCoverPicker(page, anchorEl) {
+  const pop = document.querySelector("#kb-picker-popover");
+  if (!pop || !page) return;
+  const rect = anchorEl.getBoundingClientRect();
+  pop.style.left = `${Math.max(12, Math.min(window.innerWidth - 380, rect.right - 360))}px`;
+  pop.style.top = `${Math.max(12, Math.min(window.innerHeight - 380, rect.bottom + 6))}px`;
+
+  let activeTab = "presets";
+  let photoQuery = "";
+  let photos = CURATED_COVER_PHOTOS;
+  let loadingPhotos = false;
+
+  const applyCover = (coverVal) => {
+    page.data = { ...(page.data || {}), cover: coverVal, coverPosition: 50 };
+    savePage(page, { immediate: true });
+    pop.hidden = true;
+    kbCtx.render();
+  };
+
+  const renderBody = () => {
+    let bodyHtml = "";
+    if (activeTab === "presets") {
+      bodyHtml = `<div class="kb-cover-preset-grid">
+        ${Object.entries(KB_COVERS).map(([key, info]) => `<button type="button" class="kb-cover-swatch${page.data?.cover === key ? " active" : ""}" style="background:${info.css}" data-kb-cp-preset="${esc(key)}" title="${esc(info.label)}"><span>${esc(info.label)}</span></button>`).join("")}
+      </div>`;
+    } else if (activeTab === "online") {
+      const quickTags = ["自然风景", "极简建筑", "桌面办公", "星空宇宙", "海洋", "抽象艺术"];
+      bodyHtml = `
+        <form class="kb-cover-search-form" data-kb-cp-search-form>
+          <input class="kb-picker-search" type="search" value="${esc(photoQuery)}" placeholder="搜索在线高清图库（输入关键词回车）…" data-kb-cp-search />
+          <button type="submit" class="button quiet">搜索</button>
+        </form>
+        <div class="kb-cover-topic-chips">${quickTags.map((t) => `<button type="button" data-kb-cp-topic="${esc(t)}">${esc(t)}</button>`).join("")}</div>
+        ${loadingPhotos ? `<div class="kb-tree-empty">正在检索高清图库…</div>` : `<div class="kb-cover-photo-grid">
+          ${photos.map((p) => `<button type="button" class="kb-cover-photo-cell" data-kb-cp-url="${esc(p.url)}" title="${esc(p.title || "")}"><img src="${esc(p.thumb || p.url)}" alt="" loading="lazy" /></button>`).join("")}
+        </div>`}`;
+    } else {
+      bodyHtml = `
+        <div class="kb-upload-pane">
+          <p>上传本地图片作为页面封面，自动优化体积并支持上下拖拽调整位置</p>
+          <label class="button primary kb-upload-btn">选择封面图片<input type="file" accept="image/*" hidden data-kb-cp-file /></label>
+        </div>`;
+    }
+
+    pop.innerHTML = `
+      <div class="kb-picker-head">
+        <div class="kb-picker-tabs">
+          <button type="button" class="${activeTab === "presets" ? "active" : ""}" data-kb-cp-tab="presets">渐变与纹理</button>
+          <button type="button" class="${activeTab === "online" ? "active" : ""}" data-kb-cp-tab="online">在线图库</button>
+          <button type="button" class="${activeTab === "upload" ? "active" : ""}" data-kb-cp-tab="upload">本地上传</button>
+        </div>
+        <button type="button" class="kb-picker-clear" data-kb-cp-remove>移除</button>
+      </div>
+      <div class="kb-picker-body">${bodyHtml}</div>`;
+    pop.hidden = false;
+
+    pop.querySelectorAll("[data-kb-cp-tab]").forEach((b) => b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      activeTab = b.dataset.kbCpTab;
+      renderBody();
+    }));
+    pop.querySelector("[data-kb-cp-remove]")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      applyCover("");
+    });
+    pop.querySelectorAll("[data-kb-cp-preset]").forEach((b) => b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      applyCover(b.dataset.kbCpPreset);
+    }));
+    const runPhotoSearch = async (qStr) => {
+      photoQuery = qStr;
+      loadingPhotos = true;
+      renderBody();
+      photos = await searchOnlineCovers(qStr);
+      loadingPhotos = false;
+      if (!pop.hidden && activeTab === "online") renderBody();
+    };
+    pop.querySelector("[data-kb-cp-search-form]")?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      void runPhotoSearch(pop.querySelector("[data-kb-cp-search]")?.value || "");
+    });
+    pop.querySelectorAll("[data-kb-cp-topic]").forEach((b) => b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      void runPhotoSearch(b.dataset.kbCpTopic);
+    }));
+    pop.querySelectorAll("[data-kb-cp-url]").forEach((b) => b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      applyCover(b.dataset.kbCpUrl);
+    }));
+    pop.querySelector("[data-kb-cp-file]")?.addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      try {
+        const dataUrl = await compressFileToCoverImage(file);
+        applyCover(dataUrl);
+      } catch {
+        kbCtx.showToast("封面图片处理失败");
+      }
+    });
+  };
+  renderBody();
+}
+
+    paneEl.querySelectorAll("[data-kb-cycle-emoji]").forEach((btn) => btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openIconPicker(page, btn);
+    }));
+    paneEl.querySelectorAll("[data-kb-cycle-cover]").forEach((btn) => btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openCoverPicker(page, btn);
+    }));
+    paneEl.querySelectorAll("[data-kb-remove-cover]").forEach((btn) => btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      page.data = { ...(page.data || {}), cover: "" };
       savePage(page, { immediate: true });
       kbCtx.render();
     }));
-    paneEl.querySelectorAll("[data-kb-cycle-cover]").forEach((btn) => btn.addEventListener("click", () => {
-      const keys = Object.keys(KB_COVERS);
-      const idx = keys.indexOf(page.data?.cover || "");
-      page.data = { ...(page.data || {}), cover: keys[(idx + 1) % keys.length] };
-      savePage(page, { immediate: true });
-      kbCtx.render();
+    paneEl.querySelectorAll("[data-kb-reposition-cover]").forEach((btn) => btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const banner = paneEl.querySelector(`[data-kb-cover-banner="${CSS.escape(page.id)}"]`);
+      const img = banner?.querySelector(".kb-cover-img");
+      if (!banner || !img) return;
+      banner.classList.add("is-repositioning");
+      const hint = document.createElement("div");
+      hint.className = "kb-reposition-hint";
+      hint.innerHTML = `<span>上下拖拽调整封面位置</span><button type="button" data-kb-repo-done>完成</button>`;
+      banner.appendChild(hint);
+      let pos = Math.min(100, Math.max(0, Number(page.data?.coverPosition ?? 50)));
+      let dragging = false;
+      let startY = 0;
+      let startPos = pos;
+      const onDown = (pe) => {
+        if (pe.target.closest("[data-kb-repo-done]")) return;
+        dragging = true;
+        startY = pe.clientY;
+        startPos = pos;
+        banner.setPointerCapture?.(pe.pointerId);
+      };
+      const onMove = (pe) => {
+        if (!dragging) return;
+        const delta = ((startY - pe.clientY) / Math.max(80, banner.clientHeight)) * 100;
+        pos = Math.round(Math.min(100, Math.max(0, startPos + delta)));
+        img.style.objectPosition = `center ${pos}%`;
+      };
+      const onUp = () => { dragging = false; };
+      banner.addEventListener("pointerdown", onDown);
+      banner.addEventListener("pointermove", onMove);
+      banner.addEventListener("pointerup", onUp);
+      hint.querySelector("[data-kb-repo-done]")?.addEventListener("click", () => {
+        banner.removeEventListener("pointerdown", onDown);
+        banner.removeEventListener("pointermove", onMove);
+        banner.removeEventListener("pointerup", onUp);
+        banner.classList.remove("is-repositioning");
+        hint.remove();
+        page.data = { ...(page.data || {}), coverPosition: pos };
+        savePage(page, { immediate: true });
+        kbCtx.showToast("封面位置已保存");
+      });
     }));
     paneEl.querySelector("[data-kb-focus-tag-input]")?.addEventListener("click", () => {
       paneEl.querySelector(".kb-tag-add-input")?.focus();
