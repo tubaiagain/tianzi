@@ -16,7 +16,13 @@ import {
   compressFileTo64Icon,
   compressFileToCoverImage,
   searchOnlineCovers
-} from "./kb-pickers.js?v=knowledge-notion-39";
+} from "./kb-pickers.js?v=knowledge-notion-40";
+import {
+  CARD_STYLES,
+  createCardData,
+  renderCardBlockMarkup,
+  openCardEditorPopover
+} from "./kb-cards.js?v=knowledge-notion-40";
 
 const KB_SIDEBAR_WIDTH_KEY = "tianzi.kb-sidebar-width.v1";
 const KB_SIDEBAR_COLLAPSED_KEY = "tianzi.kb-sidebar-collapsed.v1";
@@ -37,7 +43,12 @@ const KB_SLASH_COMMANDS = [
   { type: "code", icon: "</>", label: "代码块", keywords: "code daima snippet" },
   { type: "table", icon: "▦", label: "轻量表格", keywords: "table biaoge" },
   { type: "image", icon: "🖼", label: "图片", keywords: "image img tupian" },
-  { type: "divider", icon: "―", label: "分割线", keywords: "divider hr line fengexian" }
+  { type: "divider", icon: "―", label: "分割线", keywords: "divider hr line fengexian" },
+  { type: "card:cover", icon: "🖼", label: "封面卡 (CoverCard)", keywords: "card cover fengmian kapian" },
+  { type: "card:note", icon: "🗒", label: "便签卡 (NoteCard)", keywords: "card note bianqian kapian" },
+  { type: "card:article", icon: "📰", label: "图文卡 (ArticleCard)", keywords: "card article tuwen kapian" },
+  { type: "card:nav", icon: "🧭", label: "导航卡 (NavGrid)", keywords: "card nav grid daohang kapian" },
+  { type: "card:audio", icon: "🎵", label: "音频卡 (AudioCard)", keywords: "card audio yinpin kapian" }
 ];
 
 const kbState = {
@@ -1154,7 +1165,37 @@ function renderBlockMarkup(block, index, blocks, hiddenCount = 0) {
     paragraph: ""
   };
   let body = "";
-  if (block.type === "divider") {
+  if (block.type === "card" || block.type === "cardRow") {
+    body = renderCardBlockMarkup(block, {
+      resolveLinked: (entryId) => {
+        const entry = kbCtx.getEntries().find((e) => e.id === entryId && !e.data?.trashedAt);
+        if (!entry) return null;
+        if (entry.kind === "knowledge") {
+          const descCount = countKbDescendants(entry.id);
+          const cover = entry.data?.cover && /^(https?:\/\/|data:image\/)/i.test(entry.data.cover) ? entry.data.cover : "";
+          return {
+            id: entry.id,
+            kind: "knowledge",
+            page: entry,
+            title: entry.title || "无标题页面",
+            summary: blocksToPlainText(ensureKnowledgeBlocks(entry)).slice(0, 120),
+            coverUrl: cover,
+            crumb: formatCommandBreadcrumb(entry, null),
+            meta: `${descCount ? `共 ${descCount + 1} 篇 · ` : ""}${kbCtx.shortDate(entry.updatedAt)}`
+          };
+        }
+        return {
+          id: entry.id,
+          kind: "notes",
+          title: entry.title || "小记",
+          summary: (entry.content || "").slice(0, 120),
+          coverUrl: "",
+          crumb: `小记 · ${kbCtx.shortDate(entry.updatedAt)}`,
+          meta: kbCtx.shortDate(entry.updatedAt)
+        };
+      }
+    });
+  } else if (block.type === "divider") {
     body = `<div class="kb-divider-line" tabindex="0" data-kb-block-focus="${esc(block.id)}"></div>`;
   } else if (block.type === "code") {
     body = `<div class="kb-code-block">
@@ -1656,7 +1697,13 @@ function applySlashCommand(type, paneEl = null) {
   const blocks = ensureKnowledgeBlocks(page);
   const block = blocks.find((b) => b.id === kbState.slash.blockId);
   if (!block) return;
-  block.type = type;
+  if (type.startsWith("card:")) {
+    const style = type.slice(5) || "cover";
+    const cardObj = createCardData(style, { id: block.id });
+    Object.assign(block, cardObj, { type: "card" });
+  } else {
+    block.type = type;
+  }
   block.html = "";
   block.text = "";
   kbState.slash = null;
@@ -1664,7 +1711,7 @@ function applySlashCommand(type, paneEl = null) {
   if (menu) menu.hidden = true;
   savePage(page);
   rerenderBlocksOnly(page);
-  focusBlockElement(block.id, true, scope);
+  if (!type.startsWith("card:")) focusBlockElement(block.id, true, scope);
 }
 
 function renderLinkMenu(blockId, paneEl = null) {
@@ -1984,7 +2031,7 @@ export function bindKnowledgeWorkspace() {
       if (!event.target.closest(".kb-link-menu")) { document.querySelectorAll(".kb-link-menu").forEach((m) => { m.hidden = true; }); kbState.linkPicker = null; }
       if (!event.target.closest(".kb-block-menu") && !event.target.closest("[data-kb-block-menu]")) { document.querySelectorAll(".kb-block-menu").forEach((m) => { m.hidden = true; }); }
       if (!event.target.closest("#kb-node-menu") && !event.target.closest("[data-kb-node-menu]")) { const m = document.querySelector("#kb-node-menu"); if (m) m.hidden = true; }
-      if (!event.target.closest("#kb-picker-popover") && !event.target.closest("[data-kb-cycle-emoji]") && !event.target.closest("[data-kb-cycle-cover]")) { const p = document.querySelector("#kb-picker-popover"); if (p) p.hidden = true; }
+      if (!event.target.closest("#kb-picker-popover") && !event.target.closest("[data-kb-cycle-emoji]") && !event.target.closest("[data-kb-cycle-cover]") && !event.target.closest("[data-kb-card-edit-btn]")) { const p = document.querySelector("#kb-picker-popover"); if (p) p.hidden = true; }
       if (!event.target.closest(".kb-page-menu-wrap")) { document.querySelectorAll(".kb-page-menu").forEach((m) => { m.hidden = true; }); }
       if (!event.target.closest(".kb-switcher-wrap")) { document.querySelectorAll(".kb-switcher-menu").forEach((m) => { m.hidden = true; }); }
     });
@@ -4333,6 +4380,157 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
     });
   });
 
+  // 卡片式布局组件交互（切换样式、编辑内容、删除、跳转、音频、列宽拖拽）
+  const findCardLocation = (cardId) => {
+    for (let i = 0; i < blocks.length; i += 1) {
+      const b = blocks[i];
+      if (b.type === "card" && b.id === cardId) return { block: b, blockIdx: i, colIdx: -1, card: b };
+      if (b.type === "cardRow" && Array.isArray(b.columns)) {
+        const cIdx = b.columns.findIndex((c) => c.id === cardId);
+        if (cIdx >= 0) return { block: b, blockIdx: i, colIdx: cIdx, card: b.columns[cIdx] };
+      }
+    }
+    return null;
+  };
+  root.querySelectorAll("[data-kb-card-style-btn]").forEach((btn) => btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const loc = findCardLocation(btn.dataset.kbCardStyleBtn);
+    const menu = document.querySelector("#kb-node-menu");
+    if (!loc || !menu) return;
+    const rect = btn.getBoundingClientRect();
+    menu.style.left = `${Math.max(12, Math.min(window.innerWidth - 180, rect.left))}px`;
+    menu.style.top = `${Math.min(window.innerHeight - 210, rect.bottom + 4)}px`;
+    menu.innerHTML = `<div class="kb-menu-label">无损切换卡片样式</div>`
+      + CARD_STYLES.map((s) => `<button type="button" class="kb-menu-item${loc.card.cardStyle === s.key ? " active" : ""}" data-kb-cs-pick="${s.key}"><span>${s.icon} ${s.label}</span>${loc.card.cardStyle === s.key ? "<small>✓</small>" : ""}</button>`).join("");
+    menu.hidden = false;
+    menu.querySelectorAll("[data-kb-cs-pick]").forEach((item) => item.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      menu.hidden = true;
+      pushUndoSnapshot(page);
+      loc.card.cardStyle = item.dataset.kbCsPick;
+      savePage(page, { immediate: true });
+      rerenderBlocksOnly(page);
+    }));
+  }));
+  root.querySelectorAll("[data-kb-card-edit-btn]").forEach((btn) => btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const loc = findCardLocation(btn.dataset.kbCardEditBtn);
+    if (!loc) return;
+    openCardEditorPopover(loc.card, {
+      allEntries: kbCtx.getEntries(),
+      onSave: (updated) => {
+        pushUndoSnapshot(page);
+        Object.assign(loc.card, updated);
+        savePage(page, { immediate: true });
+        rerenderBlocksOnly(page);
+      }
+    });
+  }));
+  root.querySelectorAll("[data-kb-card-del-btn]").forEach((btn) => btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const loc = findCardLocation(btn.dataset.kbCardDelBtn);
+    if (!loc) return;
+    pushUndoSnapshot(page);
+    if (loc.colIdx >= 0) {
+      loc.block.columns.splice(loc.colIdx, 1);
+      if (loc.block.columns.length <= 1) {
+        const sole = loc.block.columns[0];
+        if (sole) blocks.splice(loc.blockIdx, 1, { ...sole, type: "card" });
+        else blocks.splice(loc.blockIdx, 1);
+      } else {
+        loc.block.ratios = loc.block.columns.map(() => 1 / loc.block.columns.length);
+      }
+    } else if (blocks.length === 1) {
+      blocks[0] = createBlock("paragraph");
+    } else {
+      blocks.splice(loc.blockIdx, 1);
+    }
+    savePage(page, { immediate: true });
+    rerenderBlocksOnly(page);
+  }));
+  root.querySelectorAll("[data-kb-card-open]").forEach((cardEl) => cardEl.addEventListener("click", (e) => {
+    if (e.target.closest(".kb-card-toolbar")) return;
+    const id = cardEl.dataset.kbCardOpen;
+    const entry = kbCtx.getEntries().find((item) => item.id === id && !item.data?.trashedAt);
+    if (!entry) return;
+    if (entry.kind === "knowledge") openKnowledgePage(entry.id, { paneId: workspace?.dataset?.kbPane || kbState.activePaneId });
+    else kbCtx.setView("notes");
+  }));
+  root.querySelectorAll("[data-kb-nav-jump]").forEach((btn) => btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (btn.dataset.pageId) openKnowledgePage(btn.dataset.pageId, { paneId: workspace?.dataset?.kbPane || kbState.activePaneId });
+    else if (btn.dataset.url) {
+      const url = /^https?:\/\//i.test(btn.dataset.url) ? btn.dataset.url : `https://${btn.dataset.url}`;
+      window.open(url, "_blank", "noopener,noreferrer");
+    } else {
+      kbCtx.showToast("请先点击右上角「编辑内容」设置跳转链接");
+    }
+  }));
+  const fmtTime = (sec) => {
+    if (!Number.isFinite(sec) || sec < 0) return "00:00";
+    const m = Math.floor(sec / 60);
+    const s = Math.floor(sec % 60);
+    return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  };
+  root.querySelectorAll("[data-kb-audio-el]").forEach((audio) => {
+    const id = audio.dataset.kbAudioEl;
+    const seek = root.querySelector(`[data-kb-audio-seek="${CSS.escape(id)}"]`);
+    const timeEl = root.querySelector(`[data-kb-audio-time="${CSS.escape(id)}"]`);
+    const toggleBtn = root.querySelector(`[data-kb-audio-toggle="${CSS.escape(id)}"]`);
+    const syncTime = () => {
+      if (timeEl) timeEl.textContent = `${fmtTime(audio.currentTime)} / ${fmtTime(audio.duration || 0)}`;
+      if (seek && audio.duration) seek.value = String(Math.round((audio.currentTime / audio.duration) * 100));
+    };
+    audio.addEventListener("loadedmetadata", syncTime);
+    audio.addEventListener("timeupdate", syncTime);
+    audio.addEventListener("ended", () => { if (toggleBtn) toggleBtn.textContent = "▶"; });
+  });
+  root.querySelectorAll("[data-kb-audio-toggle]").forEach((btn) => btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const audio = root.querySelector(`[data-kb-audio-el="${CSS.escape(btn.dataset.kbAudioToggle)}"]`);
+    if (!audio) { kbCtx.showToast("请先在「编辑内容」中添加音频链接或上传音频"); return; }
+    if (audio.paused) { void audio.play(); btn.textContent = "❚❚"; }
+    else { audio.pause(); btn.textContent = "▶"; }
+  }));
+  root.querySelectorAll("[data-kb-audio-seek]").forEach((seek) => seek.addEventListener("input", () => {
+    const audio = root.querySelector(`[data-kb-audio-el="${CSS.escape(seek.dataset.kbAudioSeek)}"]`);
+    if (audio && audio.duration) audio.currentTime = (Number(seek.value) / 100) * audio.duration;
+  }));
+  root.querySelectorAll("[data-kb-card-resizer]").forEach((res) => res.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    const rowBlock = blocks.find((b) => b.id === res.dataset.kbCardResizer);
+    const rowEl = res.closest(".kb-card-row");
+    if (!rowBlock || !rowEl || !Array.isArray(rowBlock.columns)) return;
+    const colIdx = Number(res.dataset.colIdx);
+    const ratios = Array.isArray(rowBlock.ratios) && rowBlock.ratios.length === rowBlock.columns.length
+      ? [...rowBlock.ratios]
+      : rowBlock.columns.map(() => 1 / rowBlock.columns.length);
+    const startX = e.clientX;
+    const pairSum = ratios[colIdx] + ratios[colIdx + 1];
+    const totalW = Math.max(200, rowEl.clientWidth);
+    const startLeft = ratios[colIdx];
+    const onMove = (ev) => {
+      const delta = (ev.clientX - startX) / totalW;
+      const nextLeft = Math.min(pairSum - 0.18, Math.max(0.18, startLeft + delta));
+      ratios[colIdx] = nextLeft;
+      ratios[colIdx + 1] = pairSum - nextLeft;
+      const parts = [];
+      ratios.forEach((r, idx) => {
+        parts.push(`minmax(0,${(r * 100).toFixed(2)}fr)`);
+        if (idx < ratios.length - 1) parts.push("8px");
+      });
+      rowEl.style.gridTemplateColumns = parts.join(" ");
+    };
+    const onUp = () => {
+      rowBlock.ratios = ratios;
+      savePage(page, { immediate: true });
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  }));
+
   // Special block inputs (todo, code, toggle, callout, table, image)
   root.querySelectorAll("[data-kb-todo-toggle]").forEach((btn) => btn.addEventListener("click", () => {
     const block = blocks.find((b) => b.id === btn.dataset.kbTodoToggle);
@@ -4470,7 +4668,7 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
     });
     handle?.addEventListener("dragend", () => {
       root.querySelectorAll(".kb-drag-temp-hidden").forEach((el) => el.classList.remove("kb-drag-temp-hidden"));
-      root.querySelectorAll(".kb-block-drop-target, .kb-block-drop-inside").forEach((el) => el.classList.remove("kb-block-drop-target", "kb-block-drop-inside"));
+      root.querySelectorAll(".kb-block-drop-target, .kb-block-drop-inside, .kb-block-drop-col-left, .kb-block-drop-col-right").forEach((el) => el.classList.remove("kb-block-drop-target", "kb-block-drop-inside", "kb-block-drop-col-left", "kb-block-drop-col-right"));
       workspace.dataset.kbDraggedBlock = "";
       workspace.dataset.kbDraggedStart = "";
       workspace.dataset.kbDraggedEnd = "";
@@ -4483,21 +4681,34 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
       const targetIdx = blocks.findIndex((b) => b.id === row.dataset.kbBlock);
       if (targetIdx < 0 || (fromStart >= 0 && targetIdx >= fromStart && targetIdx <= fromEnd)) return;
       e.preventDefault();
+      const draggedBlock = blocks[fromStart];
       const targetBlock = blocks[targetIdx];
+      const rect = row.getBoundingClientRect();
+      const canMergeCard = draggedBlock?.type === "card"
+        && (targetBlock.type === "card" || (targetBlock.type === "cardRow" && (targetBlock.columns?.length || 0) < 3));
+      const rx = (e.clientX - rect.left) / Math.max(1, rect.width);
+      if (canMergeCard && (rx < 0.22 || rx > 0.78)) {
+        row.classList.remove("kb-block-drop-target", "kb-block-drop-inside");
+        row.classList.toggle("kb-block-drop-col-left", rx < 0.22);
+        row.classList.toggle("kb-block-drop-col-right", rx > 0.78);
+        return;
+      }
+      row.classList.remove("kb-block-drop-col-left", "kb-block-drop-col-right");
       const targetInHeading = findEnclosingHeadingIdx(blocks, targetIdx) >= 0;
       const isExpandedParent = (HEADING_LEVEL[targetBlock.type] && !targetBlock.collapsed)
         || (targetBlock.type === "toggle" && targetBlock.open !== false);
-      const rect = row.getBoundingClientRect();
       const shiftedRight = (e.clientX - rect.left) > 24;
       const nestInside = Boolean((isExpandedParent && (e.clientY - rect.top > rect.height * 0.45) && shiftedRight) || (targetInHeading && shiftedRight));
       row.classList.toggle("kb-block-drop-inside", nestInside);
       row.classList.toggle("kb-block-drop-target", !nestInside);
     });
-    row.addEventListener("dragleave", () => row.classList.remove("kb-block-drop-target", "kb-block-drop-inside"));
+    row.addEventListener("dragleave", () => row.classList.remove("kb-block-drop-target", "kb-block-drop-inside", "kb-block-drop-col-left", "kb-block-drop-col-right"));
     row.addEventListener("drop", (e) => {
       e.preventDefault();
+      const dropLeft = row.classList.contains("kb-block-drop-col-left");
+      const dropRight = row.classList.contains("kb-block-drop-col-right");
       const nestInside = row.classList.contains("kb-block-drop-inside");
-      row.classList.remove("kb-block-drop-target", "kb-block-drop-inside");
+      row.classList.remove("kb-block-drop-target", "kb-block-drop-inside", "kb-block-drop-col-left", "kb-block-drop-col-right");
       root.querySelectorAll(".kb-drag-temp-hidden").forEach((el) => el.classList.remove("kb-drag-temp-hidden"));
       const draggedId = workspace.dataset.kbDraggedBlock || "";
       const targetId = row.dataset.kbBlock;
@@ -4513,6 +4724,16 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
       const moved = blocks.splice(fromStart, count);
       const adjustedTo = to > fromEnd ? to - count : to;
       const targetBlock = blocks[adjustedTo];
+      if ((dropLeft || dropRight) && moved.length === 1 && moved[0].type === "card" && targetBlock && (targetBlock.type === "card" || targetBlock.type === "cardRow")) {
+        const cols = targetBlock.type === "cardRow" ? [...(targetBlock.columns || [])] : [targetBlock];
+        if (dropLeft) cols.unshift(moved[0]);
+        else cols.push(moved[0]);
+        const ratios = cols.map(() => 1 / cols.length);
+        blocks.splice(adjustedTo, 1, { id: targetBlock.type === "cardRow" ? targetBlock.id : crypto.randomUUID(), type: "cardRow", columns: cols, ratios });
+        savePage(page);
+        rerenderBlocksOnly(page);
+        return;
+      }
       const targetIsParent = targetBlock && ((HEADING_LEVEL[targetBlock.type] && !targetBlock.collapsed) || (targetBlock.type === "toggle" && targetBlock.open !== false));
       const targetInHeading = adjustedTo >= 0 && findEnclosingHeadingIdx(blocks, adjustedTo) >= 0;
       if (nestInside && targetBlock) {
