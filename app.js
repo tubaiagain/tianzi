@@ -1430,10 +1430,14 @@ async function flushInlineNoteDraftAsDraft() {
 async function exitEntryModal() {
   const modal = document.getElementById("entry-modal");
   const state = activeModalNoteState;
+  const modalEditor = document.querySelector("#modal-note-content");
+  if (state && modalEditor && document.activeElement === modalEditor) {
+    modalEditor.blur();
+    await new Promise((r) => setTimeout(r, 30));
+  }
   activeModalNoteState = null;
   modal.hidden = true;
   if (!state) return;
-  const modalEditor = document.querySelector("#modal-note-content");
   const cleanHtml = sanitizeNoteHtml(modalEditor?.innerHTML || "");
   const tags = selectedNoteTags("note-tag-picker");
   if (state.isNew) {
@@ -1534,9 +1538,13 @@ form.addEventListener("submit", async (event) => {
   const kind = old?.kind || (currentView === "home" ? "notes" : currentView);
   if (kind === "notes") {
     const modalEditor = document.querySelector("#modal-note-content");
+    if (modalEditor && document.activeElement === modalEditor) {
+      modalEditor.blur();
+      await new Promise((r) => setTimeout(r, 30));
+    }
     const html = modalEditor?.innerHTML || "";
     if (!hasNoteContent(html)) { showToast("请先输入小记内容"); modalEditor?.focus(); return; }
-    await saveNoteRecord(html, selectedNoteTags(), old?.id || "");
+    await saveNoteRecord(html, selectedNoteTags(), old?.id || "", { immediatePersist: true });
     return;
   }
   const id = old?.id || crypto.randomUUID();
@@ -2196,7 +2204,8 @@ async function syncCloudEntries({ silent = false, includeTags = false } = {}) {
     lastCloudSyncAt = Date.now();
     if (includeTags) await loadNoteTagsRemote();
     const kbTyping = Boolean(document.activeElement?.closest?.("#kb-workspace [contenteditable], #kb-workspace input, #kb-workspace textarea"));
-    if ((JSON.stringify(entries) !== prevSnapshot || !silent) && !(silent && kbTyping)) render();
+    const noteModalOpen = Boolean(!document.getElementById("entry-modal")?.hidden && activeModalNoteState);
+    if ((JSON.stringify(entries) !== prevSnapshot || !silent) && !(silent && (kbTyping || noteModalOpen))) render();
     setSyncLabel("已同步");
     return true;
   })().finally(() => { cloudSyncPromise = null; });
