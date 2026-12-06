@@ -1,6 +1,6 @@
 // 知识库卡片式布局组件库：【信息卡 · 封面卡 · 导航卡 · 音频卡】
 
-import { renderPageIconHtml, compressFileToCoverImage } from "./kb-pickers.js?v=knowledge-notion-45";
+import { renderPageIconHtml, compressFileToCoverImage } from "./kb-pickers.js?v=knowledge-notion-46";
 
 export const CARD_STYLES = [
   { key: "info", label: "信息卡", icon: "📋" },

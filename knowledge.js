@@ -16,7 +16,7 @@ import {
   compressFileTo64Icon,
   compressFileToCoverImage,
   searchOnlineCovers
-} from "./kb-pickers.js?v=knowledge-notion-45";
+} from "./kb-pickers.js?v=knowledge-notion-46";
 import {
   CARD_STYLES,
   NOTE_CARD_TONES,
@@ -24,7 +24,7 @@ import {
   createCardData,
   renderCardBlockMarkup,
   openCardEditorPopover
-} from "./kb-cards.js?v=knowledge-notion-45";
+} from "./kb-cards.js?v=knowledge-notion-46";
 
 const KB_SIDEBAR_WIDTH_KEY = "tianzi.kb-sidebar-width.v1";
 const KB_SIDEBAR_COLLAPSED_KEY = "tianzi.kb-sidebar-collapsed.v1";
@@ -32,20 +32,23 @@ const KB_RECENT_KEY = "tianzi.kb-recent.v1";
 const KB_SPLIT_LAYOUT_KEY = "tianzi.kb-split-layout.v1";
 
 const KB_SLASH_COMMANDS = [
-  { type: "paragraph", icon: "¶", label: "正文段落", keywords: "text paragraph zhengwen wenben p" },
-  { type: "h1", icon: "H1", label: "一级标题", keywords: "h1 heading1 biaoti1 一级标题" },
-  { type: "h2", icon: "H2", label: "二级标题", keywords: "h2 heading2 biaoti2 二级标题" },
-  { type: "h3", icon: "H3", label: "三级标题", keywords: "h3 heading3 biaoti3 三级标题" },
-  { type: "ul", icon: "•", label: "无序列表", keywords: "ul bullet list liebiao wuxu" },
-  { type: "ol", icon: "1.", label: "有序列表", keywords: "ol number ordered liebiao youxu" },
-  { type: "todo", icon: "☑", label: "待办清单", keywords: "todo checkbox task daiban qingdan" },
+  { type: "paragraph", icon: "T", label: "正文段落", keywords: "text paragraph zhengwen wenben p", compact: true },
+  { type: "h1", icon: "H1", label: "一级标题", keywords: "h1 heading1 biaoti1 一级标题", compact: true },
+  { type: "h2", icon: "H2", label: "二级标题", keywords: "h2 heading2 biaoti2 二级标题", compact: true },
+  { type: "h3", icon: "H3", label: "三级标题", keywords: "h3 heading3 biaoti3 三级标题", compact: true },
+  { type: "h4", icon: "H4", label: "四级标题", keywords: "h4 heading4 biaoti4 四级标题", compact: true },
+  { type: "h5", icon: "H5", label: "五级标题", keywords: "h5 heading5 biaoti5 五级标题", compact: true },
+  { type: "h6", icon: "H6", label: "六级标题", keywords: "h6 heading6 biaoti6 六级标题", compact: true },
+  { type: "ul", icon: "•", label: "无序列表", keywords: "ul bullet list liebiao wuxu", compact: true },
+  { type: "ol", icon: "1.", label: "有序列表", keywords: "ol number ordered liebiao youxu", compact: true },
+  { type: "todo", icon: "☑", label: "待办清单", keywords: "todo checkbox task daiban qingdan", compact: true },
+  { type: "code", icon: "</>", label: "代码块", keywords: "code daima snippet", compact: true },
+  { type: "card:info", icon: "📋", label: "信息卡", keywords: "card info callout note article xinxika 信息卡 提示 便签 图文", compact: true },
+  { type: "quote", icon: "❝", label: "引用块", keywords: "quote yinyong", compact: true },
   { type: "toggle", icon: "▸", label: "折叠列表", keywords: "toggle collapse zhedie shouqi" },
-  { type: "quote", icon: "❝", label: "引用块", keywords: "quote yinyong" },
-  { type: "code", icon: "</>", label: "代码块", keywords: "code daima snippet" },
   { type: "table", icon: "▦", label: "轻量表格", keywords: "table biaoge" },
   { type: "image", icon: "🖼", label: "图片", keywords: "image img tupian" },
   { type: "divider", icon: "―", label: "分割线", keywords: "divider hr line fengexian" },
-  { type: "card:info", icon: "📋", label: "信息卡 (InfoCard)", keywords: "card info callout note article xinxika 信息卡 提示 便签 图文" },
   { type: "card:cover", icon: "🖼", label: "封面卡 (CoverCard)", keywords: "card cover fengmian kapian" },
   { type: "card:nav", icon: "🧭", label: "导航卡 (NavGrid)", keywords: "card nav grid daohang kapian" },
   { type: "card:audio", icon: "🎵", label: "音频卡 (AudioCard)", keywords: "card audio yinpin kapian" }
@@ -1016,7 +1019,7 @@ function renderDashboard() {
   </div>`;
 }
 
-const HEADING_LEVEL = { h1: 1, h2: 2, h3: 3 };
+const HEADING_LEVEL = { h1: 1, h2: 2, h3: 3, h4: 4, h5: 5, h6: 6 };
 
 function getBlockSubtreeRange(blocks, idx) {
   if (idx < 0 || idx >= blocks.length) return [idx, idx];
@@ -1072,6 +1075,9 @@ function blocksToMarkdown(blocksSlice = []) {
     if (b.type === "h1") return `# ${txt}`;
     if (b.type === "h2") return `## ${txt}`;
     if (b.type === "h3") return `### ${txt}`;
+    if (b.type === "h4") return `#### ${txt}`;
+    if (b.type === "h5") return `##### ${txt}`;
+    if (b.type === "h6") return `###### ${txt}`;
     if (b.type === "ul") return `${pad}- ${txt}`;
     if (b.type === "ol") return `${pad}1. ${txt}`;
     if (b.type === "todo") return `${pad}- [${b.checked ? "x" : " "}] ${txt}`;
@@ -1091,7 +1097,7 @@ function blocksToMarkdown(blocksSlice = []) {
 function serializeBlockFragment(block, innerHtmlOverride = null) {
   const inner = innerHtmlOverride !== null ? sanitizeInlineHtml(innerHtmlOverride) : sanitizeInlineHtml(block.html || "");
   const indentAttr = block.indent ? ` data-indent="${Math.min(4, block.indent)}"` : "";
-  if (block.type === "h1" || block.type === "h2" || block.type === "h3") {
+  if (HEADING_LEVEL[block.type]) {
     return `<${block.type} data-kb-type="${block.type}"${indentAttr}>${inner}</${block.type}>`;
   }
   if (block.type === "ul") return `<ul data-kb-type="ul"${indentAttr}><li>${inner}</li></ul>`;
@@ -1161,6 +1167,9 @@ function renderBlockMarkup(block, index, blocks, hiddenCount = 0) {
     h1: "一级标题",
     h2: "二级标题",
     h3: "三级标题",
+    h4: "四级标题",
+    h5: "五级标题",
+    h6: "六级标题",
     quote: "输入引用内容…",
     callout: "输入提示重点…",
     toggle: "折叠标题…",
@@ -1266,7 +1275,7 @@ function renderBlockMarkup(block, index, blocks, hiddenCount = 0) {
     </div>`;
   } else if (block.type === "quote") {
     body = `<blockquote class="kb-quote-block"><div class="kb-editable" contenteditable="true" data-kb-editable="${esc(block.id)}" data-placeholder="${placeholderMap.quote}">${block.html || ""}</div></blockquote>`;
-  } else if (["h1", "h2", "h3"].includes(block.type)) {
+  } else if (HEADING_LEVEL[block.type]) {
     const cls = `kb-heading-${block.type}`;
     body = `<div class="kb-heading-row${block.collapsed ? " is-collapsed" : ""}">
       <button type="button" class="kb-heading-toggle" contenteditable="false" data-kb-heading-toggle="${esc(block.id)}" aria-label="${block.collapsed ? "展开标题" : "折叠标题"}" title="${block.collapsed ? "展开" : "折叠"}">${block.collapsed ? "▸" : "▾"}</button>
@@ -1289,7 +1298,7 @@ function renderBlockMarkup(block, index, blocks, hiddenCount = 0) {
 function renderMiniToc(blocks) {
   const headings = blocks
     .map((b) => ({ id: b.id, type: b.type, title: stripHtmlText(b.html || b.text || "") }))
-    .filter((b) => ["h1", "h2", "h3"].includes(b.type) && b.title);
+    .filter((b) => HEADING_LEVEL[b.type] && b.title);
   if (!headings.length) return "";
   return `<aside class="kb-mini-toc" aria-label="页面大纲">
     <div class="kb-toc-bars">${headings.map((h) => `<span class="kb-toc-bar kb-toc-${h.type}"></span>`).join("")}</div>
@@ -1691,6 +1700,32 @@ function positionAnchoredMenu(menu, anchorEl, offsetX = 0) {
   menu.style.top = `${top}px`;
 }
 
+function renderCompactBlockPalette({ activeType = "", attr = "data-kb-bact", prefix = "type:" } = {}) {
+  const mkBtn = (type, html, title) => `<button type="button" class="kb-convert-icon-btn${activeType === type ? " is-current" : ""}" ${attr}="${prefix}${type}" title="${title}" aria-label="${title}">${html}</button>`;
+  const olSvg = `<svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><text x="2.2" y="8" font-size="6.5" font-weight="700" stroke="none" fill="currentColor">1</text><text x="2.2" y="15.5" font-size="6.5" font-weight="700" stroke="none" fill="currentColor">2</text><line x1="8.5" y1="6" x2="17" y2="6"/><line x1="8.5" y1="10" x2="17" y2="10"/><line x1="8.5" y1="14" x2="17" y2="14"/></svg>`;
+  const ulSvg = `<svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="4" cy="6" r="1.2" fill="currentColor" stroke="none"/><circle cx="4" cy="10" r="1.2" fill="currentColor" stroke="none"/><circle cx="4" cy="14" r="1.2" fill="currentColor" stroke="none"/><line x1="8.5" y1="6" x2="17" y2="6"/><line x1="8.5" y1="10" x2="17" y2="10"/><line x1="8.5" y1="14" x2="17" y2="14"/></svg>`;
+  const todoSvg = `<svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="14" height="14" rx="3"/><polyline points="6.5 10.2 9 12.6 13.8 7.6"/></svg>`;
+  const codeSvg = `<svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3.5" width="15" height="13" rx="2.5"/><polyline points="7.5 8 5.5 10 7.5 12"/><polyline points="12.5 8 14.5 10 12.5 12"/><line x1="10.8" y1="7.5" x2="9.2" y2="12.5"/></svg>`;
+  const infoSvg = `<svg width="16" height="16" viewBox="0 0 20 20" fill="none"><rect x="2" y="4" width="16" height="12" rx="2.5" fill="#dceafd"/><line x1="5.5" y1="8.5" x2="14.5" y2="8.5" stroke="#2b7de9" stroke-width="1.7" stroke-linecap="round"/><line x1="5.5" y1="12" x2="11" y2="12" stroke="#2b7de9" stroke-width="1.7" stroke-linecap="round"/></svg>`;
+  const quoteSvg = `<svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke-linecap="round"><line x1="4" y1="4.5" x2="4" y2="15.5" stroke="#8e8d89" stroke-width="2"/><line x1="8" y1="6" x2="16" y2="6" stroke="#c8c7c2" stroke-width="1.5"/><line x1="8" y1="10" x2="16" y2="10" stroke="#c8c7c2" stroke-width="1.5"/><line x1="8" y1="14" x2="13.5" y2="14" stroke="#c8c7c2" stroke-width="1.5"/></svg>`;
+  return `<div class="kb-convert-compact">
+    <div class="kb-convert-row-icons">
+      ${[1, 2, 3, 4, 5, 6].map((n) => mkBtn(`h${n}`, `H<sub>${n}</sub>`, `${n}级标题`)).join("")}
+    </div>
+    <div class="kb-convert-row-icons5">
+      ${mkBtn("paragraph", `<span style="font-family:Georgia,serif;font-size:15px">T</span>`, "正文")}
+      ${mkBtn("ol", olSvg, "有序列表")}
+      ${mkBtn("ul", ulSvg, "无序列表")}
+      ${mkBtn("todo", todoSvg, "待办清单")}
+      ${mkBtn("code", codeSvg, "代码块")}
+    </div>
+    <div class="kb-convert-row-rich">
+      <button type="button" class="kb-convert-rich-btn${activeType === "card:info" ? " is-current" : ""}" ${attr}="${prefix}card:info" title="信息卡"><span class="kb-convert-rich-ico">${infoSvg}</span><span>信息卡</span></button>
+      <button type="button" class="kb-convert-rich-btn${activeType === "quote" ? " is-current" : ""}" ${attr}="${prefix}quote" title="引用块"><span class="kb-convert-rich-ico">${quoteSvg}</span><span>引用块</span></button>
+    </div>
+  </div>`;
+}
+
 function renderSlashMenu(blockId, paneEl = null) {
   const scope = paneEl || getActivePaneEl();
   const menu = scope?.querySelector(".kb-slash-menu");
@@ -1703,7 +1738,16 @@ function renderSlashMenu(blockId, paneEl = null) {
   kbState.slash.activeIndex = Math.min(kbState.slash.activeIndex, matches.length - 1);
   const blockEl = scope.querySelector(`[data-kb-block="${CSS.escape(blockId)}"] .kb-block-content`);
   positionAnchoredMenu(menu, blockEl, 0);
-  menu.innerHTML = matches.map((cmd, idx) => `<button type="button" class="kb-float-item${idx === kbState.slash.activeIndex ? " active" : ""}" data-kb-slash-pick="${cmd.type}"><span>${esc(cmd.icon)}</span><b>${esc(cmd.label)}</b></button>`).join("");
+  if (!q) {
+    const rest = matches.filter((cmd) => !cmd.compact);
+    menu.innerHTML = renderCompactBlockPalette({ attr: "data-kb-slash-pick", prefix: "" })
+      + (rest.length ? `<div class="kb-menu-label">更多块与卡片</div>` + rest.map((cmd) => {
+        const idx = matches.indexOf(cmd);
+        return `<button type="button" class="kb-float-item${idx === kbState.slash.activeIndex ? " active" : ""}" data-kb-slash-pick="${cmd.type}"><span>${esc(cmd.icon)}</span><b>${esc(cmd.label)}</b></button>`;
+      }).join("") : "");
+  } else {
+    menu.innerHTML = matches.map((cmd, idx) => `<button type="button" class="kb-float-item${idx === kbState.slash.activeIndex ? " active" : ""}" data-kb-slash-pick="${cmd.type}"><span>${esc(cmd.icon)}</span><b>${esc(cmd.label)}</b></button>`).join("");
+  }
   menu.hidden = false;
   menu.querySelectorAll("[data-kb-slash-pick]").forEach((btn) => {
     btn.addEventListener("mousedown", (e) => { e.preventDefault(); applySlashCommand(btn.dataset.kbSlashPick, scope); });
@@ -1780,6 +1824,9 @@ function openBlockActionMenu(blockId, anchorEl) {
   const scope = anchorEl?.closest?.("[data-kb-pane]") || getActivePaneEl();
   const menu = scope?.querySelector(".kb-block-menu");
   if (!menu) return;
+  const page = getPanePage(scope);
+  const curBlock = page ? ensureKnowledgeBlocks(page).find((b) => b.id === blockId) : null;
+  const activeType = curBlock?.type === "card" ? `card:${curBlock.cardStyle || "info"}` : (curBlock?.type || "");
   positionAnchoredMenu(menu, anchorEl, 0);
   menu.innerHTML = `
     <button type="button" class="kb-menu-item" data-kb-bact="duplicate">复制块/子树 (⌘D)</button>
@@ -1788,7 +1835,7 @@ function openBlockActionMenu(blockId, anchorEl) {
     <button type="button" class="kb-menu-item" data-kb-bact="up">上移 (Alt+↑)</button>
     <button type="button" class="kb-menu-item" data-kb-bact="down">下移 (Alt+↓)</button>
     <div class="kb-menu-label">转换为</div>
-    ${[["paragraph", "正文"], ["h1", "一级标题"], ["h2", "二级标题"], ["todo", "待办清单"], ["card:info", "信息卡"], ["quote", "引用块"]].map(([t, l]) => `<button type="button" class="kb-menu-item" data-kb-bact="type:${t}">${l}</button>`).join("")}
+    ${renderCompactBlockPalette({ activeType, attr: "data-kb-bact", prefix: "type:" })}
     <button type="button" class="kb-menu-item danger" data-kb-bact="delete">删除块/子树</button>
   `;
   menu.hidden = false;
@@ -4121,7 +4168,7 @@ function parseClipboardHtmlToBlocks(html = "") {
       }
       if (tag === "H1" || tag === "H2" || tag === "H3" || tag === "H4" || tag === "H5" || tag === "H6") {
         flushInline();
-        const type = tag === "H1" ? "h1" : (tag === "H2" ? "h2" : "h3");
+        const type = tag.toLowerCase();
         const inner = sanitizeInlineHtml(node.innerHTML);
         parsedBlocks.push(createBlock(type, { html: inner, text: stripHtmlText(inner), indent }));
         return;
@@ -4239,9 +4286,12 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
       // Markdown shortcuts at start of paragraph (works on empty line or in front of existing text)
       if (block.type === "paragraph") {
         const mdMap = [
-          [/^#\s/, "h1"],
-          [/^##\s/, "h2"],
+          [/^######\s/, "h6"],
+          [/^#####\s/, "h5"],
+          [/^####\s/, "h4"],
           [/^###\s/, "h3"],
+          [/^##\s/, "h2"],
+          [/^#\s/, "h1"],
           [/^[-*]\s/, "ul"],
           [/^1\.\s/, "ol"],
           [/^\[\]\s/, "todo"],
