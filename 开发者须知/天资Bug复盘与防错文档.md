@@ -49,6 +49,7 @@
 | 22 | 跨块选择后直接粘贴失效、以及 Edge/Windows 在剪贴板 `<body>` 内附带 `<meta>` 导致行内文本粘贴漏判 | **粘贴前还原 `_kbRestoreEditable()` 并兜底首个可编辑块 + 用 `querySelector("[data-kb-inline]")` 替代 `children.length === 1` 判断** |
 | 23 | **【重点】** Edge 浏览器中复制/剪切后无法粘贴（含粘贴到外部软件失败及内部无法复制） | **异步 `writeRichClipboard()` 与同步 `clipboardData` 竞争覆写 + 未置 `copyEventHandled = true` 导致 `Ctrl+C` 兜底误触发；改为单块放行原生 `copy`、仅在事件未触发时才走兜底** |
 | 24 | 多开分屏下将某页面移入回收站后，分屏布局未立即同步清理或跨库跳转；移动端进入知识库聚焦模式后点击左上角 `☰` 无法滑出空间导航栏 | **`trashKnowledgePage` 递归标记子树并立即执行 `sanitizeSplitNode` + `saveSplitLayout()` 坍缩空面板；`body.kb-focus-mode .sidebar.open` 显式覆盖 `transform: translateX(0)`** |
+| 25 | 多开分屏下某个面板切换页面/标签时，其他分屏面板的阅读滚动位置会重置回到顶部 | **在 `kbState.paneScrollTops` 中按 `paneId` 记录 `{ pageId, scrollTop }`，全量重绘绑定时仅在 `pageId` 一致时恢复原滚动位置** |
 
 ### 2. 根本原因分析与防错规范
 
@@ -111,6 +112,10 @@
   - 单块行内普通复制（`!payload.isMultiBlock`）不调用 `event.preventDefault()`，完全交由浏览器原生写入系统剪贴板；
   - `copy` / `cut` 事件处理内部仅使用同步 `event.clipboardData.setData("text/plain", ...)`（先写纯文本确保外部软件可读）+ `setData("text/html", ...)`，绝不在同一次 `copy`/`cut` 事件里并发调用异步 `navigator.clipboard.write`；
   - `internalClipboard`（内存剪贴板）仅用于站内 `paste` 时补充被 Edge 剥离的 `data-kb-*` 结构信息；若验证剪贴板修复前曾触发过 Edge 剪贴板锁死，需彻底关闭并重启 Edge 进程（而非仅刷新标签页）。
+
+#### （8）多开分屏切换页面时其他面板滚动条归零（问题 25）
+- **原因**：`openPageInPane`、切换标签页等操作会调用 `kbCtx.render()` 重绘整个 `#kb-workspace` DOM，所有分屏的 `.kb-canvas-scroll` 容器都会被重建，导致未切换页面的其他面板 `scrollTop` 也被重置为 `0`。
+- **防错**：在 `kbState.paneScrollTops`（`Map<paneId, { pageId, scrollTop }>`）中持续记录每个面板 `.kb-canvas-scroll` 的当前 `scrollTop`（含联动滚动同步后的位置）；`bindKnowledgeWorkspace()` 挂载新 DOM 后，比对 `paneId` 与 `pageId`：若仍为同一页面则同步恢复 `scroller.scrollTop`（并在 `requestAnimationFrame` 中兜底确认），若已切换至新页面则重置为 `0`。
 
 ---
 

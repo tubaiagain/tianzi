@@ -76,6 +76,7 @@ const kbState = {
   layout: null, // recursive split tree
   activePaneId: "pane-1",
   linkedScrollPanes: new Set(),
+  paneScrollTops: new Map(), // paneId -> { pageId, scrollTop }
   undoStacks: new Map(), // pageId -> { past: [], future: [] }
   selectedPages: new Set(),
   lastSelectedPageId: "",
@@ -3104,16 +3105,65 @@ export function bindKnowledgeWorkspace() {
     const menu = document.querySelector("#kb-node-menu");
     if (!menu) return;
     const rect = btn.getBoundingClientRect();
+    menu.style.maxHeight = "";
+    menu.style.overflowY = "";
     menu.style.left = `${Math.max(12, Math.min(window.innerWidth - 170, rect.left))}px`;
     menu.style.top = `${Math.min(window.innerHeight - 160, rect.bottom + 4)}px`;
     menu.innerHTML = `
       <button type="button" class="kb-menu-item" data-kb-nm="duplicate">复制页面</button>
+      <button type="button" class="kb-menu-item" data-kb-nm="move">移动到…</button>
       <button type="button" class="kb-menu-item danger" data-kb-nm="trash">移入回收站</button>
     `;
     menu.hidden = false;
     menu.querySelectorAll("[data-kb-nm]").forEach((item) => {
       item.addEventListener("click", (ev) => {
         ev.stopPropagation();
+        if (item.dataset.kbNm === "move") {
+          const movingPage = findPage(id);
+          if (!movingPage) { menu.hidden = true; return; }
+          const targets = [];
+          const collectTargets = (parentId, depth) => {
+            childrenOf(parentId).forEach((node) => {
+              if (node.id === id || isDescendant(node.id, id)) return;
+              targets.push({ page: node, depth });
+              collectTargets(node.id, depth + 1);
+            });
+          };
+          collectTargets("", 0);
+          menu.style.left = `${Math.max(12, Math.min(window.innerWidth - 240, rect.left))}px`;
+          menu.style.top = `${Math.max(12, Math.min(window.innerHeight - 300, rect.bottom + 4))}px`;
+          menu.style.maxHeight = "min(320px, 60vh)";
+          menu.style.overflowY = "auto";
+          menu.innerHTML = `<div class="kb-menu-label">移动到（选择知识库或页面）</div>`
+            + (targets.length
+              ? targets.map(({ page: target, depth }) => {
+                const isCurrentParent = (movingPage.data?.parentId || "") === target.id;
+                const indent = "&nbsp;&nbsp;".repeat(Math.min(depth, 5));
+                const badge = depth === 0 ? " <span style=\"opacity:0.55;font-size:11px\">知识库</span>" : "";
+                const curTag = isCurrentParent ? " <span style=\"opacity:0.55;font-size:11px\">(当前)</span>" : "";
+                return `<button type="button" class="kb-menu-item" data-kb-nm-target="${esc(target.id)}" title="${esc(target.title || "无标题页面")}">${indent}<span>${esc(target.data?.emoji || (depth === 0 ? "📚" : "📄"))} ${esc(target.title || "无标题页面")}${badge}${curTag}</span></button>`;
+              }).join("")
+              : `<div class="kb-menu-label">暂无可移动的目标位置</div>`);
+          menu.querySelectorAll("[data-kb-nm-target]").forEach((targetBtn) => {
+            targetBtn.addEventListener("click", (tev) => {
+              tev.stopPropagation();
+              menu.hidden = true;
+              const targetParentId = targetBtn.dataset.kbNmTarget;
+              const targetObj = findPage(targetParentId);
+              if (!targetObj || targetParentId === id || isDescendant(targetParentId, id)) return;
+              movingPage.data = {
+                ...(movingPage.data || {}),
+                parentId: targetParentId,
+                sortOrder: childrenOf(targetParentId).length
+              };
+              savePage(movingPage, { immediate: true });
+              kbState.collapsedNodes.delete(targetParentId);
+              kbCtx.render();
+              kbCtx.showToast(`已移动到「${targetObj.title || "无标题页面"}」`);
+            });
+          });
+          return;
+        }
         menu.hidden = true;
         if (item.dataset.kbNm === "duplicate") duplicateKnowledgePage(id);
         else trashKnowledgePage(id);
@@ -3474,12 +3524,29 @@ export function bindKnowledgeWorkspace() {
     });
   });
 
-  // Linked scroll sync across opted-in panes
+  // Preserve per-pane scroll position across re-renders + linked scroll sync across opted-in panes
   let syncingScroll = false;
   workspace.querySelectorAll("[data-kb-pane]").forEach((paneEl) => {
     const paneId = paneEl.dataset.kbPane;
+    const pageId = paneEl.dataset.kbPageId || "";
     const scroller = paneEl.querySelector(".kb-canvas-scroll");
+    if (scroller) {
+      const saved = kbState.paneScrollTops.get(paneId);
+      if (saved && saved.pageId === pageId) {
+        if (saved.scrollTop > 0) {
+          scroller.scrollTop = saved.scrollTop;
+          requestAnimationFrame(() => {
+            if (scroller.isConnected && kbState.paneScrollTops.get(paneId)?.pageId === pageId && scroller.scrollTop !== saved.scrollTop) {
+              scroller.scrollTop = saved.scrollTop;
+            }
+          });
+        }
+      } else {
+        kbState.paneScrollTops.set(paneId, { pageId, scrollTop: 0 });
+      }
+    }
     scroller?.addEventListener("scroll", () => {
+      kbState.paneScrollTops.set(paneId, { pageId, scrollTop: scroller.scrollTop });
       if (syncingScroll || !kbState.linkedScrollPanes.has(paneId)) return;
       const max = scroller.scrollHeight - scroller.clientHeight;
       const ratio = max > 0 ? scroller.scrollTop / max : 0;
@@ -3490,7 +3557,9 @@ export function bindKnowledgeWorkspace() {
         const otherScroller = otherEl.querySelector(".kb-canvas-scroll");
         if (!otherScroller) return;
         const otherMax = otherScroller.scrollHeight - otherScroller.clientHeight;
-        otherScroller.scrollTop = otherMax > 0 ? ratio * otherMax : 0;
+        const nextTop = otherMax > 0 ? ratio * otherMax : 0;
+        otherScroller.scrollTop = nextTop;
+        kbState.paneScrollTops.set(otherId, { pageId: otherEl.dataset.kbPageId || "", scrollTop: otherScroller.scrollTop });
       });
       requestAnimationFrame(() => { syncingScroll = false; });
     });
