@@ -2480,6 +2480,28 @@ primarySidebar?.addEventListener("mouseleave", () => {
   }, 160);
 });
 
+// 移动端取消触底/触顶橡皮筋回弹动画（兼顾 iOS Safari 与 Android WebView）
+let touchStartY = 0;
+document.addEventListener("touchstart", (e) => {
+  if (e.touches.length === 1) touchStartY = e.touches[0].clientY;
+}, { passive: true });
+document.addEventListener("touchmove", (e) => {
+  if (e.touches.length !== 1) return;
+  const dy = e.touches[0].clientY - touchStartY;
+  let el = e.target?.nodeType === 1 ? e.target : e.target?.parentElement;
+  while (el && el !== document.documentElement) {
+    const style = window.getComputedStyle(el);
+    const overflowY = style.overflowY;
+    if ((overflowY === "auto" || overflowY === "scroll") && el.scrollHeight > el.clientHeight + 1) {
+      const atTop = el.scrollTop <= 0 && dy > 0;
+      const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 1 && dy < 0;
+      if (!atTop && !atBottom) return;
+    }
+    el = el.parentElement;
+  }
+  if (e.cancelable) e.preventDefault();
+}, { passive: false });
+
 document.body.classList.toggle("notes-view", currentView === "notes");
 document.querySelectorAll(".nav-item").forEach((item) => item.classList.toggle("active", item.dataset.view === currentView));
 document.querySelector("#crumb-current").textContent = names[currentView];
