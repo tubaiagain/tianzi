@@ -48,6 +48,7 @@
 | 21 | 从后往前跨块选中无蓝色文字高亮；从前往后跨块选中时块菜单/控件一并高亮；最右侧激活面板右下角高亮边框被 Edge 等浏览器窗口圆角遮挡 | **`setBaseAndExtent` 保留反向焦点 + `contenteditable="false"` 隔离控件 + `.kb-main` 留白与 `inset: 2px; border-radius: 8px`** |
 | 22 | 跨块选择后直接粘贴失效、以及 Edge/Windows 在剪贴板 `<body>` 内附带 `<meta>` 导致行内文本粘贴漏判 | **粘贴前还原 `_kbRestoreEditable()` 并兜底首个可编辑块 + 用 `querySelector("[data-kb-inline]")` 替代 `children.length === 1` 判断** |
 | 23 | **【重点】** Edge 浏览器中复制/剪切后无法粘贴（含粘贴到外部软件失败及内部无法复制） | **异步 `writeRichClipboard()` 与同步 `clipboardData` 竞争覆写 + 未置 `copyEventHandled = true` 导致 `Ctrl+C` 兜底误触发；改为单块放行原生 `copy`、仅在事件未触发时才走兜底** |
+| 24 | 多开分屏下将某页面移入回收站后，分屏布局未立即同步清理或跨库跳转；移动端进入知识库聚焦模式后点击左上角 `☰` 无法滑出空间导航栏 | **`trashKnowledgePage` 递归标记子树并立即执行 `sanitizeSplitNode` + `saveSplitLayout()` 坍缩空面板；`body.kb-focus-mode .sidebar.open` 显式覆盖 `transform: translateX(0)`** |
 
 ### 2. 根本原因分析与防错规范
 

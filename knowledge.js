@@ -1608,12 +1608,27 @@ function trashKnowledgePage(id) {
   const page = findPage(id);
   if (!page) return;
   const now = new Date().toISOString();
-  page.data = { ...(page.data || {}), trashedAt: now };
-  savePage(page, { immediate: true });
-  if (kbState.activePageId === id) {
-    const next = knowledgePages()[0];
-    kbState.activePageId = next?.id || "";
-    if (!next) kbState.showHome = true;
+  const markTree = (pid) => {
+    const p = findPage(pid);
+    if (!p || p.data?.trashedAt) return;
+    p.data = { ...(p.data || {}), trashedAt: now };
+    savePage(p, { immediate: true });
+    childrenOf(pid).forEach((child) => markTree(child.id));
+  };
+  markTree(id);
+  if (kbState.layout) {
+    kbState.layout = sanitizeSplitNode(kbState.layout, true) || { type: "pane", id: "pane-1", tabs: [], activeTabId: "" };
+    const panes = collectPanes(kbState.layout);
+    if (!findPane(kbState.activePaneId)) kbState.activePaneId = panes[0]?.id || "pane-1";
+    saveSplitLayout();
+  }
+  if (id === kbState.activeKbId) {
+    kbState.activeKbId = null;
+    kbState.activePageId = "";
+  } else if (kbState.activePageId === id || findPage(kbState.activePageId)?.data?.trashedAt) {
+    const activePane = findPane(kbState.activePaneId) || collectPanes(kbState.layout)[0];
+    const sameKbNext = kbState.activeKbId ? (childrenOf(kbState.activeKbId)[0] || findPage(kbState.activeKbId)) : knowledgePages()[0];
+    kbState.activePageId = activePane?.activeTabId || sameKbNext?.id || "";
   }
   kbCtx.render();
   kbCtx.showToast("已移入知识库回收站");
