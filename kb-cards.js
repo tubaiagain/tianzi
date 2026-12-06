@@ -1,11 +1,10 @@
-// 知识库卡片式布局组件库：【封面卡 · 便签卡 · 图文卡 · 导航卡 · 音频卡】
+// 知识库卡片式布局组件库：【信息卡 · 封面卡 · 导航卡 · 音频卡】
 
-import { renderPageIconHtml, compressFileTo64Icon, compressFileToCoverImage } from "./kb-pickers.js?v=knowledge-notion-40";
+import { renderPageIconHtml, compressFileToCoverImage } from "./kb-pickers.js?v=knowledge-notion-45";
 
 export const CARD_STYLES = [
+  { key: "info", label: "信息卡", icon: "📋" },
   { key: "cover", label: "封面卡", icon: "🖼" },
-  { key: "note", label: "便签卡", icon: "🗒" },
-  { key: "article", label: "图文卡", icon: "📰" },
   { key: "nav", label: "导航卡", icon: "🧭" },
   { key: "audio", label: "音频卡", icon: "🎵" }
 ];
@@ -14,24 +13,45 @@ export const NOTE_CARD_TONES = {
   green: { label: "浅果绿", bg: "#EDF7ED", border: "#d4e8d4", ink: "#24422a" },
   blue: { label: "浅晴蓝", bg: "#EEF5FC", border: "#cfe2f5", ink: "#1d446b" },
   yellow: { label: "浅暖黄", bg: "#FEF9E7", border: "#f5e4b2", ink: "#5e4918" },
-  gray: { label: "浅云灰", bg: "#F5F5F5", border: "#e4e4e2", ink: "#37352f" }
+  gray: { label: "浅云灰", bg: "#F5F5F5", border: "#e4e4e2", ink: "#37352f" },
+  rose: { label: "浅樱粉", bg: "#FDF2F4", border: "#f3d5dc", ink: "#612937" },
+  white: { label: "纯白", bg: "#FFFFFF", border: "#e5e5e0", ink: "#37352f" }
 };
+
+const RESIZE_DIRS = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
+
+export function normalizeCardStyle(style = "info") {
+  if (style === "note" || style === "article" || style === "info") return "info";
+  if (style === "cover" || style === "nav" || style === "audio") return style;
+  return "info";
+}
 
 function esc(value = "") {
   return String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 }
 
-export function createCardData(style = "cover", extra = {}) {
+export function createCardData(style = "info", extra = {}) {
+  const normalized = normalizeCardStyle(style);
+  const defaultIcon = normalized === "info" ? "💡" : "✨";
+  const initialTitle = extra.title ?? (normalized === "info" ? "" : "新建卡片");
+  const initialSummary = extra.summary ?? (normalized === "info" ? "" : "点击右上角「编辑内容」自定义卡片信息");
   return {
     id: crypto.randomUUID(),
-    cardStyle: style,
-    title: extra.title ?? "新建卡片",
-    summary: extra.summary ?? "点击右上角「编辑内容」自定义卡片信息",
+    cardStyle: normalized,
+    title: initialTitle,
+    summary: initialSummary,
+    titleHtml: extra.titleHtml ?? (initialTitle ? esc(initialTitle) : ""),
+    bodyHtml: extra.bodyHtml ?? (initialSummary ? esc(initialSummary) : ""),
+    showIcon: extra.showIcon ?? true,
+    showTitle: extra.showTitle ?? true,
     coverUrl: extra.coverUrl ?? "",
-    icon: extra.icon ?? "✨",
+    mediaSide: extra.mediaSide === "left" ? "left" : "right",
+    icon: extra.icon ?? defaultIcon,
     noteTone: extra.noteTone ?? "green",
     linkedEntryId: extra.linkedEntryId ?? "",
     metaText: extra.metaText ?? "",
+    cardWidth: Number(extra.cardWidth) || 0,
+    cardHeight: Number(extra.cardHeight) || 0,
     navCols: extra.navCols ?? 4,
     navItems: Array.isArray(extra.navItems) ? extra.navItems : [
       { id: crypto.randomUUID(), label: "快捷入口 1", icon: "📚", url: "", pageId: "" },
@@ -40,7 +60,8 @@ export function createCardData(style = "cover", extra = {}) {
       { id: crypto.randomUUID(), label: "快捷入口 4", icon: "🔖", url: "", pageId: "" }
     ],
     audioUrl: extra.audioUrl ?? "",
-    ...extra
+    ...extra,
+    cardStyle: normalized
   };
 }
 
@@ -53,35 +74,76 @@ function renderCardToolbar(cardId, styleKey) {
   </div>`;
 }
 
+function renderResizeHandles(cardId) {
+  return `<div class="kb-card-resize-handles" contenteditable="false">${RESIZE_DIRS.map((d) =>
+    `<span class="kb-card-handle kb-card-handle-${d}" data-kb-card-resize="${esc(cardId)}" data-dir="${d}" title="拖拽缩放"></span>`
+  ).join("")}</div>`;
+}
+
+function renderInfoQuickBar(card) {
+  const showIcon = card.showIcon !== false;
+  const showTitle = card.showTitle !== false;
+  const hasMedia = Boolean(card.coverUrl);
+  const toneDots = Object.entries(NOTE_CARD_TONES).map(([k, t]) =>
+    `<button type="button" class="kb-info-qb-dot${(card.noteTone || "green") === k ? " active" : ""}" style="background:${t.bg};border-color:${t.border}" data-kb-info-tone="${esc(card.id)}" data-tone="${k}" title="底色：${t.label}"></button>`
+  ).join("");
+  return `<div class="kb-info-quickbar" contenteditable="false">
+    <div class="kb-info-qb-tones">${toneDots}</div>
+    <span class="kb-info-qb-sep"></span>
+    <button type="button" class="kb-card-tool-btn" data-kb-info-icon-pick="${esc(card.id)}" title="切换图标">${esc(card.icon || "💡")} 图标</button>
+    <button type="button" class="kb-card-tool-btn${showIcon ? " is-on" : ""}" data-kb-info-toggle-icon="${esc(card.id)}">${showIcon ? "隐藏图标" : "显示图标"}</button>
+    <button type="button" class="kb-card-tool-btn${showTitle ? " is-on" : ""}" data-kb-info-toggle-title="${esc(card.id)}">${showTitle ? "隐藏标题" : "显示标题"}</button>
+    <span class="kb-info-qb-sep"></span>
+    <button type="button" class="kb-card-tool-btn${hasMedia && card.mediaSide === "left" ? " is-on" : ""}" data-kb-info-media="${esc(card.id)}" data-side="left" title="在左侧添加/切换圆角图片">左图</button>
+    <button type="button" class="kb-card-tool-btn${hasMedia && card.mediaSide !== "left" ? " is-on" : ""}" data-kb-info-media="${esc(card.id)}" data-side="right" title="在右侧添加/切换圆角图片">右图</button>
+    ${hasMedia ? `<button type="button" class="kb-card-tool-btn danger" data-kb-info-media="${esc(card.id)}" data-side="clear" title="移除图片">去图</button>` : ""}
+  </div>`;
+}
+
 function renderSingleCardMarkup(card, ctx = {}) {
-  const style = card.cardStyle || "cover";
+  const style = normalizeCardStyle(card.cardStyle || "info");
   const linked = card.linkedEntryId ? ctx.resolveLinked?.(card.linkedEntryId) : null;
   const title = linked?.title || card.title || "未命名卡片";
   const summary = linked?.summary ?? card.summary ?? "";
   const coverUrl = linked?.coverUrl || card.coverUrl || "";
+  const isSelected = ctx.selectedCardId === card.id;
+  const selClass = isSelected ? " is-selected" : "";
+  const sizeStyle = `${card.cardWidth ? `width:${Number(card.cardWidth)}px;max-width:100%;` : ""}${card.cardHeight ? `min-height:${Number(card.cardHeight)}px;` : ""}`;
   const toolbar = renderCardToolbar(card.id, style);
+  const handles = renderResizeHandles(card.id);
 
-  if (style === "note") {
+  if (style === "info") {
     const tone = NOTE_CARD_TONES[card.noteTone] || NOTE_CARD_TONES.green;
-    return `<div class="kb-card-unit kb-card-note" data-kb-card-id="${esc(card.id)}" style="background:${tone.bg};border-color:${tone.border};color:${tone.ink}" contenteditable="false">
+    const showIcon = card.showIcon !== false;
+    const showTitle = card.showTitle !== false;
+    const titleHtml = linked ? esc(title) : (card.titleHtml ?? (card.title ? esc(card.title) : ""));
+    const bodyHtml = linked ? esc(summary) : (card.bodyHtml ?? (card.summary ? esc(card.summary) : ""));
+    const mediaSide = card.mediaSide === "left" ? "left" : "right";
+    const mediaHtml = coverUrl
+      ? `<div class="kb-info-media" contenteditable="false"><img src="${esc(coverUrl)}" alt="" /></div>`
+      : "";
+    const iconBtn = showIcon
+      ? `<button type="button" class="kb-info-icon" contenteditable="false" data-kb-info-icon-pick="${esc(card.id)}" title="点击切换图标">${esc(card.icon || "💡")}</button>`
+      : "";
+    const bodyEl = `<div class="kb-card-editable kb-info-body" contenteditable="${linked ? "false" : "true"}" data-kb-card-editable="${esc(card.id)}" data-field="body" data-placeholder="输入正文内容（Enter 换行，选中文字可设置格式）…">${bodyHtml}</div>`;
+    const mainInner = showTitle
+      ? `<div class="kb-info-head">
+          ${iconBtn}
+          <div class="kb-card-editable kb-info-title" contenteditable="${linked ? "false" : "true"}" data-kb-card-editable="${esc(card.id)}" data-field="title" data-placeholder="输入标题…">${titleHtml}</div>
+        </div>
+        ${bodyEl}`
+      : (showIcon
+        ? `<div class="kb-info-inline-row">${iconBtn}${bodyEl}</div>`
+        : bodyEl);
+    const crumbHtml = linked?.crumb ? `<div class="kb-info-crumb" contenteditable="false">${esc(linked.crumb)}</div>` : "";
+    return `<div class="kb-card-unit kb-card-info kb-info-side-${mediaSide}${selClass}" data-kb-card-id="${esc(card.id)}" style="${sizeStyle}background:${tone.bg};border-color:${tone.border};color:${tone.ink}" contenteditable="false">
       ${toolbar}
-      <div class="kb-note-card-title">${esc(card.icon || "🗒")} ${esc(title)}</div>
-      <div class="kb-note-card-body">${esc(summary)}</div>
-    </div>`;
-  }
-
-  if (style === "article") {
-    const thumb = coverUrl
-      ? `<img src="${esc(coverUrl)}" alt="" />`
-      : `<span>${esc(card.icon || "📰")}</span>`;
-    const crumb = linked?.crumb || card.metaText || "站内图文卡片";
-    return `<div class="kb-card-unit kb-card-article${linked ? " is-linked" : ""}" data-kb-card-id="${esc(card.id)}" ${linked ? `data-kb-card-open="${esc(linked.id)}"` : ""} contenteditable="false">
-      ${toolbar}
-      <div class="kb-article-thumb">${thumb}</div>
-      <div class="kb-article-body">
-        <div class="kb-article-title">${esc(title)}</div>
-        <div class="kb-article-summary">${esc(summary || "暂无摘要")}</div>
-        <div class="kb-article-crumb">${esc(crumb)}</div>
+      ${renderInfoQuickBar(card)}
+      ${handles}
+      <div class="kb-info-layout">
+        ${mediaSide === "left" ? mediaHtml : ""}
+        <div class="kb-info-main">${mainInner}${crumbHtml}</div>
+        ${mediaSide === "right" ? mediaHtml : ""}
       </div>
     </div>`;
   }
@@ -89,8 +151,9 @@ function renderSingleCardMarkup(card, ctx = {}) {
   if (style === "nav") {
     const cols = Math.min(6, Math.max(3, Number(card.navCols) || 4));
     const items = Array.isArray(card.navItems) ? card.navItems : [];
-    return `<div class="kb-card-unit kb-card-nav" data-kb-card-id="${esc(card.id)}" contenteditable="false">
+    return `<div class="kb-card-unit kb-card-nav${selClass}" data-kb-card-id="${esc(card.id)}" style="${sizeStyle}" contenteditable="false">
       ${toolbar}
+      ${handles}
       ${card.title ? `<div class="kb-nav-card-head">${esc(card.title)}</div>` : ""}
       <div class="kb-nav-grid" style="grid-template-columns:repeat(${cols},minmax(0,1fr))">
         ${items.map((item) => {
@@ -110,8 +173,9 @@ function renderSingleCardMarkup(card, ctx = {}) {
     const cover = coverUrl
       ? `<img src="${esc(coverUrl)}" alt="" />`
       : `<div class="kb-audio-cover-fallback">🎵</div>`;
-    return `<div class="kb-card-unit kb-card-audio" data-kb-card-id="${esc(card.id)}" contenteditable="false">
+    return `<div class="kb-card-unit kb-card-audio${selClass}" data-kb-card-id="${esc(card.id)}" style="${sizeStyle}" contenteditable="false">
       ${toolbar}
+      ${handles}
       <div class="kb-audio-left">
         ${cover}
         <button type="button" class="kb-audio-play" data-kb-audio-toggle="${esc(card.id)}" aria-label="播放/暂停">▶</button>
@@ -127,7 +191,7 @@ function renderSingleCardMarkup(card, ctx = {}) {
     </div>`;
   }
 
-  // Default: CoverCard (封面卡)
+  // CoverCard (封面卡)
   const meta = linked?.meta || card.metaText || "封面卡片";
   const coverHtml = coverUrl
     ? `<img src="${esc(coverUrl)}" alt="" />`
@@ -135,14 +199,17 @@ function renderSingleCardMarkup(card, ctx = {}) {
   const iconHtml = linked?.page
     ? renderPageIconHtml(linked.page, { size: 22, className: "kb-cover-card-icon-inner" })
     : `<span>${esc(card.icon || "✨")}</span>`;
-  return `<div class="kb-card-unit kb-card-cover${linked ? " is-linked" : ""}" data-kb-card-id="${esc(card.id)}" ${linked ? `data-kb-card-open="${esc(linked.id)}"` : ""} contenteditable="false">
+  return `<div class="kb-card-unit kb-card-cover${linked ? " is-linked" : ""}${selClass}" data-kb-card-id="${esc(card.id)}" ${linked ? `data-kb-card-open="${esc(linked.id)}"` : ""} style="${sizeStyle}" contenteditable="false">
     ${toolbar}
-    <div class="kb-cover-card-media">${coverHtml}</div>
-    <div class="kb-cover-card-body">
-      <div class="kb-cover-card-badge">${iconHtml}</div>
-      <div class="kb-cover-card-title">${esc(title)}</div>
-      <div class="kb-cover-card-summary">${esc(summary || "暂无简介")}</div>
-      <div class="kb-cover-card-meta">${esc(meta)}</div>
+    ${handles}
+    <div class="kb-cover-card-shell">
+      <div class="kb-cover-card-media">${coverHtml}</div>
+      <div class="kb-cover-card-body">
+        <div class="kb-cover-card-badge">${iconHtml}</div>
+        <div class="kb-cover-card-title">${esc(title)}</div>
+        <div class="kb-cover-card-summary">${esc(summary || "暂无简介")}</div>
+        <div class="kb-cover-card-meta">${esc(meta)}</div>
+      </div>
     </div>
   </div>`;
 }
@@ -172,13 +239,14 @@ export function openCardEditorPopover(card, { allEntries = [], onSave }) {
   const pop = document.querySelector("#kb-picker-popover");
   if (!pop || !card) return;
   pop.style.left = `${Math.max(16, Math.round((window.innerWidth - 400) / 2))}px`;
-  pop.style.top = `${Math.max(24, Math.round((window.innerHeight - 460) / 2))}px`;
+  pop.style.top = `${Math.max(24, Math.round((window.innerHeight - 480) / 2))}px`;
 
   const draft = JSON.parse(JSON.stringify(card));
+  draft.cardStyle = normalizeCardStyle(draft.cardStyle);
   const linkCandidates = allEntries.filter((e) => (e.kind === "knowledge" || e.kind === "notes") && !e.data?.trashedAt).slice(0, 40);
 
   const renderForm = () => {
-    const style = draft.cardStyle || "cover";
+    const style = normalizeCardStyle(draft.cardStyle || "info");
     pop.innerHTML = `<form class="kb-card-editor-form" data-kb-ce-form>
       <div class="kb-picker-head">
         <strong>编辑卡片内容</strong>
@@ -186,21 +254,26 @@ export function openCardEditorPopover(card, { allEntries = [], onSave }) {
       </div>
       <div class="kb-picker-body">
         <label class="kb-ce-field"><span>标题</span><input type="text" value="${esc(draft.title || "")}" data-kb-ce-title /></label>
-        <label class="kb-ce-field"><span>简介 / 摘要</span><textarea rows="2" data-kb-ce-summary>${esc(draft.summary || "")}</textarea></label>
+        <label class="kb-ce-field"><span>简介 / 正文</span><textarea rows="2" data-kb-ce-summary>${esc(draft.summary || "")}</textarea></label>
         <div class="kb-ce-row">
-          <label class="kb-ce-field"><span>图标 Emoji</span><input type="text" maxlength="4" value="${esc(draft.icon || "✨")}" data-kb-ce-icon /></label>
+          <label class="kb-ce-field"><span>图标 Emoji</span><input type="text" maxlength="4" value="${esc(draft.icon || "💡")}" data-kb-ce-icon /></label>
           <label class="kb-ce-field"><span>底部元信息</span><input type="text" value="${esc(draft.metaText || "")}" data-kb-ce-meta placeholder="如：12 篇文档" /></label>
         </div>
-        ${style === "note" ? `<div class="kb-ce-field"><span>便签配色</span><div class="kb-color-swatches">
-          ${Object.entries(NOTE_CARD_TONES).map(([k, t]) => `<button type="button" class="kb-color-dot${draft.noteTone === k ? " active" : ""}" style="background:${t.bg};border:1px solid ${t.border}" data-kb-ce-tone="${k}" title="${t.label}"></button>`).join("")}
+        ${style === "info" ? `<div class="kb-ce-row">
+          <label class="kb-ce-field" style="display:flex;align-items:center;gap:6px"><input type="checkbox" style="width:auto" data-kb-ce-show-icon ${draft.showIcon !== false ? "checked" : ""} /><span>显示图标</span></label>
+          <label class="kb-ce-field" style="display:flex;align-items:center;gap:6px"><input type="checkbox" style="width:auto" data-kb-ce-show-title ${draft.showTitle !== false ? "checked" : ""} /><span>显示标题</span></label>
+        </div>
+        <div class="kb-ce-field"><span>信息卡底色</span><div class="kb-color-swatches">
+          ${Object.entries(NOTE_CARD_TONES).map(([k, t]) => `<button type="button" class="kb-color-dot${(draft.noteTone || "green") === k ? " active" : ""}" style="background:${t.bg};border:1px solid ${t.border}" data-kb-ce-tone="${k}" title="${t.label}"></button>`).join("")}
         </div></div>` : ""}
-        ${(style === "cover" || style === "article" || style === "audio") ? `<label class="kb-ce-field"><span>封面图片链接（或上传本地图）</span>
+        ${(style === "cover" || style === "info" || style === "audio") ? `<label class="kb-ce-field"><span>${style === "info" ? "圆角配图链接（或上传本地图）" : "封面图片链接（或上传本地图）"}</span>
           <div style="display:flex;gap:6px">
             <input type="url" value="${esc(draft.coverUrl || "")}" data-kb-ce-cover placeholder="https://..." />
             <label class="button quiet kb-upload-btn">上传<input type="file" accept="image/*" hidden data-kb-ce-cover-file /></label>
+            ${style === "info" ? `<select style="width:76px" data-kb-ce-mediaside><option value="left"${draft.mediaSide === "left" ? " selected" : ""}>左侧</option><option value="right"${draft.mediaSide !== "left" ? " selected" : ""}>右侧</option></select>` : ""}
           </div>
         </label>` : ""}
-        ${(style === "article" || style === "cover") ? `<label class="kb-ce-field"><span>关联站内文档 / 小记（自动同步）</span>
+        ${(style === "info" || style === "cover") ? `<label class="kb-ce-field"><span>关联站内文档 / 小记（自动同步）</span>
           <select data-kb-ce-link>
             <option value="">不关联（使用自定义内容）</option>
             ${linkCandidates.map((e) => `<option value="${esc(e.id)}"${draft.linkedEntryId === e.id ? " selected" : ""}>[${e.kind === "knowledge" ? "知识库" : "小记"}] ${esc(e.title || "无标题")}</option>`).join("")}
@@ -235,10 +308,17 @@ export function openCardEditorPopover(card, { allEntries = [], onSave }) {
     pop.hidden = false;
 
     const syncDraftFromInputs = () => {
-      draft.title = pop.querySelector("[data-kb-ce-title]")?.value ?? draft.title;
-      draft.summary = pop.querySelector("[data-kb-ce-summary]")?.value ?? draft.summary;
+      const nextTitle = pop.querySelector("[data-kb-ce-title]")?.value ?? draft.title;
+      const nextSummary = pop.querySelector("[data-kb-ce-summary]")?.value ?? draft.summary;
+      if (nextTitle !== draft.title) draft.titleHtml = esc(nextTitle);
+      if (nextSummary !== draft.summary) draft.bodyHtml = esc(nextSummary).replace(/\n/g, "<br>");
+      draft.title = nextTitle;
+      draft.summary = nextSummary;
       draft.icon = pop.querySelector("[data-kb-ce-icon]")?.value ?? draft.icon;
       draft.metaText = pop.querySelector("[data-kb-ce-meta]")?.value ?? draft.metaText;
+      if (pop.querySelector("[data-kb-ce-show-icon]")) draft.showIcon = pop.querySelector("[data-kb-ce-show-icon]").checked;
+      if (pop.querySelector("[data-kb-ce-show-title]")) draft.showTitle = pop.querySelector("[data-kb-ce-show-title]").checked;
+      if (pop.querySelector("[data-kb-ce-mediaside]")) draft.mediaSide = pop.querySelector("[data-kb-ce-mediaside]").value;
       if (pop.querySelector("[data-kb-ce-cover]")) draft.coverUrl = pop.querySelector("[data-kb-ce-cover]").value;
       if (pop.querySelector("[data-kb-ce-link]")) draft.linkedEntryId = pop.querySelector("[data-kb-ce-link]").value;
       if (pop.querySelector("[data-kb-ce-audio]")) draft.audioUrl = pop.querySelector("[data-kb-ce-audio]").value;

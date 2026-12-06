@@ -16,13 +16,15 @@ import {
   compressFileTo64Icon,
   compressFileToCoverImage,
   searchOnlineCovers
-} from "./kb-pickers.js?v=knowledge-notion-40";
+} from "./kb-pickers.js?v=knowledge-notion-45";
 import {
   CARD_STYLES,
+  NOTE_CARD_TONES,
+  normalizeCardStyle,
   createCardData,
   renderCardBlockMarkup,
   openCardEditorPopover
-} from "./kb-cards.js?v=knowledge-notion-40";
+} from "./kb-cards.js?v=knowledge-notion-45";
 
 const KB_SIDEBAR_WIDTH_KEY = "tianzi.kb-sidebar-width.v1";
 const KB_SIDEBAR_COLLAPSED_KEY = "tianzi.kb-sidebar-collapsed.v1";
@@ -38,15 +40,13 @@ const KB_SLASH_COMMANDS = [
   { type: "ol", icon: "1.", label: "有序列表", keywords: "ol number ordered liebiao youxu" },
   { type: "todo", icon: "☑", label: "待办清单", keywords: "todo checkbox task daiban qingdan" },
   { type: "toggle", icon: "▸", label: "折叠列表", keywords: "toggle collapse zhedie shouqi" },
-  { type: "callout", icon: "💡", label: "高亮提示块", keywords: "callout highlight tip tishi gaoliang" },
   { type: "quote", icon: "❝", label: "引用块", keywords: "quote yinyong" },
   { type: "code", icon: "</>", label: "代码块", keywords: "code daima snippet" },
   { type: "table", icon: "▦", label: "轻量表格", keywords: "table biaoge" },
   { type: "image", icon: "🖼", label: "图片", keywords: "image img tupian" },
   { type: "divider", icon: "―", label: "分割线", keywords: "divider hr line fengexian" },
+  { type: "card:info", icon: "📋", label: "信息卡 (InfoCard)", keywords: "card info callout note article xinxika 信息卡 提示 便签 图文" },
   { type: "card:cover", icon: "🖼", label: "封面卡 (CoverCard)", keywords: "card cover fengmian kapian" },
-  { type: "card:note", icon: "🗒", label: "便签卡 (NoteCard)", keywords: "card note bianqian kapian" },
-  { type: "card:article", icon: "📰", label: "图文卡 (ArticleCard)", keywords: "card article tuwen kapian" },
   { type: "card:nav", icon: "🧭", label: "导航卡 (NavGrid)", keywords: "card nav grid daohang kapian" },
   { type: "card:audio", icon: "🎵", label: "音频卡 (AudioCard)", keywords: "card audio yinpin kapian" }
 ];
@@ -80,6 +80,7 @@ const kbState = {
   undoStacks: new Map(), // pageId -> { past: [], future: [] }
   selectedPages: new Set(),
   lastSelectedPageId: "",
+  selectedCardId: "",
   internalClipboard: null // { html, text, ts } Edge/浏览器剪贴板兜底
 };
 
@@ -1166,8 +1167,12 @@ function renderBlockMarkup(block, index, blocks, hiddenCount = 0) {
     paragraph: ""
   };
   let body = "";
-  if (block.type === "card" || block.type === "cardRow") {
-    body = renderCardBlockMarkup(block, {
+  if (block.type === "card" || block.type === "cardRow" || block.type === "callout") {
+    const cardBlock = block.type === "callout"
+      ? { ...createCardData("info", { id: block.id, icon: block.emoji || "💡", showIcon: true, showTitle: false, bodyHtml: block.html || "", summary: block.text || "" }), type: "card" }
+      : block;
+    body = renderCardBlockMarkup(cardBlock, {
+      selectedCardId: kbState.selectedCardId,
       resolveLinked: (entryId) => {
         const entry = kbCtx.getEntries().find((e) => e.id === entryId && !e.data?.trashedAt);
         if (!entry) return null;
@@ -1783,7 +1788,7 @@ function openBlockActionMenu(blockId, anchorEl) {
     <button type="button" class="kb-menu-item" data-kb-bact="up">上移 (Alt+↑)</button>
     <button type="button" class="kb-menu-item" data-kb-bact="down">下移 (Alt+↓)</button>
     <div class="kb-menu-label">转换为</div>
-    ${[["paragraph", "正文"], ["h1", "一级标题"], ["h2", "二级标题"], ["todo", "待办清单"], ["callout", "提示块"], ["quote", "引用块"]].map(([t, l]) => `<button type="button" class="kb-menu-item" data-kb-bact="type:${t}">${l}</button>`).join("")}
+    ${[["paragraph", "正文"], ["h1", "一级标题"], ["h2", "二级标题"], ["todo", "待办清单"], ["card:info", "信息卡"], ["quote", "引用块"]].map(([t, l]) => `<button type="button" class="kb-menu-item" data-kb-bact="type:${t}">${l}</button>`).join("")}
     <button type="button" class="kb-menu-item danger" data-kb-bact="delete">删除块/子树</button>
   `;
   menu.hidden = false;
@@ -1865,7 +1870,13 @@ function openBlockActionMenu(blockId, anchorEl) {
         const [, nextEnd] = getBlockSubtreeRange(blocks, start);
         blocks.splice(nextEnd + 1, 0, ...moved);
       } else if (act.startsWith("type:")) {
-        blocks[idx].type = act.slice(5);
+        const nextType = act.slice(5);
+        if (nextType === "card:info") {
+          const infoCard = createCardData("info", { id: blocks[idx].id, bodyHtml: blocks[idx].html || "", summary: blocks[idx].text || "" });
+          Object.assign(blocks[idx], infoCard, { type: "card" });
+        } else {
+          blocks[idx].type = nextType;
+        }
       }
       savePage(page);
       rerenderBlocksOnly(page);
@@ -1880,7 +1891,7 @@ function updateBubbleMenu() {
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || !sel.rangeCount) { bar.hidden = true; return; }
   const anchorEl = sel.anchorNode?.nodeType === Node.ELEMENT_NODE ? sel.anchorNode : sel.anchorNode?.parentElement;
-  if (!anchorEl?.closest?.("[data-kb-editable]")) { bar.hidden = true; return; }
+  if (!anchorEl?.closest?.("[data-kb-editable], [data-kb-card-editable]")) { bar.hidden = true; return; }
   const rect = sel.getRangeAt(0).getBoundingClientRect();
   if (!rect || (!rect.width && !rect.height)) { bar.hidden = true; return; }
   bar.style.left = `${Math.max(12, Math.min(window.innerWidth - 260, rect.left + rect.width / 2 - 120))}px`;
@@ -2047,7 +2058,13 @@ export function bindKnowledgeWorkspace() {
       if (!event.target.closest(".kb-link-menu")) { document.querySelectorAll(".kb-link-menu").forEach((m) => { m.hidden = true; }); kbState.linkPicker = null; }
       if (!event.target.closest(".kb-block-menu") && !event.target.closest("[data-kb-block-menu]")) { document.querySelectorAll(".kb-block-menu").forEach((m) => { m.hidden = true; }); }
       if (!event.target.closest("#kb-node-menu") && !event.target.closest("[data-kb-node-menu]")) { const m = document.querySelector("#kb-node-menu"); if (m) m.hidden = true; }
-      if (!event.target.closest("#kb-picker-popover") && !event.target.closest("[data-kb-cycle-emoji]") && !event.target.closest("[data-kb-cycle-cover]") && !event.target.closest("[data-kb-card-edit-btn]")) { const p = document.querySelector("#kb-picker-popover"); if (p) p.hidden = true; }
+      if (!event.target.closest("#kb-picker-popover") && !event.target.closest("[data-kb-cycle-emoji]") && !event.target.closest("[data-kb-cycle-cover]") && !event.target.closest("[data-kb-card-edit-btn]") && !event.target.closest("[data-kb-info-icon-pick]") && !event.target.closest("[data-kb-info-media]")) { const p = document.querySelector("#kb-picker-popover"); if (p) p.hidden = true; }
+      if (!event.target.closest(".kb-card-unit") && !event.target.closest("#kb-picker-popover") && !event.target.closest("#kb-node-menu") && !event.target.closest("#kb-bubble-bar")) {
+        if (kbState.selectedCardId) {
+          kbState.selectedCardId = "";
+          document.querySelectorAll(".kb-card-unit.is-selected").forEach((el) => el.classList.remove("is-selected"));
+        }
+      }
       if (!event.target.closest(".kb-page-menu-wrap")) { document.querySelectorAll(".kb-page-menu").forEach((m) => { m.hidden = true; }); }
       if (!event.target.closest(".kb-switcher-wrap")) { document.querySelectorAll(".kb-switcher-menu").forEach((m) => { m.hidden = true; }); }
     });
@@ -3982,7 +3999,7 @@ function openCoverPicker(page, anchorEl) {
       } else {
         document.execCommand(cmd, false);
       }
-      const activeEditable = document.activeElement?.closest?.("[data-kb-editable]");
+      const activeEditable = document.activeElement?.closest?.("[data-kb-editable], [data-kb-card-editable]");
       activeEditable?.dispatchEvent(new Event("input", { bubbles: true }));
     });
   });
@@ -4464,10 +4481,14 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
     });
   });
 
-  // 卡片式布局组件交互（切换样式、编辑内容、删除、跳转、音频、列宽拖拽）
+  // 卡片式布局组件交互（选中蓝框、8点缩放、信息卡内编辑、切换样式、编辑内容、删除、跳转、音频、列宽拖拽）
   const findCardLocation = (cardId) => {
     for (let i = 0; i < blocks.length; i += 1) {
       const b = blocks[i];
+      if (b.type === "callout" && b.id === cardId) {
+        Object.assign(b, createCardData("info", { id: b.id, icon: b.emoji || "💡", showIcon: true, showTitle: false, bodyHtml: b.html || "", summary: b.text || "" }), { type: "card" });
+        return { block: b, blockIdx: i, colIdx: -1, card: b };
+      }
       if (b.type === "card" && b.id === cardId) return { block: b, blockIdx: i, colIdx: -1, card: b };
       if (b.type === "cardRow" && Array.isArray(b.columns)) {
         const cIdx = b.columns.findIndex((c) => c.id === cardId);
@@ -4476,22 +4497,238 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
     }
     return null;
   };
+  const selectCardInDom = (cardId) => {
+    kbState.selectedCardId = cardId;
+    document.querySelectorAll(".kb-card-unit.is-selected").forEach((el) => {
+      if (el.dataset.kbCardId !== cardId) el.classList.remove("is-selected");
+    });
+    root.querySelectorAll(`.kb-card-unit[data-kb-card-id="${CSS.escape(cardId)}"]`).forEach((el) => el.classList.add("is-selected"));
+  };
+  root.querySelectorAll(".kb-card-unit").forEach((cardEl) => {
+    cardEl.addEventListener("pointerdown", (e) => {
+      if (e.target.closest("[data-kb-card-resize]")) return;
+      selectCardInDom(cardEl.dataset.kbCardId);
+    });
+  });
+  root.querySelectorAll("[data-kb-card-resize]").forEach((handle) => {
+    handle.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const cardId = handle.dataset.kbCardResize;
+      const cardEl = handle.closest(".kb-card-unit");
+      const loc = findCardLocation(cardId);
+      if (!cardEl || !loc) return;
+      selectCardInDom(cardId);
+      const dir = handle.dataset.dir || "se";
+      const rect = cardEl.getBoundingClientRect();
+      const parentW = Math.max(220, cardEl.parentElement?.clientWidth || rect.width);
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const startW = rect.width;
+      const startH = rect.height;
+      const hasH = dir.includes("e") || dir.includes("w");
+      const hasV = dir.includes("n") || dir.includes("s");
+      let nextW = startW;
+      let nextH = startH;
+      const onMove = (ev) => {
+        if (hasH) {
+          const dx = (dir.includes("e") ? 1 : -1) * (ev.clientX - startX);
+          nextW = Math.round(Math.min(parentW, Math.max(180, startW + dx)));
+          cardEl.style.width = `${nextW}px`;
+          cardEl.style.maxWidth = "100%";
+        }
+        if (hasV) {
+          const dy = (dir.includes("s") ? 1 : -1) * (ev.clientY - startY);
+          nextH = Math.round(Math.min(960, Math.max(64, startH + dy)));
+          cardEl.style.minHeight = `${nextH}px`;
+        }
+      };
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        pushUndoSnapshot(page);
+        if (hasH) loc.card.cardWidth = nextW;
+        if (hasV) loc.card.cardHeight = nextH;
+        savePage(page, { immediate: true });
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    });
+  });
+  root.querySelectorAll("[data-kb-card-editable]").forEach((ed) => {
+    ed.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter" && ed.dataset.field === "title" && !e.isComposing) {
+        e.preventDefault();
+        const bodyEd = ed.closest(".kb-card-unit")?.querySelector('[data-kb-card-editable][data-field="body"]');
+        bodyEd?.focus();
+      }
+    });
+    ed.addEventListener("input", (e) => {
+      e.stopPropagation();
+      const loc = findCardLocation(ed.dataset.kbCardEditable);
+      if (!loc) return;
+      const html = ed.innerHTML;
+      const plain = stripHtmlText(html);
+      if (ed.dataset.field === "title") {
+        loc.card.titleHtml = html;
+        loc.card.title = plain;
+      } else {
+        loc.card.bodyHtml = html;
+        loc.card.summary = plain;
+      }
+      savePage(page);
+    });
+    ed.addEventListener("paste", (e) => { e.stopPropagation(); });
+  });
+  root.querySelectorAll("[data-kb-info-tone]").forEach((btn) => btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const loc = findCardLocation(btn.dataset.kbInfoTone);
+    if (!loc) return;
+    pushUndoSnapshot(page);
+    loc.card.noteTone = btn.dataset.tone;
+    kbState.selectedCardId = loc.card.id;
+    savePage(page, { immediate: true });
+    rerenderBlocksOnly(page);
+  }));
+  root.querySelectorAll("[data-kb-info-toggle-icon]").forEach((btn) => btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const loc = findCardLocation(btn.dataset.kbInfoToggleIcon);
+    if (!loc) return;
+    pushUndoSnapshot(page);
+    loc.card.showIcon = loc.card.showIcon === false;
+    kbState.selectedCardId = loc.card.id;
+    savePage(page, { immediate: true });
+    rerenderBlocksOnly(page);
+  }));
+  root.querySelectorAll("[data-kb-info-toggle-title]").forEach((btn) => btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const loc = findCardLocation(btn.dataset.kbInfoToggleTitle);
+    if (!loc) return;
+    pushUndoSnapshot(page);
+    loc.card.showTitle = loc.card.showTitle === false;
+    kbState.selectedCardId = loc.card.id;
+    savePage(page, { immediate: true });
+    rerenderBlocksOnly(page);
+  }));
+  root.querySelectorAll("[data-kb-info-icon-pick]").forEach((btn) => btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const loc = findCardLocation(btn.dataset.kbInfoIconPick);
+    const pop = document.querySelector("#kb-picker-popover");
+    if (!loc || !pop) return;
+    const rect = btn.getBoundingClientRect();
+    pop.style.left = `${Math.max(12, Math.min(window.innerWidth - 300, rect.left))}px`;
+    pop.style.top = `${Math.min(window.innerHeight - 260, rect.bottom + 6)}px`;
+    const quickEmojis = [...new Set(["💡", "📌", "⚠️", "✅", "🔥", "💬", "📋", "🎯", "✨", "📝", "📚", "🔍", ...EMOJI_CATALOG.slice(0, 36).map((x) => x.e)])];
+    pop.innerHTML = `<div class="kb-picker-head"><strong>选择信息卡图标</strong><button type="button" class="kb-picker-clear" data-kb-ie-close>关闭</button></div>
+      <div class="kb-picker-body" style="display:grid;grid-template-columns:repeat(8,1fr);gap:4px">
+        ${quickEmojis.map((em) => `<button type="button" class="kb-emoji-btn" data-kb-ie-pick="${esc(em)}" style="font-size:18px;padding:6px;border:0;border-radius:6px;background:transparent;cursor:pointer">${esc(em)}</button>`).join("")}
+      </div>`;
+    pop.hidden = false;
+    pop.querySelector("[data-kb-ie-close]")?.addEventListener("click", () => { pop.hidden = true; });
+    pop.querySelectorAll("[data-kb-ie-pick]").forEach((eb) => eb.addEventListener("click", () => {
+      pop.hidden = true;
+      pushUndoSnapshot(page);
+      loc.card.icon = eb.dataset.kbIePick;
+      loc.card.showIcon = true;
+      kbState.selectedCardId = loc.card.id;
+      savePage(page, { immediate: true });
+      rerenderBlocksOnly(page);
+    }));
+  }));
+  root.querySelectorAll("[data-kb-info-media]").forEach((btn) => btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const loc = findCardLocation(btn.dataset.kbInfoMedia);
+    if (!loc) return;
+    const side = btn.dataset.side;
+    if (side === "clear") {
+      pushUndoSnapshot(page);
+      loc.card.coverUrl = "";
+      kbState.selectedCardId = loc.card.id;
+      savePage(page, { immediate: true });
+      rerenderBlocksOnly(page);
+      return;
+    }
+    if (loc.card.coverUrl) {
+      pushUndoSnapshot(page);
+      loc.card.mediaSide = side === "left" ? "left" : "right";
+      kbState.selectedCardId = loc.card.id;
+      savePage(page, { immediate: true });
+      rerenderBlocksOnly(page);
+      return;
+    }
+    const pop = document.querySelector("#kb-picker-popover");
+    if (!pop) return;
+    const rect = btn.getBoundingClientRect();
+    pop.style.left = `${Math.max(12, Math.min(window.innerWidth - 320, rect.left))}px`;
+    pop.style.top = `${Math.min(window.innerHeight - 200, rect.bottom + 6)}px`;
+    pop.innerHTML = `<form class="kb-card-editor-form" data-kb-im-form>
+      <div class="kb-picker-head"><strong>添加${side === "left" ? "左侧" : "右侧"}圆角图片</strong><button type="button" class="kb-picker-clear" data-kb-im-close>关闭</button></div>
+      <div class="kb-picker-body">
+        <label class="kb-ce-field"><span>图片链接或本地上传</span>
+          <div style="display:flex;gap:6px">
+            <input type="url" placeholder="https://..." data-kb-im-url />
+            <label class="button quiet kb-upload-btn">上传<input type="file" accept="image/*" hidden data-kb-im-file /></label>
+          </div>
+        </label>
+        <div style="display:flex;justify-content:flex-end"><button type="submit" class="button primary">确认添加</button></div>
+      </div>
+    </form>`;
+    pop.hidden = false;
+    pop.querySelector("[data-kb-im-close]")?.addEventListener("click", () => { pop.hidden = true; });
+    pop.querySelector("[data-kb-im-file]")?.addEventListener("change", async (fe) => {
+      const f = fe.target.files?.[0];
+      if (!f) return;
+      const dataUrl = await compressFileToCoverImage(f);
+      pop.hidden = true;
+      pushUndoSnapshot(page);
+      loc.card.coverUrl = dataUrl;
+      loc.card.mediaSide = side === "left" ? "left" : "right";
+      kbState.selectedCardId = loc.card.id;
+      savePage(page, { immediate: true });
+      rerenderBlocksOnly(page);
+    });
+    pop.querySelector("[data-kb-im-form]")?.addEventListener("submit", (fe) => {
+      fe.preventDefault();
+      const url = pop.querySelector("[data-kb-im-url]")?.value?.trim() || "";
+      if (!url) return;
+      pop.hidden = true;
+      pushUndoSnapshot(page);
+      loc.card.coverUrl = url;
+      loc.card.mediaSide = side === "left" ? "left" : "right";
+      kbState.selectedCardId = loc.card.id;
+      savePage(page, { immediate: true });
+      rerenderBlocksOnly(page);
+    });
+  }));
   root.querySelectorAll("[data-kb-card-style-btn]").forEach((btn) => btn.addEventListener("click", (e) => {
     e.stopPropagation();
     const loc = findCardLocation(btn.dataset.kbCardStyleBtn);
     const menu = document.querySelector("#kb-node-menu");
     if (!loc || !menu) return;
+    const curStyle = normalizeCardStyle(loc.card.cardStyle);
     const rect = btn.getBoundingClientRect();
+    menu.style.maxHeight = "";
+    menu.style.overflowY = "";
     menu.style.left = `${Math.max(12, Math.min(window.innerWidth - 180, rect.left))}px`;
     menu.style.top = `${Math.min(window.innerHeight - 210, rect.bottom + 4)}px`;
     menu.innerHTML = `<div class="kb-menu-label">无损切换卡片样式</div>`
-      + CARD_STYLES.map((s) => `<button type="button" class="kb-menu-item${loc.card.cardStyle === s.key ? " active" : ""}" data-kb-cs-pick="${s.key}"><span>${s.icon} ${s.label}</span>${loc.card.cardStyle === s.key ? "<small>✓</small>" : ""}</button>`).join("");
+      + CARD_STYLES.map((s) => `<button type="button" class="kb-menu-item${curStyle === s.key ? " active" : ""}" data-kb-cs-pick="${s.key}"><span>${s.icon} ${s.label}</span>${curStyle === s.key ? "<small>✓</small>" : ""}</button>`).join("");
     menu.hidden = false;
     menu.querySelectorAll("[data-kb-cs-pick]").forEach((item) => item.addEventListener("click", (ev) => {
       ev.stopPropagation();
       menu.hidden = true;
       pushUndoSnapshot(page);
-      loc.card.cardStyle = item.dataset.kbCsPick;
+      const nextStyle = item.dataset.kbCsPick;
+      if (nextStyle === "info") {
+        if (!loc.card.titleHtml && loc.card.title) loc.card.titleHtml = esc(loc.card.title);
+        if (!loc.card.bodyHtml && loc.card.summary) loc.card.bodyHtml = esc(loc.card.summary);
+      } else {
+        if (loc.card.titleHtml) loc.card.title = stripHtmlText(loc.card.titleHtml);
+        if (loc.card.bodyHtml) loc.card.summary = stripHtmlText(loc.card.bodyHtml);
+      }
+      loc.card.cardStyle = nextStyle;
+      kbState.selectedCardId = loc.card.id;
       savePage(page, { immediate: true });
       rerenderBlocksOnly(page);
     }));
