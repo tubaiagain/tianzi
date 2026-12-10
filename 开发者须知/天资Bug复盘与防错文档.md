@@ -130,6 +130,7 @@
 | 富文本与列表兼容 | 旧版纯文本小记无 `data.richText` 标记 | 通过 `data.richText` 区分富文本并做 HTML 安全过滤，旧版纯文本按换行兼容渲染；排列模式回车自动续接列表 |
 | 移动端弹窗与底部 FAB | 底部悬浮新建按钮遮挡内容或弹窗按钮被挤出屏幕 | 移动端 `notes-view` 增加底部留白；弹窗使用 `note-sheet-mode` 底部抽屉与 `env(safe-area-inset-bottom)` 适配 |
 | 移动端输入大段文字保存后消失 | ① 手机输入法（拼音/语音）尚在合成缓冲区未上屏时点击保存/关闭弹窗，读取 `innerHTML` 丢失未提交文本；② 保存未立即落盘且静默云端同步在弹窗打开期间触发 `render()` | 提交与退出小记弹窗前若编辑器处于聚焦态先 `blur()` 并等待 `30ms` 让 IME 落字；`form` 提交改用 `immediatePersist: true` 立即写本地；`syncCloudEntries` 静默同步期间若小记弹窗打开则跳过全局 `render()` |
+| 写小记写到一半提示已保存且后半段丢失 | ① 启动异步恢复 `recoverInterruptedNoteDrafts()` 在用户已打开编辑框/输入后才执行，把正在输入的前半段草稿当成中断草稿提前保存并清空 `activeModalNoteState`（且因 `skipDomUpdate: true` 弹窗未关闭，导致用户误以为还在写同一条）；② 从非小记/总览视图点移动端 `+` 新建小记时，`form` 提交沿用 `currentView` 作为 `kind`，把后半段当成其他模块空记录保存并丢弃小记正文；③ 行内编辑器与弹窗保存/退出缺少并发锁，且静默云端同步未跳过行内输入态 | `recoverInterruptedNoteDrafts()` 仅在启动阶段执行一次且跳过当前已打开的小记弹窗或正在输入的行内编辑器；`openEntry()` 在表单记录 `dataset.entryKind`，提交时优先读取；为弹窗提交/退出与行内提交加并发锁并统一 IME `blur()` 落字；`syncCloudEntries` 静默同步同时保护 `#inline-note-form` 聚焦态 |
 
 ---
 

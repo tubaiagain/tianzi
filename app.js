@@ -49,6 +49,9 @@ let passwordSetupPending = ["invite", "recovery"].includes(new URLSearchParams(w
 let inlineNoteDraft = "";
 let inlineNoteTags = [];
 let activeModalNoteState = null;
+let noteModalSubmitting = false;
+let inlineNoteSubmitting = false;
+let interruptedDraftsRecovered = false;
 let modalNoteBound = false;
 let activeNovelBookId = "";
 let activeNovelChapterId = "";
@@ -845,7 +848,17 @@ function render() {
     inlineEditor.innerHTML = inlineNoteDraft ? sanitizeNoteHtml(inlineNoteDraft) : "";
     renderNoteTagPicker(inlineNoteTags, "note-tag-picker-inline");
     const submitInlineNote = async () => {
-      await saveNoteRecord(inlineEditor.innerHTML, selectedNoteTags("note-tag-picker-inline"));
+      if (inlineNoteSubmitting) return;
+      inlineNoteSubmitting = true;
+      try {
+        if (document.activeElement === inlineEditor) {
+          inlineEditor.blur();
+          await new Promise((r) => setTimeout(r, 30));
+        }
+        await saveNoteRecord(inlineEditor.innerHTML, selectedNoteTags("note-tag-picker-inline"), "", { immediatePersist: true });
+      } finally {
+        inlineNoteSubmitting = false;
+      }
     };
     bindNoteRichEditor(inlineEditor, inlineToolbar, {
       onChange: () => {
@@ -1178,6 +1191,7 @@ function ensureModalNoteEditorBound() {
 function openEntry(entry = null, kind = "notes") {
   const selectedKind = entry?.kind || kind;
   form.reset(); setKindForm(selectedKind);
+  form.dataset.entryKind = selectedKind;
   form.elements.id.value = entry?.id || "";
   form.elements.title.value = entry?.title || "";
   form.elements.content.value = entry?.content || "";
@@ -1471,36 +1485,42 @@ async function flushInlineNoteDraftAsDraft() {
   await saveNoteRecord(cleanHtml, tags, "", { isDraft: true, skipDomUpdate: true, immediatePersist: true });
 }
 async function exitEntryModal() {
-  const modal = document.getElementById("entry-modal");
-  const state = activeModalNoteState;
-  const modalEditor = document.querySelector("#modal-note-content");
-  if (state && modalEditor && document.activeElement === modalEditor) {
-    modalEditor.blur();
-    await new Promise((r) => setTimeout(r, 30));
-  }
-  activeModalNoteState = null;
-  modal.hidden = true;
-  if (!state) return;
-  const cleanHtml = sanitizeNoteHtml(modalEditor?.innerHTML || "");
-  const tags = selectedNoteTags("note-tag-picker");
-  if (state.isNew) {
-    if (hasNoteContent(cleanHtml)) {
-      await saveNoteRecord(cleanHtml, tags, "", { isDraft: true, immediatePersist: true });
-    } else {
-      syncNoteDraftsSnapshot();
+  if (noteModalSubmitting) return;
+  noteModalSubmitting = true;
+  try {
+    const modal = document.getElementById("entry-modal");
+    const state = activeModalNoteState;
+    const modalEditor = document.querySelector("#modal-note-content");
+    if (state && modalEditor && document.activeElement === modalEditor) {
+      modalEditor.blur();
+      await new Promise((r) => setTimeout(r, 30));
     }
-    return;
-  }
-  const changed = cleanHtml !== state.originalHtml || JSON.stringify(tags) !== JSON.stringify(state.originalTags);
-  if (changed) {
-    if (hasNoteContent(cleanHtml)) {
-      await saveNoteRecord(cleanHtml, tags, state.id, { isDraft: false, silent: true, immediatePersist: true });
-      showToast("小记已自动保存");
-    } else {
-      showToast("内容为空，已保留原小记");
+    activeModalNoteState = null;
+    modal.hidden = true;
+    if (!state) return;
+    const cleanHtml = sanitizeNoteHtml(modalEditor?.innerHTML || "");
+    const tags = selectedNoteTags("note-tag-picker");
+    if (state.isNew) {
+      if (hasNoteContent(cleanHtml)) {
+        await saveNoteRecord(cleanHtml, tags, "", { isDraft: true, immediatePersist: true });
+      } else {
+        syncNoteDraftsSnapshot();
+      }
+      return;
     }
+    const changed = cleanHtml !== state.originalHtml || JSON.stringify(tags) !== JSON.stringify(state.originalTags);
+    if (changed) {
+      if (hasNoteContent(cleanHtml)) {
+        await saveNoteRecord(cleanHtml, tags, state.id, { isDraft: false, silent: true, immediatePersist: true });
+        showToast("小记已自动保存");
+      } else {
+        showToast("内容为空，已保留原小记");
+      }
+    }
+    syncNoteDraftsSnapshot();
+  } finally {
+    noteModalSubmitting = false;
   }
-  syncNoteDraftsSnapshot();
 }
 function flushNotesOnExit() {
   const modal = document.getElementById("entry-modal");
@@ -1527,29 +1547,46 @@ function flushNotesOnExit() {
   writeNoteDrafts({ inline: null, modal: null });
 }
 async function recoverInterruptedNoteDrafts() {
+  if (interruptedDraftsRecovered) return;
+  interruptedDraftsRecovered = true;
   const drafts = readNoteDrafts();
+  const modalOpen = Boolean(!document.getElementById("entry-modal")?.hidden && activeModalNoteState);
+  const inlineEditor = document.querySelector("#inline-note-content");
+  const inlineActive = Boolean(
+    hasNoteContent(inlineNoteDraft)
+    || (inlineEditor && (document.activeElement === inlineEditor || hasNoteContent(inlineEditor.innerHTML)))
+  );
   let recovered = 0;
+  const nextDrafts = { inline: null, modal: null };
   if (drafts.modal && hasNoteContent(drafts.modal.html)) {
-    const saved = await saveNoteRecord(drafts.modal.html, drafts.modal.tags || [], drafts.modal.id || "", {
-      isDraft: Boolean(drafts.modal.isNew),
-      silent: true,
-      skipDomUpdate: true,
-      immediatePersist: true
-    });
-    if (saved) recovered += 1;
+    if (modalOpen) {
+      nextDrafts.modal = drafts.modal;
+    } else {
+      const saved = await saveNoteRecord(drafts.modal.html, drafts.modal.tags || [], drafts.modal.id || "", {
+        isDraft: Boolean(drafts.modal.isNew),
+        silent: true,
+        skipDomUpdate: true,
+        immediatePersist: true
+      });
+      if (saved) recovered += 1;
+    }
   }
   if (drafts.inline && hasNoteContent(drafts.inline.html)) {
-    const saved = await saveNoteRecord(drafts.inline.html, drafts.inline.tags || [], "", {
-      isDraft: true,
-      silent: true,
-      skipDomUpdate: true,
-      immediatePersist: true
-    });
-    if (saved) recovered += 1;
+    if (inlineActive) {
+      nextDrafts.inline = drafts.inline;
+    } else {
+      const saved = await saveNoteRecord(drafts.inline.html, drafts.inline.tags || [], "", {
+        isDraft: true,
+        silent: true,
+        skipDomUpdate: true,
+        immediatePersist: true
+      });
+      if (saved) recovered += 1;
+    }
   }
-  writeNoteDrafts({ inline: null, modal: null });
+  writeNoteDrafts(nextDrafts);
   if (recovered) {
-    render();
+    if (!modalOpen && !inlineActive) render();
     showToast(`已自动恢复并保存 ${recovered} 条未完成小记`);
   }
 }
@@ -1577,17 +1614,23 @@ async function loadNoteTagsRemote() {
 }
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (noteModalSubmitting) return;
   const old = entries.find((entry) => entry.id === form.elements.id.value);
-  const kind = old?.kind || (currentView === "home" ? "notes" : currentView);
+  const kind = old?.kind || form.dataset.entryKind || (currentView === "home" ? "notes" : currentView);
   if (kind === "notes") {
-    const modalEditor = document.querySelector("#modal-note-content");
-    if (modalEditor && document.activeElement === modalEditor) {
-      modalEditor.blur();
-      await new Promise((r) => setTimeout(r, 30));
+    noteModalSubmitting = true;
+    try {
+      const modalEditor = document.querySelector("#modal-note-content");
+      if (modalEditor && document.activeElement === modalEditor) {
+        modalEditor.blur();
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      const html = modalEditor?.innerHTML || "";
+      if (!hasNoteContent(html)) { showToast("请先输入小记内容"); modalEditor?.focus(); return; }
+      await saveNoteRecord(html, selectedNoteTags(), old?.id || "", { immediatePersist: true });
+    } finally {
+      noteModalSubmitting = false;
     }
-    const html = modalEditor?.innerHTML || "";
-    if (!hasNoteContent(html)) { showToast("请先输入小记内容"); modalEditor?.focus(); return; }
-    await saveNoteRecord(html, selectedNoteTags(), old?.id || "", { immediatePersist: true });
     return;
   }
   const id = old?.id || crypto.randomUUID();
@@ -2256,7 +2299,8 @@ async function syncCloudEntries({ silent = false, includeTags = false } = {}) {
     if (includeTags) await loadNoteTagsRemote();
     const kbTyping = Boolean(document.activeElement?.closest?.("#kb-workspace [contenteditable], #kb-workspace input, #kb-workspace textarea"));
     const noteModalOpen = Boolean(!document.getElementById("entry-modal")?.hidden && activeModalNoteState);
-    if ((JSON.stringify(entries) !== prevSnapshot || !silent) && !(silent && (kbTyping || noteModalOpen))) render();
+    const inlineNoteTyping = Boolean(document.activeElement?.closest?.("#inline-note-form"));
+    if ((JSON.stringify(entries) !== prevSnapshot || !silent) && !(silent && (kbTyping || noteModalOpen || inlineNoteTyping))) render();
     setSyncLabel("已同步");
     return true;
   })().finally(() => { cloudSyncPromise = null; });
