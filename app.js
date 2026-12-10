@@ -412,21 +412,54 @@ function closeAllNoteMenus(exceptMenu = null) {
     card?.classList.remove("is-menu-open");
   });
 }
+const expandedNoteIds = new Set();
+function updateNoteCardCollapse(cardEl) {
+  const bodyEl = cardEl?.querySelector(".note-card-body");
+  const toggleBtn = cardEl?.querySelector("[data-note-expand]");
+  if (!bodyEl || !toggleBtn) return;
+  const noteId = cardEl.dataset.noteCard || "";
+  const lineHeight = parseFloat(getComputedStyle(bodyEl).lineHeight) || 23.4;
+  const maxCollapsedHeight = lineHeight * 6;
+  const wasCollapsed = bodyEl.classList.contains("is-collapsed");
+  if (wasCollapsed) bodyEl.classList.remove("is-collapsed");
+  const fullHeight = bodyEl.scrollHeight;
+  const overflows = fullHeight > maxCollapsedHeight + 4;
+  if (!overflows) {
+    expandedNoteIds.delete(noteId);
+    bodyEl.classList.remove("is-collapsed");
+    toggleBtn.hidden = true;
+    toggleBtn.setAttribute("aria-expanded", "false");
+    return;
+  }
+  const isExpanded = expandedNoteIds.has(noteId);
+  bodyEl.classList.toggle("is-collapsed", !isExpanded);
+  toggleBtn.hidden = false;
+  toggleBtn.textContent = isExpanded ? "收起" : "展开";
+  toggleBtn.setAttribute("aria-expanded", String(isExpanded));
+}
 function noteCard(entry) {
   const bodyHtml = noteDisplayHtml(entry) || esc(entry.title || "");
   const created = entry.createdAt || entry.updatedAt;
   const historyCount = noteHistorySnapshots(entry).length;
-  return `<article class="note-card" data-note-card="${esc(entry.id)}" tabindex="0"><div class="note-card-top"><div class="note-menu-wrap"><button type="button" class="note-menu-trigger" data-note-menu-toggle aria-label="小记操作菜单" aria-expanded="false">···</button><div class="note-card-menu" hidden><button type="button" class="note-card-menu-item" data-note-action="history" data-note-id="${esc(entry.id)}"><span>查看历史版本</span>${historyCount > 1 ? `<small>${historyCount}</small>` : ""}</button><button type="button" class="note-card-menu-item" data-note-action="to-todo" data-note-id="${esc(entry.id)}"><span>转为待办</span></button><button type="button" class="note-card-menu-item" data-note-action="to-knowledge" data-note-id="${esc(entry.id)}"><span>转为知识库</span></button><button type="button" class="note-card-menu-item danger" data-note-action="delete" data-note-id="${esc(entry.id)}"><span>删除</span></button></div></div><div class="note-card-body">${bodyHtml}</div></div><div class="note-card-footer"><span class="note-card-tags">${(entry.tags || []).map((tag) => `<i class="tag">${esc(tag)}</i>`).join("")}</span><time title="${esc(formatFullDate(created))}">${shortDate(created)}</time></div></article>`;
+  return `<article class="note-card" data-note-card="${esc(entry.id)}" tabindex="0"><div class="note-card-top"><div class="note-menu-wrap"><button type="button" class="note-menu-trigger" data-note-menu-toggle aria-label="小记操作菜单" aria-expanded="false">···</button><div class="note-card-menu" hidden><button type="button" class="note-card-menu-item" data-note-action="history" data-note-id="${esc(entry.id)}"><span>查看历史版本</span>${historyCount > 1 ? `<small>${historyCount}</small>` : ""}</button><button type="button" class="note-card-menu-item" data-note-action="to-todo" data-note-id="${esc(entry.id)}"><span>转为待办</span></button><button type="button" class="note-card-menu-item" data-note-action="to-knowledge" data-note-id="${esc(entry.id)}"><span>转为知识库</span></button><button type="button" class="note-card-menu-item danger" data-note-action="delete" data-note-id="${esc(entry.id)}"><span>删除</span></button></div></div><div class="note-card-body">${bodyHtml}</div><button type="button" class="note-card-expand-btn" data-note-expand hidden aria-expanded="false">展开</button></div><div class="note-card-footer"><span class="note-card-tags">${(entry.tags || []).map((tag) => `<i class="tag">${esc(tag)}</i>`).join("")}</span><time title="${esc(formatFullDate(created))}">${shortDate(created)}</time></div></article>`;
 }
 function bindNoteCardEdit(cardEl) {
   if (!cardEl || cardEl.dataset.noteEditBound) return;
   cardEl.dataset.noteEditBound = "true";
+  updateNoteCardCollapse(cardEl);
   cardEl.addEventListener("contextmenu", (event) => event.preventDefault());
   cardEl.addEventListener("selectstart", (event) => event.preventDefault());
   cardEl.addEventListener("dblclick", (event) => {
-    if (event.target.closest(".note-menu-wrap")) return;
+    if (event.target.closest(".note-menu-wrap, [data-note-expand]")) return;
     const entry = entries.find((item) => item.id === cardEl.dataset.noteCard);
     if (entry) openEntry(entry);
+  });
+  cardEl.querySelector("[data-note-expand]")?.addEventListener("click", (event) => {
+    event.stopPropagation();
+    const noteId = cardEl.dataset.noteCard || "";
+    if (expandedNoteIds.has(noteId)) expandedNoteIds.delete(noteId);
+    else expandedNoteIds.add(noteId);
+    updateNoteCardCollapse(cardEl);
   });
   cardEl.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" || event.target !== cardEl) return;
@@ -628,7 +661,15 @@ async function removeTodoLabel(id) {
 function bindTodo() {
   if (!window.__tianziTodoDeleteActionsBound) {
     window.__tianziTodoDeleteActionsBound = true;
-    document.addEventListener("click", (event) => {
+    let noteCollapseResizeRaf = 0;
+window.addEventListener("resize", () => {
+  if (currentView !== "notes" || noteCollapseResizeRaf) return;
+  noteCollapseResizeRaf = requestAnimationFrame(() => {
+    noteCollapseResizeRaf = 0;
+    document.querySelectorAll("[data-note-card]").forEach(updateNoteCardCollapse);
+  });
+});
+document.addEventListener("click", (event) => {
       const listDelete = event.target.closest("[data-todo-list-delete]");
       const tagDelete = event.target.closest("[data-todo-label-delete]");
       if (listDelete) void removeTodoList(listDelete.dataset.todoListDelete);
@@ -2104,6 +2145,14 @@ mobileMenuButton.addEventListener("click", () => {
   document.body.classList.toggle("sidebar-open", isOpen);
 });
 document.querySelector(".brand")?.addEventListener("click", (event) => { event.preventDefault(); setView("home"); });
+let noteCollapseResizeRaf = 0;
+window.addEventListener("resize", () => {
+  if (currentView !== "notes" || noteCollapseResizeRaf) return;
+  noteCollapseResizeRaf = requestAnimationFrame(() => {
+    noteCollapseResizeRaf = 0;
+    document.querySelectorAll("[data-note-card]").forEach(updateNoteCardCollapse);
+  });
+});
 document.addEventListener("click", (event) => {
   if (!event.target.closest(".note-menu-wrap")) closeAllNoteMenus();
   if (!event.target.closest("#mobile-topbar-menu-wrap")) closeMobileTopbarMenu();
