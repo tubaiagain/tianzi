@@ -806,6 +806,31 @@ export function setActiveKbId(kbId) {
   if (!kbState.activeKbId) kbState.selectedPages.clear();
 }
 
+/**
+ * 移动端或返回键触发时，按知识库层级返回上一级：正文 -> 目录 -> 知识库首页。
+ * 若已在知识库首页，返回 false 交由主应用处理。
+ */
+export function handleKnowledgeBack() {
+  if (!kbState.activeKbId) return false;
+  const isMobile = typeof window !== "undefined" && window.matchMedia?.("(max-width: 700px)")?.matches;
+  if (isMobile && kbState.mobileTab === "editor") {
+    kbState.mobileTab = "tree";
+    const workspace = document.querySelector("#kb-workspace");
+    if (workspace) {
+      workspace.dataset.kbMobileTab = "tree";
+      workspace.querySelectorAll("[data-kb-mobile-switch]").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.kbMobileSwitch === "tree");
+      });
+    }
+    return true;
+  }
+  setActiveKbId(null);
+  kbState.selectedTag = "";
+  kbState.mobileTab = "editor";
+  kbCtx.render();
+  return true;
+}
+
 function knowledgeBases() {
   return knowledgePages()
     .filter((p) => !p.data?.parentId)

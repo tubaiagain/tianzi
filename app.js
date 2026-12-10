@@ -9,8 +9,9 @@ import {
   openCommandPalette,
   blocksToPlainText,
   getActiveKbId,
-  setActiveKbId
-} from "./knowledge.js?v=knowledge-notion-42";
+  setActiveKbId,
+  handleKnowledgeBack
+} from "./knowledge.js?v=knowledge-notion-47";
 
 const APP_WEB_VERSION = "2026.11.30.2";
 const APP_WEB_UPDATED_AT = "2026-11-30 21:28";
@@ -315,6 +316,7 @@ function setView(view) {
   document.querySelector("#crumb-current").textContent = names[currentView];
   closeMobileSidebar();
   render();
+  syncBrowserBackGuard();
 }
 function searchable(entry) {
   const body = entry.kind === "notes" ? notePlainText(entry.content, entry.data?.richText) : entry.content;
@@ -2502,7 +2504,72 @@ document.addEventListener("touchmove", (e) => {
   if (e.cancelable) e.preventDefault();
 }, { passive: false });
 
+function handleAppBack() {
+  if (sidebarEl?.classList.contains("open")) {
+    closeMobileSidebar();
+    return true;
+  }
+  const topbarEl = document.querySelector(".topbar");
+  if (topbarEl?.classList.contains("search-open")) {
+    topbarEl.classList.remove("search-open");
+    return true;
+  }
+  const mobileMenuEl = document.querySelector("#mobile-topbar-menu");
+  if (mobileMenuEl && !mobileMenuEl.hidden) {
+    mobileMenuEl.hidden = true;
+    document.querySelector("#mobile-topbar-menu-btn")?.setAttribute("aria-expanded", "false");
+    return true;
+  }
+  const openModals = [...document.querySelectorAll(".modal-backdrop:not([hidden])")];
+  if (openModals.length) {
+    const topModal = openModals[openModals.length - 1];
+    if (topModal.id) closeModal(topModal.id);
+    else topModal.hidden = true;
+    return true;
+  }
+  const openKbMenus = [...document.querySelectorAll(".kb-picker-popover:not([hidden]), .kb-popover-menu:not([hidden]), .kb-floating-menu:not([hidden])")];
+  if (openKbMenus.length) {
+    openKbMenus.forEach((menu) => { menu.hidden = true; });
+    return true;
+  }
+  if (currentView === "knowledge") {
+    if (handleKnowledgeBack()) return true;
+    setView("home");
+    return true;
+  }
+  if (currentView === "novels") {
+    if (activeNovelBookId) {
+      void handleNovelAction("back");
+      return true;
+    }
+    setView("home");
+    return true;
+  }
+  if (currentView !== "home") {
+    setView("home");
+    return true;
+  }
+  return false;
+}
+
+window.__tianziHandleBack = handleAppBack;
+
+function syncBrowserBackGuard() {
+  if (window.TianziAndroid) return;
+  if (currentView !== "home" && !history.state?.tianziGuard) {
+    history.pushState({ tianziGuard: true }, "");
+  }
+}
+
+window.addEventListener("popstate", () => {
+  if (window.TianziAndroid) return;
+  const handled = handleAppBack();
+  if (handled && currentView !== "home" && !history.state?.tianziGuard) {
+    history.pushState({ tianziGuard: true }, "");
+  }
+});
+
 document.body.classList.toggle("notes-view", currentView === "notes");
 document.querySelectorAll(".nav-item").forEach((item) => item.classList.toggle("active", item.dataset.view === currentView));
 document.querySelector("#crumb-current").textContent = names[currentView];
-authUi(); if (localStorage.getItem(MODE_KEY) !== "cloud") void recoverInterruptedNoteDrafts(); render(); checkTodoReminders(); window.setInterval(checkTodoReminders, 60_000); connectCloud();
+authUi(); if (localStorage.getItem(MODE_KEY) !== "cloud") void recoverInterruptedNoteDrafts(); render(); syncBrowserBackGuard(); checkTodoReminders(); window.setInterval(checkTodoReminders, 60_000); connectCloud();

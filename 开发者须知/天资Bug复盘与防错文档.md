@@ -50,6 +50,7 @@
 | 23 | **【重点】** Edge 浏览器中复制/剪切后无法粘贴（含粘贴到外部软件失败及内部无法复制） | **异步 `writeRichClipboard()` 与同步 `clipboardData` 竞争覆写 + 未置 `copyEventHandled = true` 导致 `Ctrl+C` 兜底误触发；改为单块放行原生 `copy`、仅在事件未触发时才走兜底** |
 | 24 | 多开分屏下将某页面移入回收站后，分屏布局未立即同步清理或跨库跳转；移动端进入知识库聚焦模式后点击左上角 `☰` 无法滑出空间导航栏 | **`trashKnowledgePage` 递归标记子树并立即执行 `sanitizeSplitNode` + `saveSplitLayout()` 坍缩空面板；`body.kb-focus-mode .sidebar.open` 显式覆盖 `transform: translateX(0)`** |
 | 25 | 多开分屏下某个面板切换页面/标签时，其他分屏面板的阅读滚动位置会重置回到顶部 | **在 `kbState.paneScrollTops` 中按 `paneId` 记录 `{ pageId, scrollTop }`，全量重绘绑定时仅在 `pageId` 一致时恢复原滚动位置** |
+| 26 | 移动端知识库正文超出屏幕两侧，且无法上下滑动 | **`.kb-blocks` / `.kb-heading-children` 网格轨道改为 `minmax(0, 1fr)`、块级补充 `min-width: 0` 与移动端卡片单列堆叠；补齐移动端 `.content` 至 `.kb-canvas-scroll` 全链路 `flex: 1; min-height: 0` 约束，避免 `touchmove` 防橡皮筋逻辑因无有效可滚动容器而拦截滑动** |
 
 ### 2. 根本原因分析与防错规范
 
@@ -147,3 +148,6 @@
   - **包名校验与 Gradle 代理认证弹窗**：Android 包名每一段必须以字母开头，不可直接使用纯数字域名段（需用 `xyz.a2633310.tianzi` 而非 `xyz.2633310.tianzi`）；Android Studio 默认 `Auto-detect proxy settings` 会抓取 Windows 本地代理并弹出 `127.0.0.1` 认证框阻断 Gradle Sync，应将 `HTTP Proxy` 设为 `No proxy`（不影响系统 VPN）或填写本地代理软件实际端口与凭据。
 - **移动端全局侧栏与滚动锁定**：
   - 打开侧栏时为 `body` 添加 `sidebar-open`（`overflow: hidden; overscroll-behavior: none`），避免背景穿透滚动；关闭设置或切换“本地空间”时保持移动端目录状态稳定。
+- **移动端系统返回手势/返回键直接退出**：
+  - **原因**：单页应用（SPA）默认不写入浏览器历史栈，且安卓外壳 `MainActivity` 仅判断 `webView.canGoBack()`，导致在子页面按返回键时直接退出。
+  - **防错**：`app.js` 提供统一的 `window.__tianziHandleBack` 层级返回逻辑（依次收起侧栏/搜索/弹层/弹窗 → 知识库「正文 → 目录 → 知识库首页 → 总览」→ 小说写作台返回书架 → 其他模块返回总览），并在非安卓外壳环境下配合 `popstate` + `tianziGuard` 历史守卫；`MainActivity.kt` 使用 `OnBackPressedCallback` 优先调用 `window.__tianziHandleBack()`，仅在返回 `false` 时退出应用。
