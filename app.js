@@ -76,6 +76,7 @@ let todoSort = "created";
 let todoWeekOffset = 0;
 let todoDialogAction = "";
 let todoDialogId = "";
+let todoDialogSubmitted = false;
 let todoQuickSubmitting = false;
 let todoListNameCache = new Map();
 let todoLabelNameCache = new Map();
@@ -546,7 +547,7 @@ function todoTaskCard(task, { draggable = false } = {}) {
   const due = task.data?.dueEnd || task.data?.dueStart;
   return `<article class="todo-task${task.data?.status === "completed" ? " is-complete" : ""}${task.data?.trashedAt ? " is-trashed" : ""}" ${draggable ? `draggable="true" data-todo-drag="${esc(task.id)}"` : ""}>
     ${!task.data?.trashedAt ? `<button class="todo-check" data-todo-complete="${esc(task.id)}" aria-label="${task.data?.status === "completed" ? "标为未完成" : "完成任务"}">${task.data?.status === "completed" ? "✓" : ""}</button>` : ""}
-    <div class="todo-task-body"><strong>${esc(task.title)}</strong>${task.content ? `<p>${esc(task.content)}</p>` : ""}<div class="todo-task-meta"><span class="todo-task-list-name">${esc(todoListName(task.data?.listId || TODO_INBOX_ID))}</span>${task.data?.tagId && todoLabelName(task.data.tagId) ? `<span class="todo-task-tag">${esc(todoLabelName(task.data.tagId))}</span>` : ""}${due ? `<time class="${todoDateClass(task)}">◷ ${todoDateLabel(due)}</time>` : ""}${subtasks.length ? `<span>☷ ${checked}/${subtasks.length}</span>` : ""}</div>${subtasks.length && !task.data?.trashedAt ? `<div class="todo-subtasks">${subtasks.map((item, index) => `<button class="todo-subtask${item.completed ? " is-complete" : ""}" data-todo-subtask="${esc(task.id)}" data-subtask-index="${index}"><i>${item.completed ? "✓" : ""}</i>${esc(item.title)}</button>`).join("")}</div>` : ""}</div>
+    <div class="todo-task-body"><strong>${esc(task.title)}</strong>${task.content ? `<p>${esc(task.content)}</p>` : ""}<div class="todo-task-meta"><span class="todo-task-list-name">${esc(todoListName(task.data?.listId || TODO_INBOX_ID))}</span>${task.data?.tagId && todoLabelName(task.data.tagId) ? `<span class="todo-task-tag">${esc(todoLabelName(task.data.tagId))}</span>` : ""}${due ? `<time class="${todoDateClass(task)}">◷ ${todoDateLabel(due)}</time>` : ""}</div>${subtasks.length && !task.data?.trashedAt ? `<div class="todo-subtasks">${subtasks.map((item, index) => `<button class="todo-subtask${item.completed ? " is-complete" : ""}" data-todo-subtask="${esc(task.id)}" data-subtask-index="${index}"><i>${item.completed ? "✓" : ""}</i>${esc(item.title)}</button>`).join("")}</div>` : ""}</div>
     <div class="todo-task-actions">${task.data?.trashedAt ? `<button class="todo-icon-button" data-todo-restore="${esc(task.id)}" title="恢复">↶</button><button class="todo-icon-button danger" data-todo-purge="${esc(task.id)}" title="永久删除">×</button>` : `<button class="todo-icon-button" data-todo-edit="${esc(task.id)}" title="编辑">✎</button><button class="todo-icon-button danger" data-todo-trash="${esc(task.id)}" title="快速删除，移入回收站">⌫</button>`}</div>
   </article>`;
 }
@@ -590,7 +591,7 @@ function renderTodoMobileTagOptions(listId, selectedTagId) {
   return `<button type="button" class="tag-choice${!selectedTagId ? " selected" : ""}" data-todo-pick-tag="">无标签</button>${tagChoices.map((tag) => `<button type="button" class="tag-choice${selectedTagId === tag.id ? " selected" : ""}" data-todo-pick-tag="${esc(tag.id)}">${esc(tag.title)}</button>`).join("")}<span class="todo-mobile-tag-add"><input type="text" maxlength="40" placeholder="＋ 新建标签" data-todo-quick-tag-input aria-label="新建标签" /><button type="button" class="button quiet" data-todo-quick-tag-add>添加</button></span>`;
 }
 function openTodoDialog(action = "task", id = "") {
-  todoDialogAction = action; todoDialogId = id; const record = entries.find((entry) => entry.id === id && entry.kind === "todos"); const fields = document.querySelector("#todo-form-fields");
+  todoDialogAction = action; todoDialogId = id; todoDialogSubmitted = false; const record = entries.find((entry) => entry.id === id && entry.kind === "todos"); const fields = document.querySelector("#todo-form-fields");
   const modalBackdrop = document.querySelector("#todo-modal");
   const isMobileTodo = window.matchMedia("(max-width: 760px)").matches;
   modalBackdrop?.classList.toggle("todo-mobile-sheet", isMobileTodo && action === "task");
@@ -609,7 +610,7 @@ function openTodoDialog(action = "task", id = "") {
     const dueText = dueStartLocal ? todoDateLabel(dueStartLocal) : "";
     const subtasks = Array.isArray(record?.data?.subtasks) ? record.data.subtasks : [];
     fields.innerHTML = `<input type="hidden" name="listId" value="${esc(listId)}" /><input type="hidden" name="tagId" value="${esc(selectedTagId)}" />
-      <label class="field"><span>任务名称</span><input name="title" required maxlength="120" value="${esc(record?.title || "")}" placeholder="要完成什么？" autocomplete="off" /></label>
+      <label class="field"><span>任务</span><input name="title" required maxlength="120" value="${esc(record?.title || "")}" placeholder="要完成什么？" autocomplete="off" enterkeyhint="done" /></label>
       <label class="field"><span>子任务（每行一项）</span><textarea name="subtasks" rows="2" placeholder="例如：准备材料">${esc(subtasks.map((item) => item.title).join("\n"))}</textarea></label>
       <label class="field"><span>备注</span><textarea name="content" rows="2" maxlength="4000" placeholder="补充说明（可选）">${esc(record?.content || "")}</textarea></label>
       <div class="todo-mobile-meta-bar">
@@ -867,7 +868,15 @@ document.addEventListener("click", (event) => {
       if (event.target.matches(".todo-meta-due-input")) syncTodoDueUi();
     });
     fieldsContainer.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" && event.target.matches("[data-todo-quick-tag-input]")) {
+      if (event.key === "Enter" && !event.isComposing && !event.repeat && event.target.matches('input[name="title"]')) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!todoDialogSubmitted && document.querySelector("#todo-form")?.dataset.submitting !== "true") {
+          document.querySelector("#todo-form")?.requestSubmit();
+        }
+        return;
+      }
+      if (event.key === "Enter" && !event.isComposing && event.target.matches("[data-todo-quick-tag-input]")) {
         event.preventDefault();
         void addTodoMobileQuickTag();
       }
@@ -906,7 +915,7 @@ document.addEventListener("click", (event) => {
     window.__tianziTodoDialogSubmitBound = true;
     todoForm.addEventListener("submit", async (event) => {
       event.preventDefault();
-      if (todoForm.dataset.submitting === "true") return;
+      if (todoForm.dataset.submitting === "true" || todoDialogSubmitted || document.querySelector("#todo-modal")?.hidden) return;
       const values = new FormData(todoForm); const now = new Date().toISOString(); const old = entries.find((item) => item.id === todoDialogId);
       if (todoDialogAction === "list" && !String(values.get("title") || "").trim()) return;
       if (todoDialogAction !== "list" && !String(values.get("title") || "").trim()) return;
@@ -918,18 +927,20 @@ document.addEventListener("click", (event) => {
         dueEndValue = "";
       }
       todoForm.dataset.submitting = "true";
-      const submitButton = todoForm.querySelector('button[type="submit"]');
-      if (submitButton) submitButton.disabled = true;
+      const submitButtons = [...document.querySelectorAll('#todo-form button[type="submit"], [form="todo-form"][type="submit"]')];
+      submitButtons.forEach((btn) => { btn.disabled = true; });
       try {
         if (todoDialogAction === "list") {
           const title = String(values.get("title") || "").trim();
           const entry = { id: old?.id || crypto.randomUUID(), kind: "todos", title: title.slice(0, 120), content: "", tags: [], data: { entityType: "list", icon: String(values.get("icon") || "•").trim().slice(0, 2) || "•", color: /^#[0-9a-f]{6}$/i.test(values.get("color")) ? values.get("color") : "#6f8b72" }, createdAt: old?.createdAt || now, updatedAt: now };
+          todoDialogSubmitted = true;
           await saveTodoEntry(entry, { renderBoard: false }); todoListScope = entry.id; todoTagFilterId = ""; todoView = "all"; showToast(old ? "清单已更新" : "清单已创建");
         } else if (todoDialogAction === "tag") {
           const title = String(values.get("title") || "").trim(); const listId = old?.data?.listId || (todoListScope === "all" ? TODO_INBOX_ID : todoListScope);
           const duplicate = todoLabels(listId).find((tag) => tag.title.toLocaleLowerCase() === title.toLocaleLowerCase() && tag.id !== old?.id);
           if (duplicate) { showToast("这个清单下已有同名标签"); return; }
           const entry = { id: old?.id || crypto.randomUUID(), kind: "todos", title: title.slice(0, 40), content: "", tags: [], data: { entityType: "tag", listId }, createdAt: old?.createdAt || now, updatedAt: now };
+          todoDialogSubmitted = true;
           await saveTodoEntry(entry, { renderBoard: false }); todoTagFilterId = entry.id; showToast(old ? "标签已更新" : "标签已创建");
         } else {
           const title = String(values.get("title") || "").trim(); const previous = Array.isArray(old?.data?.subtasks) ? old.data.subtasks : [];
@@ -937,14 +948,16 @@ document.addEventListener("click", (event) => {
           const status = values.has("status") ? String(values.get("status") || "pending") : (old?.data?.status || "pending");
           const remindAt = values.has("remindAt") ? todoIso(values.get("remindAt")) : (old?.data?.remindAt || "");
           const entry = { id: old?.id || crypto.randomUUID(), kind: "todos", title: title.slice(0, 120), content: String(values.get("content") || "").trim(), tags: [], data: { ...old?.data, entityType: "task", status, listId: String(values.get("listId") || TODO_INBOX_ID), tagId: String(values.get("tagId") || ""), dueStart: dueStartValue, dueEnd: dueEndValue, remindAt, subtasks }, createdAt: old?.createdAt || now, updatedAt: now };
+          todoDialogSubmitted = true;
           await saveTodoEntry(entry, { renderBoard: false }); showToast(old ? "任务已更新" : "任务已创建");
         }
         closeModal("todo-modal"); render();
       } catch (error) {
+        todoDialogSubmitted = false;
         showToast(`保存失败：${error.message || "请重试"}`);
       } finally {
         todoForm.dataset.submitting = "false";
-        if (submitButton) submitButton.disabled = false;
+        submitButtons.forEach((btn) => { btn.disabled = false; });
       }
     });
   }
