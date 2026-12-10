@@ -150,4 +150,4 @@
   - 打开侧栏时为 `body` 添加 `sidebar-open`（`overflow: hidden; overscroll-behavior: none`），避免背景穿透滚动；关闭设置或切换“本地空间”时保持移动端目录状态稳定。
 - **移动端系统返回手势/返回键直接退出**：
   - **原因**：单页应用（SPA）默认不写入浏览器历史栈，且安卓外壳 `MainActivity` 仅判断 `webView.canGoBack()`，导致在子页面按返回键时直接退出。
-  - **防错**：`app.js` 提供统一的 `window.__tianziHandleBack` 层级返回逻辑（依次收起侧栏/搜索/弹层/弹窗 → 知识库「正文 → 目录 → 知识库首页 → 总览」→ 小说写作台返回书架 → 其他模块返回总览），并在非安卓外壳环境下配合 `popstate` + `tianziGuard` 历史守卫；`MainActivity.kt` 使用 `OnBackPressedCallback` 优先调用 `window.__tianziHandleBack()`，仅在返回 `false` 时退出应用。
+  - **防错**：`app.js` 提供统一的 `window.__tianziHandleBack` 层级返回逻辑（依次收起侧栏/搜索/弹层/弹窗 → 知识库「正文 → 目录 → 知识库首页 → 总览」→ 小说写作台返回书架 → 其他模块返回总览），并在非安卓外壳环境下配合 `popstate` + `tianziGuard` 历史守卫；`MainActivity.kt` 使用 `OnBackPressedCallback` 优先调用 `window.__tianziHandleBack()`，仅在返回 `false` 时退出应用；同时在 `AndroidManifest.xml` 显式设置 `android:enableOnBackInvokedCallback="false"`，避免 `targetSdk = 37` 默认开启预测性返回手势（Predictive Back）导致边缘侧滑直接退出。
