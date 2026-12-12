@@ -1,6 +1,7 @@
 // 知识库卡片式布局组件库：【信息卡 · 封面卡 · 导航卡 · 音频卡】
 
 import { renderPageIconHtml, compressFileToCoverImage } from "./kb-pickers.js?v=knowledge-notion-46";
+import { extractDomain, safeMediaUrl } from "./link-rich.js?v=link-rich-1";
 
 export const CARD_STYLES = [
   { key: "info", label: "信息卡", icon: "📋" },
@@ -65,13 +66,46 @@ export function createCardData(style = "info", extra = {}) {
   };
 }
 
-function renderCardToolbar(cardId, styleKey) {
+function renderCardToolbar(cardId, styleKey, card = null) {
   const styleInfo = CARD_STYLES.find((s) => s.key === styleKey) || CARD_STYLES[0];
+  const isWebLink = styleKey === "info" && Boolean(card?.webLink?.url);
   return `<div class="kb-card-toolbar" contenteditable="false">
+    ${isWebLink ? `<button type="button" class="kb-card-tool-btn" data-kb-card-to-inline="${esc(cardId)}" title="转为行内链接">转为行内链接</button>` : ""}
     <button type="button" class="kb-card-tool-btn" data-kb-card-style-btn="${esc(cardId)}" title="切换卡片样式">${styleInfo.label} ▾</button>
     <button type="button" class="kb-card-tool-btn" data-kb-card-edit-btn="${esc(cardId)}" title="编辑卡片内容">编辑内容</button>
     <button type="button" class="kb-card-tool-btn danger" data-kb-card-del-btn="${esc(cardId)}" title="删除卡片">删除</button>
   </div>`;
+}
+
+export function createWebLinkInfoCard(linkData, { prevInlineMode = "title" } = {}) {
+  const domain = extractDomain(linkData.url) || linkData.url;
+  const title = linkData.siteTitle || domain;
+  const summary = linkData.description || "";
+  const coverUrl = safeMediaUrl(linkData.coverImage || "");
+  return createCardData("info", {
+    title,
+    summary,
+    titleHtml: esc(title),
+    bodyHtml: esc(summary),
+    coverUrl,
+    mediaSide: "right",
+    noteTone: "white",
+    icon: "🌐",
+    showIcon: true,
+    showTitle: true,
+    metaText: domain,
+    webLink: {
+      id: linkData.id || crypto.randomUUID(),
+      url: linkData.url,
+      displayMode: "card",
+      prevInlineMode: prevInlineMode && prevInlineMode !== "card" ? prevInlineMode : (linkData.customText ? "custom" : "title"),
+      customText: linkData.customText || "",
+      siteTitle: linkData.siteTitle || "",
+      description: linkData.description || "",
+      favicon: safeMediaUrl(linkData.favicon || ""),
+      coverImage: coverUrl
+    }
+  });
 }
 
 function renderResizeHandles(cardId) {
@@ -103,40 +137,50 @@ function renderInfoQuickBar(card) {
 function renderSingleCardMarkup(card, ctx = {}) {
   const style = normalizeCardStyle(card.cardStyle || "info");
   const linked = card.linkedEntryId ? ctx.resolveLinked?.(card.linkedEntryId) : null;
-  const title = linked?.title || card.title || "未命名卡片";
-  const summary = linked?.summary ?? card.summary ?? "";
-  const coverUrl = linked?.coverUrl || card.coverUrl || "";
+  const webLink = !linked && card.webLink?.url ? card.webLink : null;
+  const webDomain = webLink ? (extractDomain(webLink.url) || webLink.url) : "";
+  const title = linked?.title || card.title || (webLink ? (webLink.siteTitle || webDomain) : "未命名卡片");
+  const summary = linked?.summary ?? card.summary ?? (webLink ? (webLink.description || "") : "");
+  const coverUrl = safeMediaUrl(linked?.coverUrl || card.coverUrl || webLink?.coverImage || "");
   const isSelected = ctx.selectedCardId === card.id;
   const selClass = isSelected ? " is-selected" : "";
   const sizeStyle = `${card.cardWidth ? `width:${Number(card.cardWidth)}px;max-width:100%;` : ""}${card.cardHeight ? `min-height:${Number(card.cardHeight)}px;` : ""}`;
-  const toolbar = renderCardToolbar(card.id, style);
+  const toolbar = renderCardToolbar(card.id, style, card);
   const handles = renderResizeHandles(card.id);
 
   if (style === "info") {
     const tone = NOTE_CARD_TONES[card.noteTone] || NOTE_CARD_TONES.green;
     const showIcon = card.showIcon !== false;
     const showTitle = card.showTitle !== false;
-    const titleHtml = linked ? esc(title) : (card.titleHtml ?? (card.title ? esc(card.title) : ""));
-    const bodyHtml = linked ? esc(summary) : (card.bodyHtml ?? (card.summary ? esc(card.summary) : ""));
+    const isStatic = Boolean(linked || webLink);
+    const titleHtml = isStatic ? esc(title) : (card.titleHtml ?? (card.title ? esc(card.title) : ""));
+    const bodyHtml = webLink
+      ? esc(summary || webLink.url)
+      : (linked ? esc(summary) : (card.bodyHtml ?? (card.summary ? esc(card.summary) : "")));
     const mediaSide = card.mediaSide === "left" ? "left" : "right";
     const mediaHtml = coverUrl
-      ? `<div class="kb-info-media" contenteditable="false"><img src="${esc(coverUrl)}" alt="" /></div>`
+      ? `<div class="kb-info-media" contenteditable="false"><img src="${esc(coverUrl)}" alt="" loading="lazy" /></div>`
       : "";
+    const webFavicon = webLink ? safeMediaUrl(webLink.favicon || "") : "";
     const iconBtn = showIcon
-      ? `<button type="button" class="kb-info-icon" contenteditable="false" data-kb-info-icon-pick="${esc(card.id)}" title="点击切换图标">${esc(card.icon || "💡")}</button>`
+      ? (webLink
+        ? `<span class="kb-info-icon kb-info-icon-static" contenteditable="false">${webFavicon ? `<img class="kb-info-web-favicon" src="${esc(webFavicon)}" alt="" loading="lazy" />` : esc(card.icon || "🌐")}</span>`
+        : `<button type="button" class="kb-info-icon" contenteditable="false" data-kb-info-icon-pick="${esc(card.id)}" title="点击切换图标">${esc(card.icon || "💡")}</button>`)
       : "";
-    const bodyEl = `<div class="kb-card-editable kb-info-body" contenteditable="${linked ? "false" : "true"}" data-kb-card-editable="${esc(card.id)}" data-field="body" data-placeholder="输入正文内容（Enter 换行，选中文字可设置格式）…">${bodyHtml}</div>`;
+    const bodyEl = `<div class="kb-card-editable kb-info-body${webLink ? " kb-info-web-desc" : ""}" contenteditable="${isStatic ? "false" : "true"}" data-kb-card-editable="${esc(card.id)}" data-field="body" data-placeholder="输入正文内容（Enter 换行，选中文字可设置格式）…">${bodyHtml}</div>`;
     const mainInner = showTitle
       ? `<div class="kb-info-head">
           ${iconBtn}
-          <div class="kb-card-editable kb-info-title" contenteditable="${linked ? "false" : "true"}" data-kb-card-editable="${esc(card.id)}" data-field="title" data-placeholder="输入标题…">${titleHtml}</div>
+          <div class="kb-card-editable kb-info-title" contenteditable="${isStatic ? "false" : "true"}" data-kb-card-editable="${esc(card.id)}" data-field="title" data-placeholder="输入标题…">${titleHtml}</div>
         </div>
         ${bodyEl}`
       : (showIcon
         ? `<div class="kb-info-inline-row">${iconBtn}${bodyEl}</div>`
         : bodyEl);
-    const crumbHtml = linked?.crumb ? `<div class="kb-info-crumb" contenteditable="false">${esc(linked.crumb)}</div>` : "";
-    return `<div class="kb-card-unit kb-card-info kb-info-side-${mediaSide}${selClass}" data-kb-card-id="${esc(card.id)}" style="${sizeStyle}background:${tone.bg};border-color:${tone.border};color:${tone.ink}" contenteditable="false">
+    const crumbHtml = linked?.crumb
+      ? `<div class="kb-info-crumb" contenteditable="false">${esc(linked.crumb)}</div>`
+      : (webLink ? `<div class="kb-info-crumb kb-info-web-domain" contenteditable="false">${esc(webDomain)}</div>` : "");
+    return `<div class="kb-card-unit kb-card-info kb-info-side-${mediaSide}${webLink ? " kb-card-web-link" : ""}${selClass}" data-kb-card-id="${esc(card.id)}" ${webLink ? `data-kb-web-url="${esc(webLink.url)}"` : ""} style="${sizeStyle}background:${tone.bg};border-color:${tone.border};color:${tone.ink}" contenteditable="false">
       ${toolbar}
       ${renderInfoQuickBar(card)}
       ${handles}

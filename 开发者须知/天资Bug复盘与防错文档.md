@@ -118,6 +118,13 @@
 - **原因**：`openPageInPane`、切换标签页等操作会调用 `kbCtx.render()` 重绘整个 `#kb-workspace` DOM，所有分屏的 `.kb-canvas-scroll` 容器都会被重建，导致未切换页面的其他面板 `scrollTop` 也被重置为 `0`。
 - **防错**：在 `kbState.paneScrollTops`（`Map<paneId, { pageId, scrollTop }>`）中持续记录每个面板 `.kb-canvas-scroll` 的当前 `scrollTop`（含联动滚动同步后的位置）；`bindKnowledgeWorkspace()` 挂载新 DOM 后，比对 `paneId` 与 `pageId`：若仍为同一页面则同步恢复 `scroller.scrollTop`（并在 `requestAnimationFrame` 中兜底确认），若已切换至新页面则重置为 `0`。
 
+#### （9）网页链接多形态粘贴、防裂图与异步回填防抢焦
+- **问题与风险**：① 浏览器从地址栏复制 URL 时常同时写入 `text/plain` 与含 `<a>` 的 `text/html`，若按普通富文本走 `parseClipboardHtmlToBlocks` 或 `sanitizeInlineHtml` / `sanitizeNoteHtml`，会丢失结构化 `data-link-*` 属性；② 第三方站点 Favicon / OG 封面图存在跨域屏蔽（`ERR_BLOCKED_BY_ORB`）、404 或离线超时，直接插入 `<img>` 会出现裂图图标；③ 异步元数据回填卡片时若全量调用 `rerenderBlocksOnly()`，会打断用户正在其他块的输入并丢失焦点；④ 快选条打开原地输入「自定义名称」时，`focus()` 引发的微滚动会触发全局 `scroll` 自动关闭监听器导致输入框闪退。
+- **防错**：
+  - 在 `knowledge.js` 与 `app.js` 粘贴拦截前先经 `extractPastedSingleUrl(plainData, htmlData)` 识别单条合法 URL；`sanitizeInlineHtml` 与 `sanitizeNoteHtml` 统一委托 `sanitizeAnchorElement()` 校验并保留 `a.tz-web-link` 全部 `data-*` 元数据属性；
+  - `fetchLinkMetadata` 配置 4.5s 超时与域名优雅降级，配合 `probeImageUrl` 预探测及 `bindGlobalBrokenImageGuard()` 文档级捕获阶段（`useCapture = true`）`error` 监听，自动清理失败图标与封面图容器并回退为内置 SVG 图标或纯文本域名，杜绝裂图；
+  - 卡片异步元数据回填仅局部替换所属 `[data-kb-block]` 节点；快选条与悬停气泡在 `editingCustom === true` 时暂停自动关闭，并使用 `focus({ preventScroll: true })`。
+
 ---
 
 ## 三、小记
@@ -128,6 +135,7 @@
 | 移动端弹窗残留其他字段 | 手机端新建小记仍显示「标题/作品名称/分类/估值/币种/掌握进度」 | 通用表单字段 CSS `display` 规则优先级曾覆盖小记隐藏规则；确保 `note-sheet-mode` 隐藏规则优先级最高，仅保留正文与标签 |
 | 新建草稿意外丢失 | 新建小记输入后直接切页/关弹窗未保存 | 中断或切页时自动保存并附加不可删除的「草稿」标签 |
 | 富文本与列表兼容 | 旧版纯文本小记无 `data.richText` 标记 | 通过 `data.richText` 区分富文本并做 HTML 安全过滤，旧版纯文本按换行兼容渲染；排列模式回车自动续接列表 |
+| 小记转为知识库丢失富文本与网页链接形态 | `convertNoteToKnowledge()` 过去先调用 `notePlainText()` 展平为纯文本再按换行生成块，会丢弃加粗/列表与 `a.tz-web-link` 多形态数据，导致转入知识库后无法解锁「卡片简介」 | 改造 `convertNoteToKnowledge()` 对富文本小记调用 `htmlToKnowledgeBlocks(noteDisplayHtml(entry))`，`sanitizeNoteHtml()` 同步接入 `sanitizeAnchorElement()`，确保链接数据与格式化结构无损迁移并在知识库自动解锁「卡片简介」 |
 | 移动端弹窗与底部 FAB | 底部悬浮新建按钮遮挡内容或弹窗按钮被挤出屏幕 | 移动端 `notes-view` 增加底部留白；弹窗使用 `note-sheet-mode` 底部抽屉与 `env(safe-area-inset-bottom)` 适配 |
 | 移动端输入大段文字保存后消失 | ① 手机输入法（拼音/语音）尚在合成缓冲区未上屏时点击保存/关闭弹窗，读取 `innerHTML` 丢失未提交文本；② 保存未立即落盘且静默云端同步在弹窗打开期间触发 `render()` | 提交与退出小记弹窗前若编辑器处于聚焦态先 `blur()` 并等待 `30ms` 让 IME 落字；`form` 提交改用 `immediatePersist: true` 立即写本地；`syncCloudEntries` 静默同步期间若小记弹窗打开则跳过全局 `render()` |
 | 写小记写到一半提示已保存且后半段丢失 | ① 启动异步恢复 `recoverInterruptedNoteDrafts()` 在用户已打开编辑框/输入后才执行，把正在输入的前半段草稿当成中断草稿提前保存并清空 `activeModalNoteState`（且因 `skipDomUpdate: true` 弹窗未关闭，导致用户误以为还在写同一条）；② 从非小记/总览视图点移动端 `+` 新建小记时，`form` 提交沿用 `currentView` 作为 `kind`，把后半段当成其他模块空记录保存并丢弃小记正文；③ 行内编辑器与弹窗保存/退出缺少并发锁，且静默云端同步未跳过行内输入态 | `recoverInterruptedNoteDrafts()` 仅在启动阶段执行一次且跳过当前已打开的小记弹窗或正在输入的行内编辑器；`openEntry()` 在表单记录 `dataset.entryKind`，提交时优先读取；为弹窗提交/退出与行内提交加并发锁并统一 IME `blur()` 落字；`syncCloudEntries` 静默同步同时保护 `#inline-note-form` 聚焦态 |

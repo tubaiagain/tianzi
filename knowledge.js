@@ -22,9 +22,25 @@ import {
   NOTE_CARD_TONES,
   normalizeCardStyle,
   createCardData,
+  createWebLinkInfoCard,
   renderCardBlockMarkup,
   openCardEditorPopover
-} from "./kb-cards.js?v=knowledge-notion-46";
+} from "./kb-cards.js?v=knowledge-notion-47";
+import {
+  extractPastedSingleUrl,
+  extractDomain,
+  normalizeHttpUrl,
+  normalizeDisplayMode,
+  createWebLinkData,
+  readLinkDataFromElement,
+  applyLinkDataToElement,
+  renderWebLinkHtml,
+  sanitizeAnchorElement,
+  fetchLinkMetadata,
+  showLinkQuickBar,
+  refreshLinkFloatingUi,
+  bindLinkHoverScope
+} from "./link-rich.js?v=link-rich-1";
 
 const KB_SIDEBAR_WIDTH_KEY = "tianzi.kb-sidebar-width.v1";
 const KB_SIDEBAR_COLLAPSED_KEY = "tianzi.kb-sidebar-collapsed.v1";
@@ -514,11 +530,14 @@ function stripHtmlText(html = "") {
 }
 
 export function blocksToPlainText(blocks = []) {
+  const cardText = (c) => [c?.title, c?.summary, c?.webLink?.url].filter(Boolean).join(" ");
   return blocks.map((block) => {
     if (block.type === "divider") return "---";
     if (block.type === "code") return block.text || "";
     if (block.type === "table") return (block.rows || []).map((row) => row.join(" | ")).join("\n");
     if (block.type === "image") return block.text || "[图片]";
+    if (block.type === "card") return cardText(block);
+    if (block.type === "cardRow") return (block.columns || []).map(cardText).filter(Boolean).join("\n");
     return stripHtmlText(block.html || block.text || "");
   }).filter(Boolean).join("\n");
 }
@@ -577,6 +596,9 @@ function sanitizeInlineHtml(html = "") {
       }
       const keepAttrs = new Set();
       if (child.tagName === "A") {
+        if (child.classList.contains("tz-web-link") || child.hasAttribute("data-link-id") || child.hasAttribute("data-display-mode")) {
+          if (sanitizeAnchorElement(parsed, child)) return;
+        }
         const href = child.getAttribute("href") || "";
         if (/^(https?:|mailto:|#)/i.test(href)) keepAttrs.add("href");
         if (child.hasAttribute("data-kb-link")) keepAttrs.add("data-kb-link");
@@ -2584,6 +2606,39 @@ export function bindKnowledgeWorkspace() {
         }
       }
 
+      const pastedUrl = extractPastedSingleUrl(plainData, htmlData);
+      if (pastedUrl) {
+        event.preventDefault();
+        pushUndoSnapshot(page);
+        const linkData = createWebLinkData(pastedUrl, { displayMode: "url" });
+        const linkHtml = renderWebLinkHtml(linkData);
+        const sel = window.getSelection();
+        if (sel && sel.rangeCount && el.contains(sel.getRangeAt(0).startContainer)) {
+          const range = sel.getRangeAt(0);
+          range.deleteContents();
+          const frag = range.createContextualFragment(`${linkHtml}<span data-kb-caret></span>`);
+          range.insertNode(frag);
+          placeCaretAtMarker(el);
+        } else {
+          el.insertAdjacentHTML("beforeend", linkHtml);
+        }
+        block.html = sanitizeInlineHtml(el.innerHTML);
+        block.text = (el.textContent || "").replace(/\u200B/g, "");
+        savePage(page, { immediate: true });
+        const insertedEl = el.querySelector(`[data-link-id="${CSS.escape(linkData.id)}"]`);
+        if (insertedEl) {
+          showLinkQuickBar({
+            linkEl: insertedEl,
+            linkId: linkData.id,
+            scope: "knowledge",
+            editorEl: el,
+            onModeChange: (id, mode, extra) => applyKbWebLinkMode(page, id, mode, extra)
+          });
+        }
+        hydrateKbLinkMetadata(page, linkData);
+        return;
+      }
+
       let parsed = null;
       if (htmlData) {
         parsed = parseClipboardHtmlToBlocks(htmlData);
@@ -4055,6 +4110,20 @@ function openCoverPicker(page, anchorEl) {
     }));
   });
 
+  bindLinkHoverScope(workspace, (linkEl) => {
+    const editable = linkEl.closest?.("[data-kb-editable]");
+    const paneEl = linkEl.closest?.("[data-kb-pane]");
+    const page = paneEl ? getPanePage(paneEl) : null;
+    if (!editable || !page) return null;
+    return {
+      scope: "knowledge",
+      canRemove: true,
+      onModeChange: (id, mode, extra) => applyKbWebLinkMode(page, id, mode, extra),
+      onRemove: (id) => removeKbWebLink(page, id),
+      onNotify: (msg) => kbCtx.showToast(msg)
+    };
+  });
+
   // Bubble formatting bar
   workspace.querySelectorAll("[data-kb-format]").forEach((btn) => {
     btn.addEventListener("mousedown", (e) => {
@@ -4271,6 +4340,234 @@ function parseClipboardHtmlToBlocks(html = "") {
     return { isMultiBlock: false, inlineHtml: sanitizeInlineHtml(html) };
   }
   return { isMultiBlock: true, blocks: parsedBlocks };
+}
+
+export function htmlToKnowledgeBlocks(html = "") {
+  const parsed = parseClipboardHtmlToBlocks(html);
+  if (parsed?.isMultiBlock && Array.isArray(parsed.blocks) && parsed.blocks.length) {
+    return parsed.blocks.map((b) => ({
+      ...b,
+      html: b.html ? sanitizeInlineHtml(b.html) : "",
+      text: b.text || stripHtmlText(b.html || "")
+    }));
+  }
+  const inline = parsed?.inlineHtml || sanitizeInlineHtml(html);
+  const parts = String(inline || "").split(/<br\s*\/?>/i).map((p) => sanitizeInlineHtml(p)).filter((p) => stripHtmlText(p) || /<a\b/i.test(p));
+  if (parts.length) {
+    return parts.map((part) => createBlock("paragraph", { html: part, text: stripHtmlText(part) }));
+  }
+  return [createBlock("paragraph")];
+}
+
+function findKbBlockWithLink(page, linkId) {
+  const blocks = ensureKnowledgeBlocks(page);
+  const needle = `data-link-id="${linkId}"`;
+  for (let i = 0; i < blocks.length; i += 1) {
+    const b = blocks[i];
+    if ((b.html || "").includes(needle)) {
+      return { blocks, block: b, idx: i };
+    }
+  }
+  return null;
+}
+
+function hydrateKbLinkMetadata(page, seedLink) {
+  if (!page || !seedLink?.url) return;
+  fetchLinkMetadata(seedLink.url).then((meta) => {
+    if (!meta) return;
+    const blocks = ensureKnowledgeBlocks(page);
+    let updated = false;
+    let liveAnchor = null;
+
+    const inlineHit = findKbBlockWithLink(page, seedLink.id);
+    if (inlineHit) {
+      const div = document.createElement("div");
+      div.innerHTML = inlineHit.block.html || "";
+      const aEl = div.querySelector(`[data-link-id="${CSS.escape(seedLink.id)}"]`);
+      if (aEl) {
+        const cur = readLinkDataFromElement(aEl);
+        if (cur) {
+          const next = createWebLinkData(cur.url, {
+            ...cur,
+            siteTitle: meta.siteTitle || cur.siteTitle,
+            description: meta.description || cur.description,
+            favicon: meta.favicon || cur.favicon,
+            coverImage: meta.coverImage || cur.coverImage
+          });
+          applyLinkDataToElement(aEl, next);
+          inlineHit.block.html = sanitizeInlineHtml(div.innerHTML);
+          inlineHit.block.text = stripHtmlText(inlineHit.block.html);
+          updated = true;
+
+          document.querySelectorAll(`#kb-workspace [data-kb-pane][data-kb-page-id="${CSS.escape(page.id)}"] [data-link-id="${CSS.escape(seedLink.id)}"]`).forEach((domA) => {
+            applyLinkDataToElement(domA, next);
+            liveAnchor = domA;
+          });
+        }
+      }
+    } else {
+      let updatedBlock = null;
+      let updatedIdx = -1;
+      for (let i = 0; i < blocks.length; i += 1) {
+        const b = blocks[i];
+        const checkCard = (card) => {
+          if (card?.webLink?.id !== seedLink.id) return false;
+          card.webLink = {
+            ...card.webLink,
+            siteTitle: meta.siteTitle || card.webLink.siteTitle,
+            description: meta.description || card.webLink.description,
+            favicon: meta.favicon || card.webLink.favicon,
+            coverImage: meta.coverImage || card.webLink.coverImage
+          };
+          const domain = extractDomain(card.webLink.url);
+          const nextTitle = card.webLink.siteTitle || domain;
+          const nextSummary = card.webLink.description || "";
+          card.title = nextTitle;
+          card.titleHtml = esc(nextTitle);
+          card.summary = nextSummary;
+          card.bodyHtml = esc(nextSummary);
+          if (card.webLink.coverImage) card.coverUrl = card.webLink.coverImage;
+          return true;
+        };
+        if (b.type === "card" && checkCard(b)) { updated = true; updatedBlock = b; updatedIdx = i; break; }
+        if (b.type === "cardRow" && Array.isArray(b.columns) && b.columns.some(checkCard)) { updated = true; updatedBlock = b; updatedIdx = i; break; }
+      }
+      if (updated && updatedBlock) {
+        document.querySelectorAll(`#kb-workspace [data-kb-pane][data-kb-page-id="${CSS.escape(page.id)}"]`).forEach((paneEl) => {
+          const oldRow = paneEl.querySelector(`[data-kb-block="${CSS.escape(updatedBlock.id)}"]`);
+          if (!oldRow || !oldRow.parentElement) return;
+          const temp = document.createElement("div");
+          temp.innerHTML = renderBlockMarkup(updatedBlock, updatedIdx, blocks);
+          const nextRow = temp.firstElementChild;
+          if (!nextRow) return;
+          oldRow.replaceWith(nextRow);
+          bindBlocksScope(nextRow.parentElement, page, blocks, paneEl, { singleRow: nextRow });
+        });
+      }
+    }
+
+    if (updated) {
+      savePage(page, { immediate: true });
+      refreshLinkFloatingUi(seedLink.id, liveAnchor);
+    }
+  });
+}
+
+function applyKbWebLinkMode(page, linkId, nextMode, { customText } = {}) {
+  if (!page || !linkId) return;
+  const hit = findKbBlockWithLink(page, linkId);
+  if (!hit) return;
+  const { blocks, block, idx } = hit;
+  const div = document.createElement("div");
+  div.innerHTML = block.html || "";
+  const aEl = div.querySelector(`[data-link-id="${CSS.escape(linkId)}"]`);
+  if (!aEl) return;
+  const cur = readLinkDataFromElement(aEl);
+  if (!cur) return;
+
+  pushUndoSnapshot(page);
+  if (nextMode === "card") {
+    const pRange = document.createRange();
+    pRange.setStart(div, 0);
+    pRange.setEndBefore(aEl);
+    const pDiv = document.createElement("div");
+    pDiv.appendChild(pRange.cloneContents());
+    const prefixHtml = sanitizeInlineHtml(pDiv.innerHTML);
+
+    const sRange = document.createRange();
+    sRange.setStartAfter(aEl);
+    sRange.setEnd(div, div.childNodes.length);
+    const sDiv = document.createElement("div");
+    sDiv.appendChild(sRange.cloneContents());
+    const suffixHtml = sanitizeInlineHtml(sDiv.innerHTML);
+
+    const cardBlock = createWebLinkInfoCard(cur, { prevInlineMode: cur.displayMode });
+    const replacement = [];
+    const hasPrefix = Boolean(stripHtmlText(prefixHtml) || /<a\b/i.test(prefixHtml));
+    const hasSuffix = Boolean(stripHtmlText(suffixHtml) || /<a\b/i.test(suffixHtml));
+    if (hasPrefix) {
+      replacement.push({ ...block, html: prefixHtml, text: stripHtmlText(prefixHtml) });
+    }
+    replacement.push({ ...cardBlock, type: "card", id: hasPrefix ? crypto.randomUUID() : block.id });
+    if (hasSuffix) {
+      replacement.push(createBlock("paragraph", { html: suffixHtml, text: stripHtmlText(suffixHtml), indent: block.indent || 0 }));
+    }
+    blocks.splice(idx, 1, ...replacement);
+    savePage(page, { immediate: true });
+    rerenderBlocksOnly(page);
+    return;
+  }
+
+  const mode = normalizeDisplayMode(nextMode, { allowCard: true });
+  const nextData = createWebLinkData(cur.url, {
+    ...cur,
+    displayMode: mode,
+    prevInlineMode: mode,
+    customText: customText !== undefined ? customText : cur.customText
+  });
+  applyLinkDataToElement(aEl, nextData);
+  block.html = sanitizeInlineHtml(div.innerHTML);
+  block.text = stripHtmlText(block.html);
+  let liveAnchor = null;
+  document.querySelectorAll(`#kb-workspace [data-kb-pane][data-kb-page-id="${CSS.escape(page.id)}"] [data-link-id="${CSS.escape(linkId)}"]`).forEach((domA) => {
+    applyLinkDataToElement(domA, nextData);
+    liveAnchor = domA;
+  });
+  savePage(page, { immediate: true });
+  refreshLinkFloatingUi(linkId, liveAnchor);
+}
+
+function removeKbWebLink(page, linkId) {
+  if (!page || !linkId) return;
+  const hit = findKbBlockWithLink(page, linkId);
+  if (!hit) return;
+  const { block } = hit;
+  const div = document.createElement("div");
+  div.innerHTML = block.html || "";
+  const aEl = div.querySelector(`[data-link-id="${CSS.escape(linkId)}"]`);
+  if (!aEl) return;
+  pushUndoSnapshot(page);
+  aEl.remove();
+  block.html = sanitizeInlineHtml(div.innerHTML);
+  block.text = stripHtmlText(block.html);
+  document.querySelectorAll(`#kb-workspace [data-kb-pane][data-kb-page-id="${CSS.escape(page.id)}"] [data-link-id="${CSS.escape(linkId)}"]`).forEach((domA) => domA.remove());
+  savePage(page, { immediate: true });
+}
+
+function convertKbCardToInlineLink(page, cardId, findCardLocation) {
+  const blocks = ensureKnowledgeBlocks(page);
+  const loc = findCardLocation(cardId);
+  if (!loc?.card?.webLink?.url) return;
+  const wl = loc.card.webLink;
+  pushUndoSnapshot(page);
+  const targetMode = normalizeDisplayMode(wl.prevInlineMode || (wl.customText ? "custom" : "title"), { allowCard: false });
+  const linkData = createWebLinkData(wl.url, {
+    ...wl,
+    displayMode: targetMode,
+    prevInlineMode: targetMode
+  });
+  const linkHtml = renderWebLinkHtml(linkData);
+  const paraBlock = createBlock("paragraph", {
+    id: loc.colIdx >= 0 ? crypto.randomUUID() : loc.card.id,
+    html: linkHtml,
+    text: stripHtmlText(linkHtml)
+  });
+  if (loc.colIdx >= 0) {
+    loc.block.columns.splice(loc.colIdx, 1);
+    if (loc.block.columns.length <= 1) {
+      const sole = loc.block.columns[0];
+      if (sole) blocks.splice(loc.blockIdx, 1, { ...sole, type: "card" }, paraBlock);
+      else blocks.splice(loc.blockIdx, 1, paraBlock);
+    } else {
+      loc.block.ratios = loc.block.columns.map(() => 1 / loc.block.columns.length);
+      blocks.splice(loc.blockIdx + 1, 0, paraBlock);
+    }
+  } else {
+    blocks.splice(loc.blockIdx, 1, paraBlock);
+  }
+  if (kbState.selectedCardId === cardId) kbState.selectedCardId = "";
+  savePage(page, { immediate: true });
+  rerenderBlocksOnly(page);
 }
 
 function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null } = {}) {
@@ -4843,6 +5140,15 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
     }
     savePage(page, { immediate: true });
     rerenderBlocksOnly(page);
+  }));
+  root.querySelectorAll("[data-kb-card-to-inline]").forEach((btn) => btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    convertKbCardToInlineLink(page, btn.dataset.kbCardToInline, findCardLocation);
+  }));
+  root.querySelectorAll("[data-kb-web-url]").forEach((cardEl) => cardEl.addEventListener("click", (e) => {
+    if (e.target.closest(".kb-card-toolbar, .kb-info-quickbar, .kb-card-resize-handles")) return;
+    const url = normalizeHttpUrl(cardEl.dataset.kbWebUrl || "");
+    if (url) window.open(url, "_blank", "noopener,noreferrer");
   }));
   root.querySelectorAll("[data-kb-card-open]").forEach((cardEl) => cardEl.addEventListener("click", (e) => {
     if (e.target.closest(".kb-card-toolbar")) return;

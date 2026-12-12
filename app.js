@@ -8,10 +8,26 @@ import {
   openKnowledgeTrash,
   openCommandPalette,
   blocksToPlainText,
+  htmlToKnowledgeBlocks,
   getActiveKbId,
   setActiveKbId,
   handleKnowledgeBack
-} from "./knowledge.js?v=knowledge-notion-47";
+} from "./knowledge.js?v=knowledge-notion-48";
+import {
+  extractPastedSingleUrl,
+  normalizeDisplayMode,
+  createWebLinkData,
+  readLinkDataFromElement,
+  applyLinkDataToElement,
+  renderWebLinkHtml,
+  sanitizeAnchorElement,
+  fetchLinkMetadata,
+  showLinkQuickBar,
+  refreshLinkFloatingUi,
+  closeLinkFloatingUi,
+  bindLinkHoverScope,
+  bindGlobalBrokenImageGuard
+} from "./link-rich.js?v=link-rich-1";
 
 const APP_WEB_VERSION = "2026.11.30.2";
 const APP_WEB_UPDATED_AT = "2026-11-30 21:28";
@@ -130,11 +146,11 @@ window.addEventListener("pageshow", (event) => { if (event.persisted) void handl
 function configured() { return Boolean(SUPABASE_URL && SUPABASE_PUBLISHABLE_KEY); }
 function esc(value = "") { return String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]); }
 function safeReferenceUrl(value) { try { const url = new URL(value); return ["http:", "https:"].includes(url.protocol) ? url.href : ""; } catch { return ""; } }
-const NOTE_RICH_TAG_PATTERN = /<\/?(?:strong|b|em|i|s|strike|del|ul|ol|li|br|p|div)\b/i;
+const NOTE_RICH_TAG_PATTERN = /<\/?(?:strong|b|em|i|s|strike|del|ul|ol|li|br|p|div|a)\b/i;
 function sanitizeNoteHtml(html = "") {
   const parsed = new DOMParser().parseFromString(`<div>${html}</div>`, "text/html");
   const root = parsed.body.firstElementChild;
-  const allowed = new Set(["B", "STRONG", "I", "EM", "S", "STRIKE", "DEL", "UL", "OL", "LI", "BR", "P", "DIV"]);
+  const allowed = new Set(["B", "STRONG", "I", "EM", "S", "STRIKE", "DEL", "UL", "OL", "LI", "BR", "P", "DIV", "A"]);
   const ignored = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"]);
   const clean = (node) => {
     [...node.childNodes].forEach((child) => {
@@ -147,12 +163,18 @@ function sanitizeNoteHtml(html = "") {
         child.replaceWith(frag);
         return;
       }
+      if (child.tagName === "A") {
+        if (sanitizeAnchorElement(parsed, child)) return;
+        const txt = parsed.createTextNode(child.textContent || "");
+        child.replaceWith(txt);
+        return;
+      }
       [...child.attributes].forEach((attribute) => child.removeAttribute(attribute.name));
       clean(child);
     });
   };
   clean(root);
-  if (!root.querySelector("ul, ol") && !root.textContent.replace(/\u200B/g, "").trim()) return "";
+  if (!root.querySelector("ul, ol, a.tz-web-link") && !root.textContent.replace(/\u200B/g, "").trim()) return "";
   return root.innerHTML;
 }
 function notePlainText(value = "", richText = false) {
@@ -202,8 +224,76 @@ function normalizeEmptyRichEditor(editor) {
 function isEmptyListItem(li) {
   return Boolean(li && !li.textContent.replace(/\u200B/g, "").trim());
 }
+function updateSavedNoteWebLink(linkId, updater) {
+  let updatedAny = false;
+  for (const entry of entries) {
+    if (entry.kind !== "notes" || !(entry.content || "").includes(`data-link-id="${linkId}"`)) continue;
+    const div = document.createElement("div");
+    div.innerHTML = entry.content || "";
+    const aEl = div.querySelector(`[data-link-id="${CSS.escape(linkId)}"]`);
+    if (!aEl) continue;
+    const cur = readLinkDataFromElement(aEl);
+    if (!cur) continue;
+    const nextData = updater(cur);
+    if (!nextData) continue;
+    applyLinkDataToElement(aEl, nextData);
+    const cleanHtml = sanitizeNoteHtml(div.innerHTML);
+    if (!cleanHtml) continue;
+    entry.content = cleanHtml;
+    entry.title = makeNoteTitle(cleanHtml, entry.createdAt || entry.updatedAt);
+    entry.updatedAt = new Date().toISOString();
+    markPendingSync(entry.id);
+    const cardEl = document.querySelector(`.note-card[data-note-card="${CSS.escape(entry.id)}"]`);
+    if (cardEl) {
+      const domA = cardEl.querySelector(`[data-link-id="${CSS.escape(linkId)}"]`);
+      if (domA) {
+        applyLinkDataToElement(domA, nextData);
+        refreshLinkFloatingUi(linkId, domA);
+      }
+      updateNoteCardCollapse(cardEl);
+    }
+    if (cloud && session) void saveRemote(entry).then((ok) => { if (ok) clearPendingSync(entry.id); });
+    updatedAny = true;
+  }
+  if (updatedAny) schedulePersistLocal();
+  return updatedAny;
+}
 function bindNoteRichEditor(editor, toolbar, { onChange, onSubmitShortcut } = {}) {
   if (!editor || !toolbar) return;
+  bindGlobalBrokenImageGuard();
+  const applyNoteEditorLinkMode = (linkId, nextMode, { customText } = {}) => {
+    const target = editor.querySelector(`[data-link-id="${CSS.escape(linkId)}"]`);
+    if (!target) return;
+    const cur = readLinkDataFromElement(target);
+    if (!cur) return;
+    const mode = normalizeDisplayMode(nextMode, { allowCard: false });
+    const nextData = createWebLinkData(cur.url, {
+      ...cur,
+      displayMode: mode,
+      prevInlineMode: mode,
+      customText: customText !== undefined ? customText : cur.customText
+    });
+    applyLinkDataToElement(target, nextData);
+    normalizeEmptyRichEditor(editor);
+    updateToolbarState();
+    onChange?.();
+    refreshLinkFloatingUi(linkId, target);
+  };
+  const removeNoteEditorLink = (linkId) => {
+    const target = editor.querySelector(`[data-link-id="${CSS.escape(linkId)}"]`);
+    if (!target) return;
+    target.remove();
+    normalizeEmptyRichEditor(editor);
+    updateToolbarState();
+    onChange?.();
+  };
+  bindLinkHoverScope(editor, () => ({
+    scope: "notes",
+    canRemove: true,
+    onModeChange: applyNoteEditorLinkMode,
+    onRemove: removeNoteEditorLink,
+    onNotify: showToast
+  }));
   const updateToolbarState = () => {
     if (document.activeElement !== editor && !toolbar.contains(document.activeElement)) return;
     toolbar.querySelectorAll("[data-note-format]").forEach((button) => {
@@ -239,6 +329,62 @@ function bindNoteRichEditor(editor, toolbar, { onChange, onSubmitShortcut } = {}
     event.preventDefault();
     const html = clipboard.getData("text/html");
     const text = clipboard.getData("text/plain");
+    const pastedUrl = extractPastedSingleUrl(text, html);
+    if (pastedUrl) {
+      const linkData = createWebLinkData(pastedUrl, { displayMode: "url" });
+      const linkHtml = renderWebLinkHtml(linkData);
+      const sel = window.getSelection();
+      let inserted = null;
+      if (sel && sel.rangeCount && editor.contains(sel.getRangeAt(0).startContainer)) {
+        const range = sel.getRangeAt(0);
+        range.deleteContents();
+        const frag = range.createContextualFragment(linkHtml);
+        inserted = frag.firstElementChild;
+        range.insertNode(frag);
+        if (inserted) {
+          range.setStartAfter(inserted);
+          range.collapse(true);
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+      } else {
+        editor.insertAdjacentHTML("beforeend", linkHtml);
+        inserted = editor.querySelector(`[data-link-id="${CSS.escape(linkData.id)}"]`);
+      }
+      normalizeEmptyRichEditor(editor);
+      updateToolbarState();
+      onChange?.();
+      if (inserted) {
+        showLinkQuickBar({
+          linkEl: inserted,
+          linkId: linkData.id,
+          scope: "notes",
+          editorEl: editor,
+          onModeChange: applyNoteEditorLinkMode
+        });
+      }
+      fetchLinkMetadata(pastedUrl).then((meta) => {
+        if (!meta) return;
+        const mergeMeta = (cur) => createWebLinkData(cur.url, {
+          ...cur,
+          siteTitle: meta.siteTitle || cur.siteTitle,
+          description: meta.description || cur.description,
+          favicon: meta.favicon || cur.favicon,
+          coverImage: meta.coverImage || cur.coverImage
+        });
+        const liveEl = editor.isConnected ? editor.querySelector(`[data-link-id="${CSS.escape(linkData.id)}"]`) : null;
+        if (liveEl) {
+          const cur = readLinkDataFromElement(liveEl);
+          if (cur) {
+            applyLinkDataToElement(liveEl, mergeMeta(cur));
+            onChange?.();
+            refreshLinkFloatingUi(linkData.id, liveEl);
+          }
+        }
+        updateSavedNoteWebLink(linkData.id, mergeMeta);
+      });
+      return;
+    }
     const payload = html ? sanitizeNoteHtml(html) : esc(text).replace(/\r\n|\r|\n/g, "<br>");
     if (payload) document.execCommand("insertHTML", false, payload);
     normalizeEmptyRichEditor(editor);
@@ -450,14 +596,29 @@ function noteCard(entry) {
 function bindNoteCardEdit(cardEl) {
   if (!cardEl || cardEl.dataset.noteEditBound) return;
   cardEl.dataset.noteEditBound = "true";
+  bindGlobalBrokenImageGuard();
   updateNoteCardCollapse(cardEl);
   cardEl.addEventListener("contextmenu", (event) => event.preventDefault());
   cardEl.addEventListener("selectstart", (event) => event.preventDefault());
   cardEl.addEventListener("dblclick", (event) => {
-    if (event.target.closest(".note-menu-wrap, [data-note-expand]")) return;
+    if (event.target.closest(".note-menu-wrap, [data-note-expand], .tz-web-link")) return;
     const entry = entries.find((item) => item.id === cardEl.dataset.noteCard);
     if (entry) openEntry(entry);
   });
+  bindLinkHoverScope(cardEl, () => ({
+    scope: "notes",
+    canRemove: false,
+    onModeChange: (linkId, nextMode, { customText } = {}) => {
+      const mode = normalizeDisplayMode(nextMode, { allowCard: false });
+      updateSavedNoteWebLink(linkId, (cur) => createWebLinkData(cur.url, {
+        ...cur,
+        displayMode: mode,
+        prevInlineMode: mode,
+        customText: customText !== undefined ? customText : cur.customText
+      }));
+    },
+    onNotify: showToast
+  }));
   cardEl.querySelector("[data-note-expand]")?.addEventListener("click", (event) => {
     event.stopPropagation();
     const noteId = cardEl.dataset.noteCard || "";
@@ -1566,6 +1727,7 @@ function closeMobileSidebar() {
 }
 function showModal(id) { document.getElementById(id).hidden = false; }
 function closeModal(id) {
+  closeLinkFloatingUi();
   if (id === "entry-modal" && activeModalNoteState && !document.getElementById(id).hidden) {
     void exitEntryModal();
     return;
@@ -2099,13 +2261,16 @@ async function convertNoteToKnowledge(id, { deleteOriginal = false } = {}) {
   const plain = notePlainText(entry.content, entry.data?.richText).trim();
   if (!plain) { showToast("小记内容为空，无法转换"); return; }
   const now = new Date().toISOString();
-  const blocks = plain.split(/\n+/).filter(Boolean).map((line) => ({
-    id: crypto.randomUUID(),
-    type: "paragraph",
-    html: esc(line),
-    text: line,
-    indent: 0
-  }));
+  const isRich = Boolean(entry.data?.richText || NOTE_RICH_TAG_PATTERN.test(entry.content || ""));
+  const blocks = isRich
+    ? htmlToKnowledgeBlocks(noteDisplayHtml(entry))
+    : plain.split(/\n+/).filter(Boolean).map((line) => ({
+        id: crypto.randomUUID(),
+        type: "paragraph",
+        html: esc(line),
+        text: line,
+        indent: 0
+      }));
   const knowledgeEntry = {
     id: crypto.randomUUID(),
     kind: "knowledge",
