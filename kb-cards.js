@@ -52,7 +52,7 @@ export function createCardData(style = "info", extra = {}) {
     coverUrl: extra.coverUrl ?? "",
     mediaSide: extra.mediaSide === "left" ? "left" : "right",
     icon: extra.icon ?? defaultIcon,
-    noteTone: extra.noteTone ?? "green",
+    noteTone: extra.noteTone ?? (normalized === "account" ? "white" : "green"),
     linkedEntryId: extra.linkedEntryId ?? "",
     metaText: extra.metaText ?? "",
     cardWidth: Number(extra.cardWidth) || 0,
@@ -120,13 +120,18 @@ function renderResizeHandles(cardId) {
   ).join("")}</div>`;
 }
 
+function renderToneDots(card, defaultTone = "green") {
+  const activeTone = card.noteTone || defaultTone;
+  return Object.entries(NOTE_CARD_TONES).map(([k, t]) =>
+    `<button type="button" class="kb-info-qb-dot${activeTone === k ? " active" : ""}" style="background:${t.bg};border-color:${t.border}" data-kb-info-tone="${esc(card.id)}" data-tone="${k}" title="底色：${t.label}"></button>`
+  ).join("");
+}
+
 function renderInfoQuickBar(card) {
   const showIcon = card.showIcon !== false;
   const showTitle = card.showTitle !== false;
   const hasMedia = Boolean(card.coverUrl);
-  const toneDots = Object.entries(NOTE_CARD_TONES).map(([k, t]) =>
-    `<button type="button" class="kb-info-qb-dot${(card.noteTone || "green") === k ? " active" : ""}" style="background:${t.bg};border-color:${t.border}" data-kb-info-tone="${esc(card.id)}" data-tone="${k}" title="底色：${t.label}"></button>`
-  ).join("");
+  const toneDots = renderToneDots(card, "green");
   return `<div class="kb-info-quickbar" contenteditable="false">
     <div class="kb-info-qb-tones">${toneDots}</div>
     <span class="kb-info-qb-sep"></span>
@@ -242,12 +247,14 @@ function renderSingleCardMarkup(card, ctx = {}) {
   }
 
   if (style === "account") {
+    const tone = NOTE_CARD_TONES[card.noteTone] || NOTE_CARD_TONES.white;
     const accountVal = String(card.account || "");
     const passwordVal = String(card.password || "");
     const summaryVal = String(card.summary || "");
     const maskedPwd = passwordVal ? "•".repeat(Math.min(12, Math.max(6, passwordVal.length))) : "";
-    return `<div class="kb-card-unit kb-card-account${selClass}" data-kb-card-id="${esc(card.id)}" style="${sizeStyle}" contenteditable="false">
+    return `<div class="kb-card-unit kb-card-account${selClass}" data-kb-card-id="${esc(card.id)}" style="${sizeStyle}background:${tone.bg};border-color:${tone.border};color:${tone.ink}" contenteditable="false">
       ${toolbar}
+      <div class="kb-info-quickbar" contenteditable="false"><div class="kb-info-qb-tones">${renderToneDots(card, "white")}</div></div>
       ${handles}
       <div class="kb-account-head">
         <span class="kb-account-icon">${esc(card.icon || "🔐")}</span>
@@ -355,9 +362,9 @@ export function openCardEditorPopover(card, { allEntries = [], onSave }) {
         ${style === "info" ? `<div class="kb-ce-row">
           <label class="kb-ce-field" style="display:flex;align-items:center;gap:6px"><input type="checkbox" style="width:auto" data-kb-ce-show-icon ${draft.showIcon !== false ? "checked" : ""} /><span>显示图标</span></label>
           <label class="kb-ce-field" style="display:flex;align-items:center;gap:6px"><input type="checkbox" style="width:auto" data-kb-ce-show-title ${draft.showTitle !== false ? "checked" : ""} /><span>显示标题</span></label>
-        </div>
-        <div class="kb-ce-field"><span>信息卡底色</span><div class="kb-color-swatches">
-          ${Object.entries(NOTE_CARD_TONES).map(([k, t]) => `<button type="button" class="kb-color-dot${(draft.noteTone || "green") === k ? " active" : ""}" style="background:${t.bg};border:1px solid ${t.border}" data-kb-ce-tone="${k}" title="${t.label}"></button>`).join("")}
+        </div>` : ""}
+        ${(style === "info" || style === "account") ? `<div class="kb-ce-field"><span>卡片底色</span><div class="kb-color-swatches">
+          ${Object.entries(NOTE_CARD_TONES).map(([k, t]) => `<button type="button" class="kb-color-dot${(draft.noteTone || (style === "account" ? "white" : "green")) === k ? " active" : ""}" style="background:${t.bg};border:1px solid ${t.border}" data-kb-ce-tone="${k}" title="${t.label}"></button>`).join("")}
         </div></div>` : ""}
         ${(style === "cover" || style === "info" || style === "audio") ? `<label class="kb-ce-field"><span>${style === "info" ? "圆角配图链接（或上传本地图）" : "封面图片链接（或上传本地图）"}</span>
           <div style="display:flex;gap:6px">

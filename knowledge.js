@@ -25,7 +25,7 @@ import {
   createWebLinkInfoCard,
   renderCardBlockMarkup,
   openCardEditorPopover
-} from "./kb-cards.js?v=account-card-2";
+} from "./kb-cards.js?v=account-card-3";
 import {
   extractPastedLinkData,
   extractDomain,
