@@ -453,22 +453,21 @@ body.novel-fullscreen .main-area:has(#novel-workspace) .footer{max-width:none}
 .kb-card-account{padding:14px 16px;border:1px solid #e7e7e2;background:#fff;display:grid;gap:10px}
 .kb-account-head{display:flex;align-items:center;gap:8px;min-width:0}
 .kb-account-icon{width:26px;height:26px;border-radius:7px;background:#f3f6f2;border:1px solid #e4ebe2;display:grid;place-items:center;font-size:14px;flex:none}
-.kb-account-title{font-size:14.5px;font-weight:700;color:#2f2e2a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kb-account-title{font-size:14.5px;font-weight:700;color:#2f2e2a;line-height:1.4}
 .kb-account-rows{display:grid;gap:6px}
-.kb-account-row{display:flex;align-items:center;gap:10px;padding:7px 10px;border-radius:8px;background:#f8f9f7;border:1px solid #ecece7;cursor:pointer;transition:background .15s,border-color .15s}
-.kb-account-row:hover{background:#eef4ec;border-color:#cde0cb}
-.kb-account-row:focus-visible{outline:2px solid #2b7de9;outline-offset:1px}
-.kb-account-row.is-copied{background:#e8f5e9;border-color:#9ecda0}
-.kb-account-row.is-empty{opacity:.72}
+.kb-account-row{display:flex;align-items:center;gap:10px;padding:7px 10px;border-radius:8px;background:#f8f9f7;border:1px solid #ecece7;transition:border-color .15s,background .15s}
+.kb-account-row:focus-within{background:#fff;border-color:#b8d0b6}
 .kb-account-label{width:32px;flex:none;font-size:12px;font-weight:600;color:#6e6d68}
 .kb-account-value{flex:1;min-width:0;font-size:13px;line-height:1.45;color:#2f2e2a;overflow-wrap:anywhere;white-space:pre-wrap}
 .kb-account-value.is-secret{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.04em}
-.kb-account-row.is-empty .kb-account-value{color:#9b9a95}
 .kb-account-actions{display:flex;align-items:center;gap:6px;flex:none}
 .kb-account-eye{border:0;background:transparent;padding:2px 4px;border-radius:5px;cursor:pointer;font-size:13px;line-height:1;opacity:.7}
 .kb-account-eye:hover{opacity:1;background:rgba(0,0,0,.06)}
-.kb-account-copy-hint{font-size:11px;color:#7e8b7c;white-space:nowrap}
-.kb-account-row.is-copied .kb-account-copy-hint{color:#246b32;font-weight:600}
+.kb-account-copy-btn,.kb-account-del-btn{border:1px solid #dfe5dd;background:#fff;border-radius:6px;padding:2px 8px;font-size:11px;color:#4f5e4d;cursor:pointer;white-space:nowrap;transition:background .15s,border-color .15s,color .15s}
+.kb-account-copy-btn:hover{background:#eef4ec;border-color:#bcd1ba;color:#264229}
+.kb-account-copy-btn.is-copied{background:#e8f5e9;border-color:#9ecda0;color:#246b32;font-weight:600}
+.kb-account-del-btn{color:#8a6d68;border-color:#eadfdc}
+.kb-account-del-btn:hover{background:#faecea;border-color:#dfb8b1;color:#a85549}
 @container kbcard (min-width: 540px){
   .kb-card-info{padding:16px 20px}
   .kb-info-media{width:112px;height:112px}

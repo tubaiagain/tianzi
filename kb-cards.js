@@ -46,6 +46,7 @@ export function createCardData(style = "info", extra = {}) {
     bodyHtml: extra.bodyHtml ?? (initialSummary ? esc(initialSummary) : ""),
     account: extra.account ?? "",
     password: extra.password ?? "",
+    hideSummary: Boolean(extra.hideSummary),
     showIcon: extra.showIcon ?? true,
     showTitle: extra.showTitle ?? true,
     coverUrl: extra.coverUrl ?? "",
@@ -72,8 +73,10 @@ export function createCardData(style = "info", extra = {}) {
 function renderCardToolbar(cardId, styleKey, card = null) {
   const styleInfo = CARD_STYLES.find((s) => s.key === styleKey) || CARD_STYLES[0];
   const isWebLink = styleKey === "info" && Boolean(card?.webLink?.url);
+  const canRestoreSummary = styleKey === "account" && Boolean(card?.hideSummary);
   return `<div class="kb-card-toolbar" contenteditable="false">
     ${isWebLink ? `<button type="button" class="kb-card-tool-btn" data-kb-card-to-inline="${esc(cardId)}" title="转为行内链接">转为行内链接</button>` : ""}
+    ${canRestoreSummary ? `<button type="button" class="kb-card-tool-btn" data-kb-account-restore-summary="${esc(cardId)}" title="恢复简介行">＋ 简介</button>` : ""}
     <button type="button" class="kb-card-tool-btn" data-kb-card-style-btn="${esc(cardId)}" title="切换卡片样式">${styleInfo.label} ▾</button>
     <button type="button" class="kb-card-tool-btn" data-kb-card-edit-btn="${esc(cardId)}" title="编辑卡片内容">编辑内容</button>
     <button type="button" class="kb-card-tool-btn danger" data-kb-card-del-btn="${esc(cardId)}" title="删除卡片">删除</button>
@@ -242,33 +245,37 @@ function renderSingleCardMarkup(card, ctx = {}) {
     const accountVal = String(card.account || "");
     const passwordVal = String(card.password || "");
     const summaryVal = String(card.summary || "");
-    const rows = [
-      { key: "account", label: "账号", value: accountVal, placeholder: "未填写账号" },
-      { key: "password", label: "密码", value: passwordVal, placeholder: "未填写密码", isSecret: true },
-      { key: "summary", label: "简介", value: summaryVal, placeholder: "未填写简介" }
-    ];
+    const maskedPwd = passwordVal ? "•".repeat(Math.min(12, Math.max(6, passwordVal.length))) : "";
     return `<div class="kb-card-unit kb-card-account${selClass}" data-kb-card-id="${esc(card.id)}" style="${sizeStyle}" contenteditable="false">
       ${toolbar}
       ${handles}
       <div class="kb-account-head">
         <span class="kb-account-icon">${esc(card.icon || "🔐")}</span>
-        <span class="kb-account-title">${esc(card.title || "账号信息")}</span>
+        <div class="kb-card-editable kb-account-title" contenteditable="true" data-kb-card-editable="${esc(card.id)}" data-field="title" data-placeholder="输入账号名称…">${esc(card.title || "")}</div>
       </div>
       <div class="kb-account-rows">
-        ${rows.map((row) => {
-          const hasValue = Boolean(row.value);
-          const displayVal = !hasValue
-            ? row.placeholder
-            : (row.isSecret ? "•".repeat(Math.min(12, Math.max(6, row.value.length))) : row.value);
-          return `<div class="kb-account-row${hasValue ? "" : " is-empty"}" role="button" tabindex="0" data-kb-account-copy="${esc(row.key)}" data-kb-account-label="${esc(row.label)}" data-kb-copy-value="${esc(row.value)}" title="${hasValue ? `点击复制${row.label}` : "点击右上角「编辑内容」填写"}">
-            <span class="kb-account-label">${esc(row.label)}</span>
-            <span class="kb-account-value${row.isSecret && hasValue ? " is-secret" : ""}" ${row.isSecret && hasValue ? `data-kb-secret-val="${esc(row.value)}" data-kb-secret-masked="1"` : ""}>${esc(displayVal)}</span>
-            <span class="kb-account-actions">
-              ${row.isSecret && hasValue ? `<button type="button" class="kb-account-eye" data-kb-account-eye aria-label="显示或隐藏密码" title="显示/隐藏密码">👁</button>` : ""}
-              <span class="kb-account-copy-hint">${hasValue ? "点击复制" : "未填写"}</span>
-            </span>
-          </div>`;
-        }).join("")}
+        <div class="kb-account-row">
+          <span class="kb-account-label">账号</span>
+          <div class="kb-card-editable kb-account-value" contenteditable="true" data-kb-card-editable="${esc(card.id)}" data-field="account" data-placeholder="点击输入账号">${esc(accountVal)}</div>
+          <div class="kb-account-actions">
+            <button type="button" class="kb-account-copy-btn" data-kb-account-copy="account" data-kb-account-label="账号" data-kb-card-id="${esc(card.id)}">点击复制</button>
+          </div>
+        </div>
+        <div class="kb-account-row">
+          <span class="kb-account-label">密码</span>
+          <div class="kb-card-editable kb-account-value is-secret" contenteditable="true" data-kb-card-editable="${esc(card.id)}" data-field="password" data-placeholder="点击输入密码" data-kb-secret-val="${esc(passwordVal)}" data-kb-secret-masked="${passwordVal ? "1" : "0"}">${esc(maskedPwd)}</div>
+          <div class="kb-account-actions">
+            <button type="button" class="kb-account-eye" data-kb-account-eye aria-label="显示或隐藏密码" title="显示/隐藏密码"${passwordVal ? "" : " hidden"}>👁</button>
+            <button type="button" class="kb-account-copy-btn" data-kb-account-copy="password" data-kb-account-label="密码" data-kb-card-id="${esc(card.id)}">点击复制</button>
+          </div>
+        </div>
+        ${card.hideSummary ? "" : `<div class="kb-account-row">
+          <span class="kb-account-label">简介</span>
+          <div class="kb-card-editable kb-account-value" contenteditable="true" data-kb-card-editable="${esc(card.id)}" data-field="summary" data-placeholder="点击输入简介">${esc(summaryVal)}</div>
+          <div class="kb-account-actions">
+            <button type="button" class="kb-account-del-btn" data-kb-account-del-summary="${esc(card.id)}" title="删除简介行" aria-label="删除简介行">删除</button>
+          </div>
+        </div>`}
       </div>
     </div>`;
   }
@@ -400,6 +407,7 @@ export function openCardEditorPopover(card, { allEntries = [], onSave }) {
       if (nextSummary !== draft.summary) draft.bodyHtml = esc(nextSummary).replace(/\n/g, "<br>");
       draft.title = nextTitle;
       draft.summary = nextSummary;
+      if (style === "account" && nextSummary.trim()) draft.hideSummary = false;
       if (pop.querySelector("[data-kb-ce-account]")) draft.account = pop.querySelector("[data-kb-ce-account]").value;
       if (pop.querySelector("[data-kb-ce-password]")) draft.password = pop.querySelector("[data-kb-ce-password]").value;
       draft.icon = pop.querySelector("[data-kb-ce-icon]")?.value ?? draft.icon;

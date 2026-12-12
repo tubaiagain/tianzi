@@ -25,7 +25,7 @@ import {
   createWebLinkInfoCard,
   renderCardBlockMarkup,
   openCardEditorPopover
-} from "./kb-cards.js?v=account-card-1";
+} from "./kb-cards.js?v=account-card-2";
 import {
   extractPastedLinkData,
   extractDomain,
@@ -4942,12 +4942,43 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
     });
   });
   root.querySelectorAll("[data-kb-card-editable]").forEach((ed) => {
+    const field = ed.dataset.field || "body";
+    ed.addEventListener("focus", () => {
+      if (field !== "password") return;
+      if (ed.dataset.kbSecretMasked === "1") {
+        const loc = findCardLocation(ed.dataset.kbCardEditable);
+        ed.textContent = loc?.card?.password || ed.dataset.kbSecretVal || "";
+        ed.dataset.kbSecretMasked = "0";
+      }
+      ed.dataset.kbSecretEditing = "1";
+    });
+    ed.addEventListener("blur", () => {
+      if (field !== "password") return;
+      delete ed.dataset.kbSecretEditing;
+      if (ed.dataset.kbSecretUserRevealed === "1") return;
+      const loc = findCardLocation(ed.dataset.kbCardEditable);
+      const val = loc?.card?.password || "";
+      ed.textContent = val ? "•".repeat(Math.min(12, Math.max(6, val.length))) : "";
+      ed.dataset.kbSecretMasked = val ? "1" : "0";
+    });
     ed.addEventListener("keydown", (e) => {
       e.stopPropagation();
-      if (e.key === "Enter" && ed.dataset.field === "title" && !e.isComposing) {
-        e.preventDefault();
-        const bodyEd = ed.closest(".kb-card-unit")?.querySelector('[data-kb-card-editable][data-field="body"]');
-        bodyEd?.focus();
+      if (e.key === "Enter" && !e.isComposing) {
+        const cardUnit = ed.closest(".kb-card-unit");
+        if (field === "title") {
+          e.preventDefault();
+          const nextEd = cardUnit?.querySelector('[data-kb-card-editable][data-field="account"]')
+            || cardUnit?.querySelector('[data-kb-card-editable][data-field="body"]');
+          nextEd?.focus();
+        } else if (field === "account") {
+          e.preventDefault();
+          cardUnit?.querySelector('[data-kb-card-editable][data-field="password"]')?.focus();
+        } else if (field === "password") {
+          e.preventDefault();
+          const sumEd = cardUnit?.querySelector('[data-kb-card-editable][data-field="summary"]');
+          if (sumEd) sumEd.focus();
+          else ed.blur();
+        }
       }
     });
     ed.addEventListener("input", (e) => {
@@ -4956,16 +4987,34 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
       if (!loc) return;
       const html = ed.innerHTML;
       const plain = stripHtmlText(html);
-      if (ed.dataset.field === "title") {
+      if (field === "title") {
         loc.card.titleHtml = html;
         loc.card.title = plain;
+      } else if (field === "account") {
+        loc.card.account = (ed.textContent || "").replace(/\u200B/g, "").replace(/\r?\n/g, "");
+      } else if (field === "password") {
+        const val = (ed.textContent || "").replace(/\u200B/g, "").replace(/\r?\n/g, "");
+        loc.card.password = val;
+        ed.dataset.kbSecretVal = val;
+        const eyeBtn = ed.closest(".kb-account-row")?.querySelector("[data-kb-account-eye]");
+        if (eyeBtn) eyeBtn.hidden = !val;
+      } else if (field === "summary") {
+        loc.card.summary = plain;
+        loc.card.bodyHtml = html;
       } else {
         loc.card.bodyHtml = html;
         loc.card.summary = plain;
       }
       savePage(page);
     });
-    ed.addEventListener("paste", (e) => { e.stopPropagation(); });
+    ed.addEventListener("paste", (e) => {
+      e.stopPropagation();
+      if (field === "account" || field === "password") {
+        e.preventDefault();
+        const text = (e.clipboardData?.getData("text/plain") || "").replace(/\r?\n/g, "");
+        if (text) document.execCommand("insertText", false, text);
+      }
+    });
   });
   root.querySelectorAll("[data-kb-info-tone]").forEach((btn) => btn.addEventListener("click", (e) => {
     e.stopPropagation();
@@ -5207,20 +5256,25 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
   };
   root.querySelectorAll("[data-kb-account-eye]").forEach((eye) => eye.addEventListener("click", (e) => {
     e.stopPropagation();
-    const row = eye.closest("[data-kb-account-copy]");
-    const valEl = row?.querySelector("[data-kb-secret-val]");
+    const row = eye.closest(".kb-account-row");
+    const valEl = row?.querySelector('[data-kb-card-editable][data-field="password"]');
     if (!valEl) return;
-    const raw = valEl.dataset.kbSecretVal || "";
+    const loc = findCardLocation(valEl.dataset.kbCardEditable);
+    const raw = loc?.card?.password ?? valEl.dataset.kbSecretVal ?? "";
     const isMasked = valEl.dataset.kbSecretMasked === "1";
     valEl.dataset.kbSecretMasked = isMasked ? "0" : "1";
-    valEl.textContent = isMasked ? raw : "•".repeat(Math.min(12, Math.max(6, raw.length)));
+    valEl.dataset.kbSecretUserRevealed = isMasked ? "1" : "0";
+    valEl.textContent = isMasked ? raw : (raw ? "•".repeat(Math.min(12, Math.max(6, raw.length))) : "");
     eye.textContent = isMasked ? "🙈" : "👁";
   }));
-  const handleAccountRowCopy = async (row) => {
-    const val = row.dataset.kbCopyValue ?? "";
-    const label = row.dataset.kbAccountLabel || "内容";
+  root.querySelectorAll("[data-kb-account-copy]").forEach((btn) => btn.addEventListener("click", async (e) => {
+    e.stopPropagation();
+    const key = btn.dataset.kbAccountCopy;
+    const label = btn.dataset.kbAccountLabel || "内容";
+    const loc = findCardLocation(btn.dataset.kbCardId);
+    const val = key === "account" ? (loc?.card?.account || "") : (loc?.card?.password || "");
     if (!val) {
-      kbCtx.showToast(`该行${label}为空，请先点击右上角「编辑内容」填写`);
+      kbCtx.showToast(`该行${label}为空，请先点击左侧填写`);
       return;
     }
     const ok = await copySingleLine(val);
@@ -5228,30 +5282,36 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
       kbCtx.showToast("复制失败，请检查剪贴板权限");
       return;
     }
-    row.classList.add("is-copied");
-    const hint = row.querySelector(".kb-account-copy-hint");
-    if (hint) hint.textContent = "✓ 已复制";
-    window.clearTimeout(row._copyTimer);
-    row._copyTimer = window.setTimeout(() => {
-      row.classList.remove("is-copied");
-      if (hint) hint.textContent = "点击复制";
+    btn.classList.add("is-copied");
+    btn.textContent = "✓ 已复制";
+    window.clearTimeout(btn._copyTimer);
+    btn._copyTimer = window.setTimeout(() => {
+      btn.classList.remove("is-copied");
+      btn.textContent = "点击复制";
     }, 1400);
     kbCtx.showToast(`已复制${label}`);
-  };
-  root.querySelectorAll("[data-kb-account-copy]").forEach((row) => {
-    row.addEventListener("click", (e) => {
-      if (e.target.closest("[data-kb-account-eye]")) return;
-      e.stopPropagation();
-      void handleAccountRowCopy(row);
-    });
-    row.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        e.stopPropagation();
-        void handleAccountRowCopy(row);
-      }
-    });
-  });
+  }));
+  root.querySelectorAll("[data-kb-account-del-summary]").forEach((btn) => btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const loc = findCardLocation(btn.dataset.kbAccountDelSummary);
+    if (!loc) return;
+    pushUndoSnapshot(page);
+    loc.card.hideSummary = true;
+    loc.card.summary = "";
+    loc.card.bodyHtml = "";
+    savePage(page, { immediate: true });
+    rerenderBlocksOnly(page);
+    kbCtx.showToast("已删除简介行");
+  }));
+  root.querySelectorAll("[data-kb-account-restore-summary]").forEach((btn) => btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const loc = findCardLocation(btn.dataset.kbAccountRestoreSummary);
+    if (!loc) return;
+    pushUndoSnapshot(page);
+    loc.card.hideSummary = false;
+    savePage(page, { immediate: true });
+    rerenderBlocksOnly(page);
+  }));
   const fmtTime = (sec) => {
     if (!Number.isFinite(sec) || sec < 0) return "00:00";
     const m = Math.floor(sec / 60);
