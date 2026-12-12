@@ -46,6 +46,90 @@ export function extractDomain(url = "") {
   }
 }
 
+const KNOWN_SITE_NAMES = {
+  "github.com": "GitHub",
+  "gitlab.com": "GitLab",
+  "gitee.com": "Gitee",
+  "baidu.com": "百度",
+  "google.com": "Google",
+  "bing.com": "必应",
+  "zhihu.com": "知乎",
+  "bilibili.com": "哔哩哔哩",
+  "youtube.com": "YouTube",
+  "youtu.be": "YouTube",
+  "mp.weixin.qq.com": "微信公众号",
+  "weixin.qq.com": "微信",
+  "qq.com": "腾讯网",
+  "weibo.com": "微博",
+  "xiaohongshu.com": "小红书",
+  "douyin.com": "抖音",
+  "toutiao.com": "今日头条",
+  "juejin.cn": "掘金",
+  "csdn.net": "CSDN",
+  "cnblogs.com": "博客园",
+  "segmentfault.com": "SegmentFault",
+  "v2ex.com": "V2EX",
+  "douban.com": "豆瓣",
+  "taobao.com": "淘宝",
+  "tmall.com": "天猫",
+  "jd.com": "京东",
+  "163.com": "网易",
+  "sina.com.cn": "新浪",
+  "sohu.com": "搜狐",
+  "notion.so": "Notion",
+  "notion.site": "Notion",
+  "figma.com": "Figma",
+  "vercel.com": "Vercel",
+  "netlify.com": "Netlify",
+  "cloudflare.com": "Cloudflare",
+  "supabase.com": "Supabase",
+  "openai.com": "OpenAI",
+  "chatgpt.com": "ChatGPT",
+  "claude.ai": "Claude",
+  "anthropic.com": "Anthropic",
+  "gemini.google.com": "Gemini",
+  "wikipedia.org": "维基百科",
+  "reddit.com": "Reddit",
+  "x.com": "X",
+  "twitter.com": "X",
+  "stackoverflow.com": "Stack Overflow",
+  "npmjs.com": "npm",
+  "pypi.org": "PyPI",
+  "developer.mozilla.org": "MDN",
+  "medium.com": "Medium",
+  "substack.com": "Substack",
+  "2633310.xyz": "天资",
+  "localhost": "本地站点"
+};
+
+export function isUrlOrDomainLike(text = "", url = "") {
+  const t = String(text || "").trim().toLowerCase();
+  if (!t) return true;
+  if (/^https?:\/\//i.test(t)) return true;
+  const domain = extractDomain(url).toLowerCase();
+  if (domain && (t === domain || t === `www.${domain}`)) return true;
+  return /^[a-z0-9-]+(\.[a-z0-9-]+)+(?::\d+)?(?:\/.*)?$/i.test(t);
+}
+
+export function deriveSiteNameFromDomain(url = "") {
+  const host = extractDomain(url).toLowerCase();
+  if (!host) return "网页链接";
+  if (KNOWN_SITE_NAMES[host]) return KNOWN_SITE_NAMES[host];
+  const parts = host.split(".").filter(Boolean);
+  for (let i = 1; i < parts.length - 1; i += 1) {
+    const parent = parts.slice(i).join(".");
+    if (KNOWN_SITE_NAMES[parent]) return KNOWN_SITE_NAMES[parent];
+  }
+  const secondLevelSuffixes = new Set(["com", "net", "org", "edu", "gov", "co", "ac"]);
+  let brand = parts[0] || host;
+  if (parts.length >= 3 && secondLevelSuffixes.has(parts[parts.length - 2])) {
+    brand = parts[parts.length - 3];
+  } else if (parts.length >= 2) {
+    brand = parts[parts.length - 2];
+  }
+  return brand ? brand.charAt(0).toUpperCase() + brand.slice(1) : "网页链接";
+}
+
 /**
  * 判断剪贴板内容是否为单条合法 URL 粘贴（兼容地址栏复制附带单 <a> HTML 的情况）。
  */
@@ -101,14 +185,15 @@ export function createWebLinkData(url, overrides = {}) {
 
 export function getLinkDisplayLabel(link) {
   if (!link) return "";
-  const domain = extractDomain(link.url) || link.url;
+  const siteName = deriveSiteNameFromDomain(link.url);
+  const validTitle = link.siteTitle && !isUrlOrDomainLike(link.siteTitle, link.url) ? link.siteTitle : "";
   if (link.displayMode === "custom") {
-    return link.customText || link.siteTitle || domain;
+    return link.customText || validTitle || siteName;
   }
   if (link.displayMode === "title" || link.displayMode === "card") {
-    return link.siteTitle || domain;
+    return validTitle || siteName;
   }
-  return link.url || domain;
+  return link.url || siteName;
 }
 
 export function readLinkDataFromElement(el) {
@@ -239,9 +324,12 @@ function writePersistentMetaCache(url, meta) {
 export function getCachedLinkMetadata(url = "") {
   const norm = normalizeHttpUrl(url);
   if (!norm) return null;
-  if (memMetaCache.has(norm)) return memMetaCache.get(norm);
+  if (memMetaCache.has(norm)) {
+    const m = memMetaCache.get(norm);
+    if (m && !m.failed && !isUrlOrDomainLike(m.siteTitle, norm)) return m;
+  }
   const stored = readPersistentMetaCache()[norm];
-  if (stored && (Date.now() - Number(stored.cachedAt || 0)) < 7 * 24 * 3600 * 1000) {
+  if (stored && !stored.failed && !isUrlOrDomainLike(stored.siteTitle, norm) && (Date.now() - Number(stored.cachedAt || 0)) < 7 * 24 * 3600 * 1000) {
     memMetaCache.set(norm, stored);
     return stored;
   }
@@ -312,11 +400,16 @@ function parseMetaFromHtmlString(html = "", baseUrl = "") {
     }
     return "";
   };
-  const title = pickMeta([
+  const rawTitle = pickMeta([
     'meta[property="og:title"]',
     'meta[name="twitter:title"]',
     'meta[property="twitter:title"]'
   ]) || doc.querySelector("title")?.textContent?.trim() || "";
+  const siteName = pickMeta([
+    'meta[property="og:site_name"]',
+    'meta[name="application-name"]'
+  ]);
+  const title = !isUrlOrDomainLike(rawTitle, baseUrl) ? rawTitle : (siteName && !isUrlOrDomainLike(siteName, baseUrl) ? siteName : "");
   const description = pickMeta([
     'meta[property="og:description"]',
     'meta[name="description"]',
@@ -331,6 +424,7 @@ function parseMetaFromHtmlString(html = "", baseUrl = "") {
   const rawIcon = doc.querySelector('link[rel="apple-touch-icon"], link[rel="icon"], link[rel="shortcut icon"], link[rel*="icon"]')?.getAttribute("href") || "";
   return {
     siteTitle: title.slice(0, 160),
+    siteName: siteName.slice(0, 80),
     description: description.slice(0, 320),
     favicon: resolveUrlMaybe(rawIcon, baseUrl),
     coverImage: resolveUrlMaybe(rawImage, baseUrl)
@@ -338,40 +432,81 @@ function parseMetaFromHtmlString(html = "", baseUrl = "") {
 }
 
 /**
- * 异步抓取网页元数据（标题、简介、Favicon、封面图），支持超时控制、多通道回退、图片有效性探测与域名优雅降级。
+ * 异步抓取网页元数据（标题、简介、Favicon、封面图），支持超时控制、多通道回退、图片有效性探测与网站名称优雅降级。
  */
 export function fetchLinkMetadata(url, { timeoutMs = 4500 } = {}) {
   const normalized = normalizeHttpUrl(url);
   if (!normalized) {
-    return Promise.resolve({ siteTitle: extractDomain(url), description: "", favicon: "", coverImage: "", failed: true });
+    return Promise.resolve({ siteTitle: deriveSiteNameFromDomain(url), description: "", favicon: "", coverImage: "", failed: true });
   }
   const cached = getCachedLinkMetadata(normalized);
   if (cached && cached.siteTitle) return Promise.resolve(cached);
   if (inflightMetaRequests.has(normalized)) return inflightMetaRequests.get(normalized);
 
   const task = (async () => {
-    const domain = extractDomain(normalized);
+    const fallbackName = deriveSiteNameFromDomain(normalized);
     let siteTitle = "";
+    let siteName = "";
     let description = "";
     let rawFavicon = "";
     let rawCover = "";
 
+    const acceptTitle = (candidate) => {
+      const cleaned = String(candidate || "").trim().slice(0, 160);
+      return cleaned && !isUrlOrDomainLike(cleaned, normalized) ? cleaned : "";
+    };
+
+    // 通道 0：同源页面直接抓取
+    try {
+      if (typeof location !== "undefined" && new URL(normalized).origin === location.origin) {
+        const ctrl = new AbortController();
+        const t = window.setTimeout(() => ctrl.abort(), 2500);
+        const res = await fetch(normalized, { signal: ctrl.signal }).finally(() => clearTimeout(t));
+        if (res.ok) {
+          const parsed = parseMetaFromHtmlString(await res.text(), normalized);
+          if (parsed) {
+            siteTitle = acceptTitle(parsed.siteTitle);
+            siteName = acceptTitle(parsed.siteName);
+            description = parsed.description || "";
+            rawFavicon = parsed.favicon || "";
+            rawCover = parsed.coverImage || "";
+          }
+        }
+      }
+    } catch { /* ignore */ }
+
     // 通道 1：Microlink 公共元数据接口
-    const ml = await fetchJsonWithTimeout(`https://api.microlink.io?url=${encodeURIComponent(normalized)}`, timeoutMs);
-    if (ml?.status === "success" && ml.data) {
-      siteTitle = String(ml.data.title || "").trim().slice(0, 160);
-      description = String(ml.data.description || "").trim().slice(0, 320);
-      rawFavicon = safeMediaUrl(ml.data.logo?.url || "");
-      rawCover = safeMediaUrl(ml.data.image?.url || "");
+    if (!siteTitle) {
+      const ml = await fetchJsonWithTimeout(`https://api.microlink.io?url=${encodeURIComponent(normalized)}`, timeoutMs);
+      if (ml?.status === "success" && ml.data) {
+        siteTitle = acceptTitle(ml.data.title);
+        siteName = acceptTitle(ml.data.publisher) || siteName;
+        if (!description) description = String(ml.data.description || "").trim().slice(0, 320);
+        if (!rawFavicon) rawFavicon = safeMediaUrl(ml.data.logo?.url || "");
+        if (!rawCover) rawCover = safeMediaUrl(ml.data.image?.url || "");
+      }
     }
 
-    // 通道 2：若主通道未拿到标题，尝试 AllOrigins 抓取 HTML 解析 OpenGraph
+    // 通道 2：JsonLink 公共元数据接口
+    if (!siteTitle) {
+      const jl = await fetchJsonWithTimeout(`https://jsonlink.io/api/extract?url=${encodeURIComponent(normalized)}`, timeoutMs);
+      if (jl && !jl.error) {
+        siteTitle = acceptTitle(jl.title);
+        siteName = acceptTitle(jl.sitename) || siteName;
+        if (!description && jl.description) description = String(jl.description).trim().slice(0, 320);
+        if (!rawFavicon && jl.favicon) rawFavicon = safeMediaUrl(jl.favicon);
+        if (!rawCover && Array.isArray(jl.images) && jl.images[0]) rawCover = safeMediaUrl(jl.images[0]);
+      }
+    }
+
+    // 通道 3：AllOrigins 抓取 HTML 解析 OpenGraph
     if (!siteTitle) {
       const ao = await fetchJsonWithTimeout(`https://api.allorigins.win/get?url=${encodeURIComponent(normalized)}`, timeoutMs);
       if (ao?.contents) {
         const parsed = parseMetaFromHtmlString(ao.contents, normalized);
         if (parsed) {
-          if (!siteTitle && parsed.siteTitle) siteTitle = parsed.siteTitle;
+          if (!siteTitle) siteTitle = acceptTitle(parsed.siteTitle);
+          if (!siteName) siteName = acceptTitle(parsed.siteName);
           if (!description && parsed.description) description = parsed.description;
           if (!rawFavicon && parsed.favicon) rawFavicon = parsed.favicon;
           if (!rawCover && parsed.coverImage) rawCover = parsed.coverImage;
@@ -392,15 +527,16 @@ export function fetchLinkMetadata(url, { timeoutMs = 4500 } = {}) {
       rawCover ? probeImageUrl(rawCover, 2800) : Promise.resolve("")
     ]);
 
+    const resolvedTitle = siteTitle || siteName || fallbackName;
     const result = {
-      siteTitle: siteTitle || domain,
+      siteTitle: resolvedTitle,
       description,
       favicon,
       coverImage,
-      failed: !siteTitle
+      failed: !siteTitle && !siteName
     };
     memMetaCache.set(normalized, result);
-    if (siteTitle || favicon || coverImage) {
+    if (!result.failed || favicon || coverImage) {
       writePersistentMetaCache(normalized, result);
     }
     return result;

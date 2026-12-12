@@ -40,7 +40,7 @@ import {
   showLinkQuickBar,
   refreshLinkFloatingUi,
   bindLinkHoverScope
-} from "./link-rich.js?v=link-rich-1";
+} from "./link-rich.js?v=link-rich-2";
 
 const KB_SIDEBAR_WIDTH_KEY = "tianzi.kb-sidebar-width.v1";
 const KB_SIDEBAR_COLLAPSED_KEY = "tianzi.kb-sidebar-collapsed.v1";

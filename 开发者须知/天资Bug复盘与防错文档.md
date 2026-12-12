@@ -122,7 +122,7 @@
 - **问题与风险**：① 浏览器从地址栏复制 URL 时常同时写入 `text/plain` 与含 `<a>` 的 `text/html`，若按普通富文本走 `parseClipboardHtmlToBlocks` 或 `sanitizeInlineHtml` / `sanitizeNoteHtml`，会丢失结构化 `data-link-*` 属性；② 第三方站点 Favicon / OG 封面图存在跨域屏蔽（`ERR_BLOCKED_BY_ORB`）、404 或离线超时，直接插入 `<img>` 会出现裂图图标；③ 异步元数据回填卡片时若全量调用 `rerenderBlocksOnly()`，会打断用户正在其他块的输入并丢失焦点；④ 快选条打开原地输入「自定义名称」时，`focus()` 引发的微滚动会触发全局 `scroll` 自动关闭监听器导致输入框闪退。
 - **防错**：
   - 在 `knowledge.js` 与 `app.js` 粘贴拦截前先经 `extractPastedSingleUrl(plainData, htmlData)` 识别单条合法 URL；`sanitizeInlineHtml` 与 `sanitizeNoteHtml` 统一委托 `sanitizeAnchorElement()` 校验并保留 `a.tz-web-link` 全部 `data-*` 元数据属性；
-  - `fetchLinkMetadata` 配置 4.5s 超时与域名优雅降级，配合 `probeImageUrl` 预探测及 `bindGlobalBrokenImageGuard()` 文档级捕获阶段（`useCapture = true`）`error` 监听，自动清理失败图标与封面图容器并回退为内置 SVG 图标或纯文本域名，杜绝裂图；
+  - `fetchLinkMetadata` 配置 4.5s 超时、同源/Microlink/JsonLink/AllOrigins 多通道抓取及 `KNOWN_SITE_NAMES` / `deriveSiteNameFromDomain` 网站名称兜底，通过 `isUrlOrDomainLike` 过滤被当成标题返回的裸网址/域名，并配合 `probeImageUrl` 预探测及 `bindGlobalBrokenImageGuard()` 文档级捕获阶段（`useCapture = true`）`error` 监听，自动清理失败图标与封面图容器，杜绝裂图与「网址名称」退化为裸网址；失败结果不写入持久化名称缓存；
   - 卡片异步元数据回填仅局部替换所属 `[data-kb-block]` 节点；快选条与悬停气泡在 `editingCustom === true` 时暂停自动关闭，并使用 `focus({ preventScroll: true })`。
 
 ---
