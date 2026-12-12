@@ -35,6 +35,7 @@ const APP_WEB_UPDATED_AT = "2026-11-30 21:28";
 const DEFAULT_VIEW_KEY = "tianzi.default-view.v1";
 const NAV_ORDER_KEY = "tianzi.nav-order.v1";
 const NOTE_DELETE_AFTER_CONVERT_KEY = "tianzi.note-delete-after-convert.v1";
+const TODO_LIST_SCOPE_KEY = "tianzi.todo-list-scope.v1";
 const STORAGE_KEY = "shipage.entries.v1";
 const PRE_CLOUD_KEY = `${STORAGE_KEY}.pre-cloud`;
 const MODE_KEY = "shipage.mode.v1";
@@ -86,7 +87,9 @@ let novelDialogId = "";
 let novelFullscreen = false;
 const TODO_INBOX_ID = "inbox";
 let todoView = "all";
-let todoListScope = "all";
+let pendingStoredTodoListScope = readStoredTodoListScope();
+let todoListScope = resolveTodoListScope(pendingStoredTodoListScope);
+if (todoListScope === pendingStoredTodoListScope) pendingStoredTodoListScope = "";
 let todoTagFilterId = "";
 let todoMode = "list";
 let todoSort = "created";
@@ -104,6 +107,38 @@ let localPersistTimer = 0;
 function readLocal() {
   try { const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]"); return Array.isArray(parsed) ? parsed : []; }
   catch { return []; }
+}
+function readStoredTodoListScope() {
+  try { return String(localStorage.getItem(TODO_LIST_SCOPE_KEY) || "all").trim() || "all"; }
+  catch { return "all"; }
+}
+function isValidTodoListScope(scope) {
+  if (scope === "all" || scope === TODO_INBOX_ID) return true;
+  return entries.some((entry) => entry.kind === "todos" && entry.data?.entityType === "list" && !entry.data?.trashedAt && entry.id === scope);
+}
+function resolveTodoListScope(scope) {
+  return isValidTodoListScope(scope) ? scope : "all";
+}
+function persistTodoListScope(scope = todoListScope) {
+  const next = String(scope || "all").trim() || "all";
+  try { localStorage.setItem(TODO_LIST_SCOPE_KEY, next); } catch {}
+}
+function syncStoredTodoListScopeAfterLoad() {
+  if (pendingStoredTodoListScope) {
+    if (isValidTodoListScope(pendingStoredTodoListScope)) {
+      todoListScope = pendingStoredTodoListScope;
+      pendingStoredTodoListScope = "";
+    } else if (!cloud || !session || lastCloudSyncAt > 0) {
+      pendingStoredTodoListScope = "";
+      todoListScope = "all";
+      persistTodoListScope("all");
+    }
+    return;
+  }
+  if (!isValidTodoListScope(todoListScope)) {
+    todoListScope = "all";
+    persistTodoListScope("all");
+  }
 }
 function normalizeNoteTags(tags = []) {
   const cleaned = (Array.isArray(tags) ? tags : []).map((tag) => String(tag).trim().slice(0, 24)).filter(Boolean);
@@ -832,6 +867,8 @@ function openTodoDialog(action = "task", id = "") {
 }
 function todoIso(value) { if (!value) return ""; const date = new Date(value); return Number.isNaN(date.getTime()) ? "" : date.toISOString(); }
 function saveTodoEntry(entry, { renderBoard = true } = {}) {
+  recordEntryMutation(entry.id);
+  if (cloud && session) markPendingSync(entry.id);
   const index = entries.findIndex((item) => item.id === entry.id);
   if (index >= 0) entries[index] = entry; else entries.unshift(entry);
   schedulePersistLocal();
@@ -883,6 +920,7 @@ async function removeTodoList(id) {
   const changed = [];
   for (const task of todoTasks()) if (task.data?.listId === id) { task.data = { ...task.data, listId: TODO_INBOX_ID, tagId: "" }; task.updatedAt = new Date().toISOString(); changed.push(task); }
   todoListScope = "all"; todoTagFilterId = ""; todoView = "all";
+  pendingStoredTodoListScope = ""; persistTodoListScope("all");
   persistLocal(); closeModal("todo-modal"); render();
   for (const task of changed) void saveRemote(task);
   if (cloud && session) { await deleteRemote(id); for (const tag of tags) await deleteRemote(tag.id); }
@@ -1082,7 +1120,7 @@ document.addEventListener("click", (event) => {
   document.querySelectorAll("[data-todo-label-edit]").forEach((el) => el.addEventListener("click", (event) => { event.stopPropagation(); closeTodoViewMenu(); openTodoDialog("tag", el.dataset.todoLabelEdit); }));
   document.querySelectorAll("[data-todo-view]").forEach((el) => el.addEventListener("click", () => { todoView = el.dataset.todoView; closeTodoViewMenu(); render(); }));
   document.querySelectorAll("[data-todo-tag]").forEach((el) => el.addEventListener("click", () => { const nextTag = el.dataset.todoTag || ""; todoTagFilterId = todoTagFilterId === nextTag ? "" : nextTag; closeTodoViewMenu(); render(); }));
-  document.querySelectorAll("[data-todo-list-scope]").forEach((el) => el.addEventListener("change", () => { todoListScope = el.value; todoTagFilterId = ""; render(); }));
+  document.querySelectorAll("[data-todo-list-scope]").forEach((el) => el.addEventListener("change", () => { todoListScope = el.value; pendingStoredTodoListScope = ""; persistTodoListScope(todoListScope); todoTagFilterId = ""; render(); }));
   document.querySelectorAll("[data-todo-mode]").forEach((el) => el.addEventListener("click", () => { todoMode = el.dataset.todoMode; render(); }));
   document.querySelectorAll("[data-todo-sort]").forEach((el) => el.addEventListener("change", () => { todoSort = el.value; render(); }));
   document.querySelectorAll("[data-todo-week]").forEach((el) => el.addEventListener("click", () => { todoWeekOffset += Number(el.dataset.todoWeek); render(); }));
@@ -1118,7 +1156,7 @@ document.addEventListener("click", (event) => {
           const title = String(values.get("title") || "").trim();
           const entry = { id: old?.id || crypto.randomUUID(), kind: "todos", title: title.slice(0, 120), content: "", tags: [], data: { entityType: "list", icon: String(values.get("icon") || "•").trim().slice(0, 2) || "•", color: /^#[0-9a-f]{6}$/i.test(values.get("color")) ? values.get("color") : "#6f8b72" }, createdAt: old?.createdAt || now, updatedAt: now };
           todoDialogSubmitted = true;
-          await saveTodoEntry(entry, { renderBoard: false }); todoListScope = entry.id; todoTagFilterId = ""; todoView = "all"; showToast(old ? "清单已更新" : "清单已创建");
+          await saveTodoEntry(entry, { renderBoard: false }); todoListScope = entry.id; pendingStoredTodoListScope = ""; persistTodoListScope(todoListScope); todoTagFilterId = ""; todoView = "all"; showToast(old ? "清单已更新" : "清单已创建");
         } else if (todoDialogAction === "tag") {
           const title = String(values.get("title") || "").trim(); const listId = old?.data?.listId || (todoListScope === "all" ? TODO_INBOX_ID : todoListScope);
           const duplicate = todoLabels(listId).find((tag) => tag.title.toLocaleLowerCase() === title.toLocaleLowerCase() && tag.id !== old?.id);
@@ -1686,6 +1724,16 @@ function writeNoteDrafts(drafts) {
   if (!drafts?.inline && !drafts?.modal) localStorage.removeItem(NOTE_DRAFT_KEY);
   else localStorage.setItem(NOTE_DRAFT_KEY, JSON.stringify(drafts));
 }
+let entryMutationSeqCounter = 0;
+const entryMutationSeq = new Map();
+const inFlightSaveRemotes = new Map();
+let realtimeEntriesDirty = false;
+function recordEntryMutation(id) {
+  if (!id) return 0;
+  entryMutationSeqCounter += 1;
+  entryMutationSeq.set(id, entryMutationSeqCounter);
+  return entryMutationSeqCounter;
+}
 function readPendingSyncIds() {
   try {
     const parsed = JSON.parse(localStorage.getItem(NOTE_PENDING_SYNC_KEY) || "[]");
@@ -1694,6 +1742,7 @@ function readPendingSyncIds() {
 }
 function markPendingSync(id) {
   if (!id) return;
+  recordEntryMutation(id);
   const next = [...new Set([...readPendingSyncIds(), id])];
   localStorage.setItem(NOTE_PENDING_SYNC_KEY, JSON.stringify(next));
 }
@@ -1710,6 +1759,7 @@ function readPendingDeleteIds() {
 }
 function markPendingDelete(id) {
   if (!id) return;
+  recordEntryMutation(id);
   const next = [...new Set([...readPendingDeleteIds(), id])];
   localStorage.setItem(PENDING_DELETE_KEY, JSON.stringify(next));
 }
@@ -1766,14 +1816,21 @@ function entryToRow(entry) {
 async function saveRemote(entry) {
   if (!cloud || !session) return true;
   const snapshotUpdatedAt = entry.updatedAt;
+  recordEntryMutation(entry.id);
   markPendingSync(entry.id);
   clearPendingDelete(entry.id);
+  inFlightSaveRemotes.set(entry.id, snapshotUpdatedAt);
   setSyncLabel("正在同步…", "busy");
-  const { error } = await cloud.from("entries").upsert(entryToRow(entry), { onConflict: "id" });
-  if (error) { setSyncLabel("同步失败", "error"); showToast(`已保存在本机，同步失败：${error.message}`); return false; }
-  const current = entries.find((item) => item.id === entry.id);
-  if (!current || current.updatedAt === snapshotUpdatedAt) clearPendingSync(entry.id);
-  setSyncLabel("已同步"); return true;
+  try {
+    const { error } = await cloud.from("entries").upsert(entryToRow(entry), { onConflict: "id" });
+    if (error) { setSyncLabel("同步失败", "error"); showToast(`已保存在本机，同步失败：${error.message}`); return false; }
+    recordEntryMutation(entry.id);
+    const current = entries.find((item) => item.id === entry.id);
+    if (!current || current.updatedAt === snapshotUpdatedAt) clearPendingSync(entry.id);
+    setSyncLabel("已同步"); return true;
+  } finally {
+    if (inFlightSaveRemotes.get(entry.id) === snapshotUpdatedAt) inFlightSaveRemotes.delete(entry.id);
+  }
 }
 async function deleteRemote(id) {
   clearPendingSync(id);
@@ -2268,6 +2325,8 @@ async function convertNoteToTodo(id, { deleteOriginal = false } = {}) {
     createdAt: now,
     updatedAt: now
   };
+  recordEntryMutation(todoEntry.id);
+  if (cloud && session) markPendingSync(todoEntry.id);
   entries.unshift(todoEntry);
   persistLocal();
   render();
@@ -2638,7 +2697,7 @@ function mergePendingLocalEntries(localEntries) {
     const remote = remoteIndex >= 0 ? entries[remoteIndex] : null;
     if (!remote || new Date(localEntry.updatedAt) >= new Date(remote.updatedAt)) {
       if (remoteIndex >= 0) entries[remoteIndex] = localEntry; else entries.unshift(localEntry);
-      if (!remote || new Date(localEntry.updatedAt) > new Date(remote.updatedAt)) {
+      if ((!remote || new Date(localEntry.updatedAt) > new Date(remote.updatedAt)) && inFlightSaveRemotes.get(localEntry.id) !== localEntry.updatedAt) {
         void saveRemote(localEntry);
       }
     } else {
@@ -2651,6 +2710,7 @@ async function syncCloudEntries({ silent = false, includeTags = false } = {}) {
   if (cloudSyncPromise) return cloudSyncPromise;
   cloudSyncPromise = (async () => {
     if (!silent) setSyncLabel("正在读取云端…", "busy");
+    const querySeq = entryMutationSeqCounter;
     const { data, error } = await cloud.from("entries").select("*").order("updated_at", { ascending: false });
     if (error) {
       if (!silent) { setSyncLabel("读取失败", "error"); showToast(`云端读取失败：${error.message}`); }
@@ -2662,24 +2722,43 @@ async function syncCloudEntries({ silent = false, includeTags = false } = {}) {
     const kbActiveEl = document.activeElement?.closest?.("#kb-workspace [contenteditable], #kb-workspace input, #kb-workspace textarea");
     const kbEditingId = kbActiveEl ? (entries.find((e) => e.kind === "knowledge" && e.id === window.__tianziKbActivePageId)?.id || "") : "";
     const previousById = new Map(previousEntries.map((item) => [item.id, item]));
-    entries = (data || []).map(rowToEntry).map((remote) => {
+    const pendingDeletes = new Set(readPendingDeleteIds());
+    const remoteEntries = (data || []).map(rowToEntry).filter((remote) => !pendingDeletes.has(remote.id));
+    const remoteIdSet = new Set(remoteEntries.map((remote) => remote.id));
+    entries = remoteEntries.map((remote) => {
       const local = previousById.get(remote.id);
-      if (local && (local.id === kbEditingId || new Date(local.updatedAt) >= new Date(remote.updatedAt))) {
+      if (local && (local.id === kbEditingId || new Date(local.updatedAt) >= new Date(remote.updatedAt) || (entryMutationSeq.get(local.id) || 0) > querySeq)) {
         return local;
       }
       return remote;
     });
+    for (let i = previousEntries.length - 1; i >= 0; i -= 1) {
+      const localEntry = previousEntries[i];
+      if (remoteIdSet.has(localEntry.id) || pendingDeletes.has(localEntry.id)) continue;
+      if ((entryMutationSeq.get(localEntry.id) || 0) > querySeq) {
+        entries.unshift(localEntry);
+      }
+    }
     mergePendingLocalEntries(previousEntries);
-    persistLocal();
     lastCloudSyncAt = Date.now();
+    syncStoredTodoListScopeAfterLoad();
+    persistLocal();
     if (includeTags) await loadNoteTagsRemote();
     const kbTyping = Boolean(document.activeElement?.closest?.("#kb-workspace [contenteditable], #kb-workspace input, #kb-workspace textarea"));
     const noteModalOpen = Boolean(!document.getElementById("entry-modal")?.hidden && activeModalNoteState);
     const inlineNoteTyping = Boolean(document.activeElement?.closest?.("#inline-note-form"));
-    if ((JSON.stringify(entries) !== prevSnapshot || !silent) && !(silent && (kbTyping || noteModalOpen || inlineNoteTyping))) render();
+    const todoModalOpen = Boolean(!document.getElementById("todo-modal")?.hidden);
+    const todoQuickTyping = Boolean(document.activeElement?.closest?.("#todo-quick-form"));
+    if ((JSON.stringify(entries) !== prevSnapshot || !silent) && !(silent && (kbTyping || noteModalOpen || inlineNoteTyping || todoModalOpen || todoQuickTyping))) render();
     setSyncLabel("已同步");
     return true;
-  })().finally(() => { cloudSyncPromise = null; });
+  })().finally(() => {
+    cloudSyncPromise = null;
+    if (realtimeEntriesDirty) {
+      realtimeEntriesDirty = false;
+      void syncCloudEntries({ silent: true });
+    }
+  });
   return cloudSyncPromise;
 }
 async function subscribeCloudRealtime() {
@@ -2687,6 +2766,11 @@ async function subscribeCloudRealtime() {
   if (realtimeChannel && ["joined", "joining"].includes(realtimeChannel.state)) return;
   if (realtimeChannel) { await cloud.removeChannel(realtimeChannel); realtimeChannel = null; }
   realtimeChannel = cloud.channel(`entries-${session.user.id}`).on("postgres_changes", { event: "*", schema: "public", table: "entries", filter: `user_id=eq.${session.user.id}` }, async () => {
+    if (cloudSyncPromise) {
+      realtimeEntriesDirty = true;
+      await cloudSyncPromise;
+      return;
+    }
     await syncCloudEntries({ silent: true });
   }).on("postgres_changes", { event: "*", schema: "public", table: "user_settings", filter: `user_id=eq.${session.user.id}` }, async () => {
     const selected = selectedNoteTags();
@@ -2729,7 +2813,7 @@ document.querySelector("#auth-form").addEventListener("submit", async (event) =>
   if (error) { document.querySelector("#auth-error").textContent = error.message; return; }
   await activateSession(data.session); closeModal("auth-modal"); showToast("已连接云端，内容同步完成");
 });
-document.querySelector("#signout-button").addEventListener("click", async () => { if (!cloud) return; await cloud.auth.signOut(); session = null; entries = []; inlineNoteDraft = ""; inlineNoteTags = []; activeModalNoteState = null; localStorage.removeItem(STORAGE_KEY); localStorage.removeItem(NOTE_DRAFT_KEY); localStorage.removeItem(NOTE_PENDING_SYNC_KEY); localStorage.setItem(MODE_KEY, "local"); render(); authUi(); closeModal("auth-modal"); showToast("已退出云端账号"); });
+document.querySelector("#signout-button").addEventListener("click", async () => { if (!cloud) return; await cloud.auth.signOut(); session = null; entries = []; inlineNoteDraft = ""; inlineNoteTags = []; activeModalNoteState = null; todoListScope = "all"; pendingStoredTodoListScope = ""; localStorage.removeItem(STORAGE_KEY); localStorage.removeItem(NOTE_DRAFT_KEY); localStorage.removeItem(NOTE_PENDING_SYNC_KEY); localStorage.removeItem(TODO_LIST_SCOPE_KEY); localStorage.setItem(MODE_KEY, "local"); render(); authUi(); closeModal("auth-modal"); showToast("已退出云端账号"); });
 document.querySelector("#password-change-button").addEventListener("click", () => { document.querySelector("#password-form").reset(); document.querySelector("#password-error").textContent = ""; showModal("password-modal"); });
 document.querySelector("#forgot-password").addEventListener("click", async () => {
   const email = document.querySelector("#auth-form").elements.email.value.trim();
@@ -2909,8 +2993,11 @@ document.querySelector("#settings-clear-cache").addEventListener("click", async 
   localStorage.removeItem(STORAGE_KEY);
   localStorage.removeItem(NOTE_TAGS_KEY);
   localStorage.removeItem(NOTE_DRAFT_KEY);
+  localStorage.removeItem(TODO_LIST_SCOPE_KEY);
   entries = [];
   noteTags = [...DEFAULT_NOTE_TAGS];
+  todoListScope = "all";
+  pendingStoredTodoListScope = "";
   render();
   showToast("本地缓存已清理");
 });
