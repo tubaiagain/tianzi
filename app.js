@@ -12,7 +12,7 @@ import {
   getActiveKbId,
   setActiveKbId,
   handleKnowledgeBack
-} from "./knowledge.js?v=link-rich-3";
+} from "./knowledge.js?v=account-card-1";
 import {
   extractPastedLinkData,
   needsLinkTitleHydration,

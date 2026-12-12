@@ -25,7 +25,7 @@ import {
   createWebLinkInfoCard,
   renderCardBlockMarkup,
   openCardEditorPopover
-} from "./kb-cards.js?v=link-rich-3";
+} from "./kb-cards.js?v=account-card-1";
 import {
   extractPastedLinkData,
   extractDomain,
@@ -69,7 +69,8 @@ const KB_SLASH_COMMANDS = [
   { type: "divider", icon: "―", label: "分割线", keywords: "divider hr line fengexian" },
   { type: "card:cover", icon: "🖼", label: "封面卡 (CoverCard)", keywords: "card cover fengmian kapian" },
   { type: "card:nav", icon: "🧭", label: "导航卡 (NavGrid)", keywords: "card nav grid daohang kapian" },
-  { type: "card:audio", icon: "🎵", label: "音频卡 (AudioCard)", keywords: "card audio yinpin kapian" }
+  { type: "card:audio", icon: "🎵", label: "音频卡 (AudioCard)", keywords: "card audio yinpin kapian" },
+  { type: "card:account", icon: "🔐", label: "账号卡 (AccountCard)", keywords: "card account password zhanghao mima jianjie kapian 账号 密码 简介" }
 ];
 
 const kbState = {
@@ -532,7 +533,7 @@ function stripHtmlText(html = "") {
 }
 
 export function blocksToPlainText(blocks = []) {
-  const cardText = (c) => [c?.title, c?.summary, c?.webLink?.url].filter(Boolean).join(" ");
+  const cardText = (c) => [c?.title, c?.account, c?.summary, c?.webLink?.url].filter(Boolean).join(" ");
   return blocks.map((block) => {
     if (block.type === "divider") return "---";
     if (block.type === "code") return block.text || "";
@@ -5181,6 +5182,76 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
       kbCtx.showToast("请先点击右上角「编辑内容」设置跳转链接");
     }
   }));
+  const copySingleLine = async (value) => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(value);
+        return true;
+      }
+    } catch {
+      // fallback below
+    }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = value;
+      ta.setAttribute("readonly", "");
+      ta.style.cssText = "position:fixed;left:-9999px;top:0;opacity:0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  };
+  root.querySelectorAll("[data-kb-account-eye]").forEach((eye) => eye.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const row = eye.closest("[data-kb-account-copy]");
+    const valEl = row?.querySelector("[data-kb-secret-val]");
+    if (!valEl) return;
+    const raw = valEl.dataset.kbSecretVal || "";
+    const isMasked = valEl.dataset.kbSecretMasked === "1";
+    valEl.dataset.kbSecretMasked = isMasked ? "0" : "1";
+    valEl.textContent = isMasked ? raw : "•".repeat(Math.min(12, Math.max(6, raw.length)));
+    eye.textContent = isMasked ? "🙈" : "👁";
+  }));
+  const handleAccountRowCopy = async (row) => {
+    const val = row.dataset.kbCopyValue ?? "";
+    const label = row.dataset.kbAccountLabel || "内容";
+    if (!val) {
+      kbCtx.showToast(`该行${label}为空，请先点击右上角「编辑内容」填写`);
+      return;
+    }
+    const ok = await copySingleLine(val);
+    if (!ok) {
+      kbCtx.showToast("复制失败，请检查剪贴板权限");
+      return;
+    }
+    row.classList.add("is-copied");
+    const hint = row.querySelector(".kb-account-copy-hint");
+    if (hint) hint.textContent = "✓ 已复制";
+    window.clearTimeout(row._copyTimer);
+    row._copyTimer = window.setTimeout(() => {
+      row.classList.remove("is-copied");
+      if (hint) hint.textContent = "点击复制";
+    }, 1400);
+    kbCtx.showToast(`已复制${label}`);
+  };
+  root.querySelectorAll("[data-kb-account-copy]").forEach((row) => {
+    row.addEventListener("click", (e) => {
+      if (e.target.closest("[data-kb-account-eye]")) return;
+      e.stopPropagation();
+      void handleAccountRowCopy(row);
+    });
+    row.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        e.stopPropagation();
+        void handleAccountRowCopy(row);
+      }
+    });
+  });
   const fmtTime = (sec) => {
     if (!Number.isFinite(sec) || sec < 0) return "00:00";
     const m = Math.floor(sec / 60);
