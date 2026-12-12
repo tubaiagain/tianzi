@@ -1,7 +1,7 @@
 // 知识库卡片式布局组件库：【信息卡 · 封面卡 · 导航卡 · 音频卡】
 
 import { renderPageIconHtml, compressFileToCoverImage } from "./kb-pickers.js?v=knowledge-notion-46";
-import { extractDomain, safeMediaUrl } from "./link-rich.js?v=link-rich-2";
+import { extractDomain, deriveSiteNameFromDomain, safeMediaUrl } from "./link-rich.js?v=link-rich-3";
 
 export const CARD_STYLES = [
   { key: "info", label: "信息卡", icon: "📋" },
@@ -79,7 +79,7 @@ function renderCardToolbar(cardId, styleKey, card = null) {
 
 export function createWebLinkInfoCard(linkData, { prevInlineMode = "title" } = {}) {
   const domain = extractDomain(linkData.url) || linkData.url;
-  const title = linkData.siteTitle || domain;
+  const title = linkData.siteTitle || deriveSiteNameFromDomain(linkData.url);
   const summary = linkData.description || "";
   const coverUrl = safeMediaUrl(linkData.coverImage || "");
   return createCardData("info", {
@@ -139,7 +139,7 @@ function renderSingleCardMarkup(card, ctx = {}) {
   const linked = card.linkedEntryId ? ctx.resolveLinked?.(card.linkedEntryId) : null;
   const webLink = !linked && card.webLink?.url ? card.webLink : null;
   const webDomain = webLink ? (extractDomain(webLink.url) || webLink.url) : "";
-  const title = linked?.title || card.title || (webLink ? (webLink.siteTitle || webDomain) : "未命名卡片");
+  const title = linked?.title || card.title || (webLink ? (webLink.siteTitle || deriveSiteNameFromDomain(webLink.url)) : "未命名卡片");
   const summary = linked?.summary ?? card.summary ?? (webLink ? (webLink.description || "") : "");
   const coverUrl = safeMediaUrl(linked?.coverUrl || card.coverUrl || webLink?.coverImage || "");
   const isSelected = ctx.selectedCardId === card.id;

@@ -1,7 +1,7 @@
 // 统一网页链接多形态数据模型、元数据异步抓取、快选条与悬停管理气泡（知识库 & 小记共享）
 
 export const LINK_DISPLAY_MODES = ["url", "title", "custom", "card"];
-const META_CACHE_KEY = "tianzi.link-meta-cache.v1";
+const META_CACHE_KEY = "tianzi.link-meta-cache.v2";
 const META_CACHE_MAX = 80;
 const memMetaCache = new Map();
 const inflightMetaRequests = new Map();
@@ -111,6 +111,29 @@ export function isUrlOrDomainLike(text = "", url = "") {
   return /^[a-z0-9-]+(\.[a-z0-9-]+)+(?::\d+)?(?:\/.*)?$/i.test(t);
 }
 
+/**
+ * 过滤把 URL 末段 ID / 编号（如 BV1xx411c7mD、纯数字文章 ID）误当成网页标题的返回值。
+ */
+export function isLikelyBareIdTitle(text = "", url = "") {
+  const t = String(text || "").trim();
+  if (!t || /\s/.test(t) || !url) return false;
+  try {
+    const segs = new URL(url).pathname.split("/").filter(Boolean);
+    const last = decodeURIComponent(segs[segs.length - 1] || "").replace(/\.[a-z0-9]{1,6}$/i, "");
+    if (!last || t.toLowerCase() !== last.toLowerCase()) return false;
+    return /^\d+$/.test(t) || /^(?=.*\d)[a-z0-9_-]{5,}$/i.test(t);
+  } catch {
+    return false;
+  }
+}
+
+export function needsLinkTitleHydration(link) {
+  if (!link?.url) return false;
+  const title = String(link.siteTitle || "").trim();
+  if (!title || isUrlOrDomainLike(title, link.url) || isLikelyBareIdTitle(title, link.url)) return true;
+  return title.toLowerCase() === deriveSiteNameFromDomain(link.url).trim().toLowerCase();
+}
+
 export function deriveSiteNameFromDomain(url = "") {
   const host = extractDomain(url).toLowerCase();
   if (!host) return "网页链接";
@@ -131,20 +154,26 @@ export function deriveSiteNameFromDomain(url = "") {
 }
 
 /**
- * 判断剪贴板内容是否为单条合法 URL 粘贴（兼容地址栏复制附带单 <a> HTML 的情况）。
+ * 判断剪贴板内容是否为单条合法 URL 粘贴，并在地址栏复制附带单 <a> HTML 时提取网页标题。
  */
-export function extractPastedSingleUrl(plainData = "", htmlData = "") {
+export function extractPastedLinkData(plainData = "", htmlData = "") {
   const plain = String(plainData || "").trim();
   const directUrl = normalizeHttpUrl(plain);
   if (directUrl) {
-    if (!htmlData) return directUrl;
-    if (htmlData.includes("data-kb-") || htmlData.includes("data-link-id")) return "";
+    if (!htmlData) return { url: directUrl, title: "" };
+    if (htmlData.includes("data-kb-") || htmlData.includes("data-link-id")) return null;
     const doc = new DOMParser().parseFromString(htmlData, "text/html");
     if (!doc.body.querySelector("h1,h2,h3,h4,h5,h6,p,ul,ol,blockquote,pre,hr,table,img")) {
       const anchors = [...doc.body.querySelectorAll("a")];
-      if (anchors.length <= 1) return directUrl;
+      if (anchors.length <= 1) {
+        const aText = anchors[0] ? (anchors[0].textContent || "").replace(/\u200B/g, "").trim() : "";
+        const title = aText && !isUrlOrDomainLike(aText, directUrl) && !isLikelyBareIdTitle(aText, directUrl)
+          ? aText.slice(0, 160)
+          : "";
+        return { url: directUrl, title };
+      }
     }
-    return "";
+    return null;
   }
   if (htmlData && !htmlData.includes("data-kb-") && !htmlData.includes("data-link-id")) {
     const doc = new DOMParser().parseFromString(htmlData, "text/html");
@@ -152,12 +181,17 @@ export function extractPastedSingleUrl(plainData = "", htmlData = "") {
     const anchors = [...doc.body.querySelectorAll("a")];
     if (anchors.length === 1 && !doc.body.querySelector("h1,h2,h3,h4,h5,h6,ul,ol,blockquote,pre,hr,table,img")) {
       const aHref = normalizeHttpUrl(anchors[0].getAttribute("href") || "");
-      if (aHref && nonEmptyText === (anchors[0].textContent || "").trim() && normalizeHttpUrl(nonEmptyText) === aHref) {
-        return aHref;
+      const aText = (anchors[0].textContent || "").replace(/\u200B/g, "").trim();
+      if (aHref && nonEmptyText === aText && normalizeHttpUrl(nonEmptyText) === aHref) {
+        return { url: aHref, title: "" };
       }
     }
   }
-  return "";
+  return null;
+}
+
+export function extractPastedSingleUrl(plainData = "", htmlData = "") {
+  return extractPastedLinkData(plainData, htmlData)?.url || "";
 }
 
 export function normalizeDisplayMode(mode = "url", { allowCard = true } = {}) {
@@ -186,7 +220,9 @@ export function createWebLinkData(url, overrides = {}) {
 export function getLinkDisplayLabel(link) {
   if (!link) return "";
   const siteName = deriveSiteNameFromDomain(link.url);
-  const validTitle = link.siteTitle && !isUrlOrDomainLike(link.siteTitle, link.url) ? link.siteTitle : "";
+  const validTitle = link.siteTitle && !isUrlOrDomainLike(link.siteTitle, link.url) && !isLikelyBareIdTitle(link.siteTitle, link.url)
+    ? link.siteTitle
+    : "";
   if (link.displayMode === "custom") {
     return link.customText || validTitle || siteName;
   }
@@ -324,12 +360,13 @@ function writePersistentMetaCache(url, meta) {
 export function getCachedLinkMetadata(url = "") {
   const norm = normalizeHttpUrl(url);
   if (!norm) return null;
+  const isUsable = (m) => m && !m.failed && !isUrlOrDomainLike(m.siteTitle, norm) && !isLikelyBareIdTitle(m.siteTitle, norm);
   if (memMetaCache.has(norm)) {
     const m = memMetaCache.get(norm);
-    if (m && !m.failed && !isUrlOrDomainLike(m.siteTitle, norm)) return m;
+    if (isUsable(m)) return m;
   }
   const stored = readPersistentMetaCache()[norm];
-  if (stored && !stored.failed && !isUrlOrDomainLike(stored.siteTitle, norm) && (Date.now() - Number(stored.cachedAt || 0)) < 7 * 24 * 3600 * 1000) {
+  if (isUsable(stored) && (Date.now() - Number(stored.cachedAt || 0)) < 7 * 24 * 3600 * 1000) {
     memMetaCache.set(norm, stored);
     return stored;
   }
@@ -390,6 +427,13 @@ function resolveUrlMaybe(raw = "", baseUrl = "") {
   }
 }
 
+function sameBrandToken(a = "", b = "") {
+  const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]/g, "");
+  const na = norm(a);
+  const nb = norm(b);
+  return Boolean(na && nb && na === nb);
+}
+
 function parseMetaFromHtmlString(html = "", baseUrl = "") {
   if (!html) return null;
   const doc = new DOMParser().parseFromString(html, "text/html");
@@ -400,16 +444,26 @@ function parseMetaFromHtmlString(html = "", baseUrl = "") {
     }
     return "";
   };
-  const rawTitle = pickMeta([
+  const acceptCandidate = (val) => {
+    const cleaned = String(val || "").replace(/\s+/g, " ").trim();
+    return cleaned && !isUrlOrDomainLike(cleaned, baseUrl) && !isLikelyBareIdTitle(cleaned, baseUrl) ? cleaned : "";
+  };
+  const ogTitle = acceptCandidate(pickMeta([
     'meta[property="og:title"]',
     'meta[name="twitter:title"]',
     'meta[property="twitter:title"]'
-  ]) || doc.querySelector("title")?.textContent?.trim() || "";
-  const siteName = pickMeta([
+  ]));
+  const docTitle = acceptCandidate(doc.querySelector("title")?.textContent || "");
+  const siteName = acceptCandidate(pickMeta([
     'meta[property="og:site_name"]',
     'meta[name="application-name"]'
-  ]);
-  const title = !isUrlOrDomainLike(rawTitle, baseUrl) ? rawTitle : (siteName && !isUrlOrDomainLike(siteName, baseUrl) ? siteName : "");
+  ]));
+  const fallbackBrand = deriveSiteNameFromDomain(baseUrl);
+  let title = ogTitle || docTitle;
+  if (ogTitle && docTitle && docTitle.length > ogTitle.length && (sameBrandToken(ogTitle, siteName) || sameBrandToken(ogTitle, fallbackBrand))) {
+    title = docTitle;
+  }
+  const hasPageTitle = Boolean(title);
   const description = pickMeta([
     'meta[property="og:description"]',
     'meta[name="description"]',
@@ -425,6 +479,7 @@ function parseMetaFromHtmlString(html = "", baseUrl = "") {
   return {
     siteTitle: title.slice(0, 160),
     siteName: siteName.slice(0, 80),
+    hasPageTitle,
     description: description.slice(0, 320),
     favicon: resolveUrlMaybe(rawIcon, baseUrl),
     coverImage: resolveUrlMaybe(rawImage, baseUrl)
@@ -432,12 +487,12 @@ function parseMetaFromHtmlString(html = "", baseUrl = "") {
 }
 
 /**
- * 异步抓取网页元数据（标题、简介、Favicon、封面图），支持超时控制、多通道回退、图片有效性探测与网站名称优雅降级。
+ * 异步抓取网页元数据（网页标题、简介、Favicon、封面图），支持超时控制、多通道回退、图片有效性探测与优雅降级。
  */
-export function fetchLinkMetadata(url, { timeoutMs = 4500 } = {}) {
+export function fetchLinkMetadata(url, { timeoutMs = 4000 } = {}) {
   const normalized = normalizeHttpUrl(url);
   if (!normalized) {
-    return Promise.resolve({ siteTitle: deriveSiteNameFromDomain(url), description: "", favicon: "", coverImage: "", failed: true });
+    return Promise.resolve({ siteTitle: "", hasPageTitle: false, description: "", favicon: "", coverImage: "", failed: true });
   }
   const cached = getCachedLinkMetadata(normalized);
   if (cached && cached.siteTitle) return Promise.resolve(cached);
@@ -450,10 +505,37 @@ export function fetchLinkMetadata(url, { timeoutMs = 4500 } = {}) {
     let description = "";
     let rawFavicon = "";
     let rawCover = "";
+    let hasSubPath = false;
+    try {
+      const parsedUrl = new URL(normalized);
+      hasSubPath = parsedUrl.pathname.replace(/\/+$/, "").length > 0;
+    } catch { /* ignore */ }
 
     const acceptTitle = (candidate) => {
-      const cleaned = String(candidate || "").trim().slice(0, 160);
-      return cleaned && !isUrlOrDomainLike(cleaned, normalized) ? cleaned : "";
+      const cleaned = String(candidate || "").replace(/\s+/g, " ").trim().slice(0, 160);
+      return cleaned && !isUrlOrDomainLike(cleaned, normalized) && !isLikelyBareIdTitle(cleaned, normalized) ? cleaned : "";
+    };
+    const isSiteOnlyTitle = (title, site) => (
+      Boolean(title) && (sameBrandToken(title, site) || sameBrandToken(title, fallbackName))
+    );
+    const mergeCandidate = ({ title, site, desc, fav, cover }) => {
+      const nextTitle = acceptTitle(title);
+      const nextSite = acceptTitle(site);
+      if (nextSite && !siteName) siteName = nextSite;
+      if (nextTitle) {
+        if (!siteTitle) {
+          siteTitle = nextTitle;
+        } else if (
+          hasSubPath
+          && isSiteOnlyTitle(siteTitle, siteName || nextSite)
+          && !isSiteOnlyTitle(nextTitle, siteName || nextSite)
+        ) {
+          siteTitle = nextTitle;
+        }
+      }
+      if (!description && desc) description = String(desc).replace(/\s+/g, " ").trim().slice(0, 320);
+      if (!rawFavicon && fav) rawFavicon = safeMediaUrl(fav);
+      if (!rawCover && cover) rawCover = safeMediaUrl(cover);
     };
 
     // 通道 0：同源页面直接抓取
@@ -465,52 +547,97 @@ export function fetchLinkMetadata(url, { timeoutMs = 4500 } = {}) {
         if (res.ok) {
           const parsed = parseMetaFromHtmlString(await res.text(), normalized);
           if (parsed) {
-            siteTitle = acceptTitle(parsed.siteTitle);
-            siteName = acceptTitle(parsed.siteName);
-            description = parsed.description || "";
-            rawFavicon = parsed.favicon || "";
-            rawCover = parsed.coverImage || "";
+            mergeCandidate({
+              title: parsed.siteTitle,
+              site: parsed.siteName,
+              desc: parsed.description,
+              fav: parsed.favicon,
+              cover: parsed.coverImage
+            });
           }
         }
       }
     } catch { /* ignore */ }
 
-    // 通道 1：Microlink 公共元数据接口
+    // 通道 1：站点官方 CORS API（维基百科词条）
     if (!siteTitle) {
-      const ml = await fetchJsonWithTimeout(`https://api.microlink.io?url=${encodeURIComponent(normalized)}`, timeoutMs);
-      if (ml?.status === "success" && ml.data) {
-        siteTitle = acceptTitle(ml.data.title);
-        siteName = acceptTitle(ml.data.publisher) || siteName;
-        if (!description) description = String(ml.data.description || "").trim().slice(0, 320);
-        if (!rawFavicon) rawFavicon = safeMediaUrl(ml.data.logo?.url || "");
-        if (!rawCover) rawCover = safeMediaUrl(ml.data.image?.url || "");
+      try {
+        const u = new URL(normalized);
+        if (/\.wikipedia\.org$/i.test(u.hostname) && /^\/wiki\/([^/?#]+)/i.test(u.pathname)) {
+          const slug = u.pathname.match(/^\/wiki\/([^/?#]+)/i)[1];
+          const wk = await fetchJsonWithTimeout(`${u.origin}/api/rest_v1/page/summary/${slug}`, Math.min(timeoutMs, 3000));
+          if (wk?.title) {
+            mergeCandidate({
+              title: wk.title,
+              site: "维基百科",
+              desc: wk.extract || wk.description || "",
+              cover: wk.thumbnail?.source || ""
+            });
+          }
+        }
+      } catch { /* ignore */ }
+    }
+
+    // 通道 2：Iframely Open API（支持 CORS，稳定返回网页真实标题与图标/封面）
+    if (!siteTitle) {
+      const ifr = await fetchJsonWithTimeout(`https://open.iframe.ly/api/iframely?url=${encodeURIComponent(normalized)}&origin=d`, timeoutMs);
+      if (ifr && !ifr.error && !(Number(ifr.status) >= 400) && ifr.meta) {
+        const icons = Array.isArray(ifr.links?.icon) ? ifr.links.icon : [];
+        const thumbs = Array.isArray(ifr.links?.thumbnail) ? ifr.links.thumbnail : [];
+        mergeCandidate({
+          title: ifr.meta.title,
+          site: ifr.meta.site,
+          desc: ifr.meta.description,
+          fav: icons[0]?.href || "",
+          cover: thumbs[0]?.href || ""
+        });
       }
     }
 
-    // 通道 2：JsonLink 公共元数据接口
-    if (!siteTitle) {
-      const jl = await fetchJsonWithTimeout(`https://jsonlink.io/api/extract?url=${encodeURIComponent(normalized)}`, timeoutMs);
-      if (jl && !jl.error) {
-        siteTitle = acceptTitle(jl.title);
-        siteName = acceptTitle(jl.sitename) || siteName;
-        if (!description && jl.description) description = String(jl.description).trim().slice(0, 320);
-        if (!rawFavicon && jl.favicon) rawFavicon = safeMediaUrl(jl.favicon);
-        if (!rawCover && Array.isArray(jl.images) && jl.images[0]) rawCover = safeMediaUrl(jl.images[0]);
-      }
-    }
-
-    // 通道 3：AllOrigins 抓取 HTML 解析 OpenGraph
-    if (!siteTitle) {
-      const ao = await fetchJsonWithTimeout(`https://api.allorigins.win/get?url=${encodeURIComponent(normalized)}`, timeoutMs);
+    // 通道 3：未拿到完整网页标题（或子页面仅返回站名）时并发回退 oEmbed / Microlink / Noembed / AllOrigins
+    if (!siteTitle || (hasSubPath && isSiteOnlyTitle(siteTitle, siteName))) {
+      const subTimeout = Math.min(timeoutMs, 3800);
+      const [oe, ml, ne, ao] = await Promise.all([
+        fetchJsonWithTimeout(`https://open.iframe.ly/api/oembed?url=${encodeURIComponent(normalized)}&origin=d`, subTimeout),
+        fetchJsonWithTimeout(`https://api.microlink.io?url=${encodeURIComponent(normalized)}`, subTimeout),
+        fetchJsonWithTimeout(`https://noembed.com/embed?url=${encodeURIComponent(normalized)}`, subTimeout),
+        fetchJsonWithTimeout(`https://api.allorigins.win/get?url=${encodeURIComponent(normalized)}`, subTimeout)
+      ]);
       if (ao?.contents) {
         const parsed = parseMetaFromHtmlString(ao.contents, normalized);
         if (parsed) {
-          if (!siteTitle) siteTitle = acceptTitle(parsed.siteTitle);
-          if (!siteName) siteName = acceptTitle(parsed.siteName);
-          if (!description && parsed.description) description = parsed.description;
-          if (!rawFavicon && parsed.favicon) rawFavicon = parsed.favicon;
-          if (!rawCover && parsed.coverImage) rawCover = parsed.coverImage;
+          mergeCandidate({
+            title: parsed.siteTitle,
+            site: parsed.siteName,
+            desc: parsed.description,
+            fav: parsed.favicon,
+            cover: parsed.coverImage
+          });
         }
+      }
+      if (oe && !oe.error && !(Number(oe.status) >= 400)) {
+        mergeCandidate({
+          title: oe.title,
+          site: oe.provider_name,
+          desc: oe.description,
+          cover: oe.thumbnail_url
+        });
+      }
+      if (ml?.status === "success" && ml.data) {
+        mergeCandidate({
+          title: ml.data.title,
+          site: ml.data.publisher,
+          desc: ml.data.description,
+          fav: ml.data.logo?.url,
+          cover: ml.data.image?.url
+        });
+      }
+      if (ne && !ne.error) {
+        mergeCandidate({
+          title: ne.title,
+          site: ne.provider_name,
+          cover: ne.thumbnail_url
+        });
       }
     }
 
@@ -527,16 +654,17 @@ export function fetchLinkMetadata(url, { timeoutMs = 4500 } = {}) {
       rawCover ? probeImageUrl(rawCover, 2800) : Promise.resolve("")
     ]);
 
-    const resolvedTitle = siteTitle || siteName || fallbackName;
+    const resolvedTitle = siteTitle || siteName || "";
     const result = {
       siteTitle: resolvedTitle,
+      hasPageTitle: Boolean(siteTitle),
       description,
       favicon,
       coverImage,
-      failed: !siteTitle && !siteName
+      failed: !resolvedTitle
     };
     memMetaCache.set(normalized, result);
-    if (!result.failed || favicon || coverImage) {
+    if (!result.failed) {
       writePersistentMetaCache(normalized, result);
     }
     return result;
@@ -654,13 +782,13 @@ function ensureSharedLinkUi() {
     scope === "knowledge"
       ? [
           { mode: "url", label: "网址" },
-          { mode: "title", label: "网址名称" },
+          { mode: "title", label: "网页名称" },
           { mode: "custom", label: "自定义名称" },
           { mode: "card", label: "卡片简介" }
         ]
       : [
           { mode: "url", label: "网址" },
-          { mode: "title", label: "网址名称" },
+          { mode: "title", label: "网页名称" },
           { mode: "custom", label: "自定义名称" }
         ]
   );
@@ -677,7 +805,7 @@ function ensureSharedLinkUi() {
       return;
     }
     if (q.editingCustom) {
-      const seed = linkData.customText || linkData.siteTitle || extractDomain(linkData.url);
+      const seed = linkData.customText || linkData.siteTitle || deriveSiteNameFromDomain(linkData.url);
       quickBar.innerHTML = `<form class="tz-link-custom-form" data-tz-quick-custom-form>
         <input type="text" class="tz-link-custom-input" value="${esc(seed)}" placeholder="输入自定义显示名称…" maxlength="120" data-tz-quick-custom-input />
         <button type="submit" class="tz-link-custom-ok">确定</button>
@@ -766,7 +894,7 @@ function ensureSharedLinkUi() {
         ${items.map((it) => `<button type="button" class="tz-link-mode-btn${linkData.displayMode === it.mode ? " active" : ""}" data-tz-hover-mode="${it.mode}">${it.label}</button>`).join("")}
       </div>
       ${h.editingCustom ? `<form class="tz-link-custom-form" data-tz-hover-custom-form>
-        <input type="text" class="tz-link-custom-input" value="${esc(linkData.customText || linkData.siteTitle || domain)}" placeholder="输入自定义名称…" maxlength="120" data-tz-hover-custom-input />
+        <input type="text" class="tz-link-custom-input" value="${esc(linkData.customText || linkData.siteTitle || deriveSiteNameFromDomain(linkData.url))}" placeholder="输入自定义名称…" maxlength="120" data-tz-hover-custom-input />
         <button type="submit" class="tz-link-custom-ok">确定</button>
       </form>` : ""}
       <div class="tz-link-bubble-actions">

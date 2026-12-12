@@ -119,11 +119,11 @@
 - **防错**：在 `kbState.paneScrollTops`（`Map<paneId, { pageId, scrollTop }>`）中持续记录每个面板 `.kb-canvas-scroll` 的当前 `scrollTop`（含联动滚动同步后的位置）；`bindKnowledgeWorkspace()` 挂载新 DOM 后，比对 `paneId` 与 `pageId`：若仍为同一页面则同步恢复 `scroller.scrollTop`（并在 `requestAnimationFrame` 中兜底确认），若已切换至新页面则重置为 `0`。
 
 #### （9）网页链接多形态粘贴、防裂图与异步回填防抢焦
-- **问题与风险**：① 浏览器从地址栏复制 URL 时常同时写入 `text/plain` 与含 `<a>` 的 `text/html`，若按普通富文本走 `parseClipboardHtmlToBlocks` 或 `sanitizeInlineHtml` / `sanitizeNoteHtml`，会丢失结构化 `data-link-*` 属性；② 第三方站点 Favicon / OG 封面图存在跨域屏蔽（`ERR_BLOCKED_BY_ORB`）、404 或离线超时，直接插入 `<img>` 会出现裂图图标；③ 异步元数据回填卡片时若全量调用 `rerenderBlocksOnly()`，会打断用户正在其他块的输入并丢失焦点；④ 快选条打开原地输入「自定义名称」时，`focus()` 引发的微滚动会触发全局 `scroll` 自动关闭监听器导致输入框闪退。
+- **问题与风险**：① 浏览器从地址栏复制 URL 时常同时写入 `text/plain` 与含 `<a>` 的 `text/html`，若按普通富文本走 `parseClipboardHtmlToBlocks` 或 `sanitizeInlineHtml` / `sanitizeNoteHtml`，会丢失结构化 `data-link-*` 属性；② 第三方站点 Favicon / OG 封面图存在跨域屏蔽（`ERR_BLOCKED_BY_ORB`）、404 或离线超时，直接插入 `<img>` 会出现裂图图标；③ 异步元数据回填卡片时若全量调用 `rerenderBlocksOnly()`，会打断用户正在其他块的输入并丢失焦点；④ 快选条打开原地输入「自定义名称」时，`focus()` 引发的微滚动会触发全局 `scroll` 自动关闭监听器导致输入框闪退；⑤ 旧版 `Microlink`（易 429 限流或把 B 站 `BV` 号当作标题返回）/ `JsonLink`（返回 HTML 错误页）/ `AllOrigins`（易超时）串行抓取失败后把 `deriveSiteNameFromDomain` 网站名直接写入 `siteTitle`（且有 `/favicon.ico` 时仍写入持久化缓存），导致「网页名称（原称网址名称）」模式长期只显示网站品牌名而非实际网页标题，且忽略了浏览器地址栏 HTML `<a>` 中自带的网页标题。
 - **防错**：
-  - 在 `knowledge.js` 与 `app.js` 粘贴拦截前先经 `extractPastedSingleUrl(plainData, htmlData)` 识别单条合法 URL；`sanitizeInlineHtml` 与 `sanitizeNoteHtml` 统一委托 `sanitizeAnchorElement()` 校验并保留 `a.tz-web-link` 全部 `data-*` 元数据属性；
-  - `fetchLinkMetadata` 配置 4.5s 超时、同源/Microlink/JsonLink/AllOrigins 多通道抓取及 `KNOWN_SITE_NAMES` / `deriveSiteNameFromDomain` 网站名称兜底，通过 `isUrlOrDomainLike` 过滤被当成标题返回的裸网址/域名，并配合 `probeImageUrl` 预探测及 `bindGlobalBrokenImageGuard()` 文档级捕获阶段（`useCapture = true`）`error` 监听，自动清理失败图标与封面图容器，杜绝裂图与「网址名称」退化为裸网址；失败结果不写入持久化名称缓存；
-  - 卡片异步元数据回填仅局部替换所属 `[data-kb-block]` 节点；快选条与悬停气泡在 `editingCustom === true` 时暂停自动关闭，并使用 `focus({ preventScroll: true })`。
+  - 在 `knowledge.js` 与 `app.js` 粘贴拦截前改用 `extractPastedLinkData(plainData, htmlData)` 识别单条合法 URL，并在浏览器附带单 `<a>` HTML（如 Edge 链接格式复制）时同步提取锚文本作为初始网页标题；`sanitizeInlineHtml` 与 `sanitizeNoteHtml` 统一委托 `sanitizeAnchorElement()` 校验并保留 `a.tz-web-link` 全部 `data-*` 元数据属性；
+  - `fetchLinkMetadata` 优先走同源与官方 CORS API（如维基百科 REST Summary）及支持 CORS 的 `open.iframe.ly/api/iframely`，未取到完整网页标题或子页面仅返回站名时并发回退 `oembed` / `microlink` / `noembed` / `allorigins`；在 `parseMetaFromHtmlString` 中当 `og:title` 仅等于站名时优先取 `<title>`，并通过 `isUrlOrDomainLike` 与 `isLikelyBareIdTitle` 过滤裸域名及 URL 末段 ID（如 `BV1xx411c7mD`）；抓取失败时 `siteTitle` 留空且不写入持久化缓存（`tianzi.link-meta-cache.v2`），仅在展示层由 `getLinkDisplayLabel` 兜底显示 `deriveSiteNameFromDomain`；切换至「网页名称」或「卡片简介」时若检测到 `needsLinkTitleHydration`（无标题或仅有兜底站名），自动触发异步补抓；
+  - 配合 `probeImageUrl` 预探测及 `bindGlobalBrokenImageGuard()` 文档级捕获阶段（`useCapture = true`）`error` 监听，自动清理失败图标与封面图容器，杜绝裂图；卡片异步元数据回填仅局部替换所属 `[data-kb-block]` 节点；快选条与悬停气泡在 `editingCustom === true` 时暂停自动关闭，并使用 `focus({ preventScroll: true })`。
 
 ---
 

@@ -25,10 +25,12 @@ import {
   createWebLinkInfoCard,
   renderCardBlockMarkup,
   openCardEditorPopover
-} from "./kb-cards.js?v=knowledge-notion-47";
+} from "./kb-cards.js?v=link-rich-3";
 import {
-  extractPastedSingleUrl,
+  extractPastedLinkData,
   extractDomain,
+  deriveSiteNameFromDomain,
+  needsLinkTitleHydration,
   normalizeHttpUrl,
   normalizeDisplayMode,
   createWebLinkData,
@@ -40,7 +42,7 @@ import {
   showLinkQuickBar,
   refreshLinkFloatingUi,
   bindLinkHoverScope
-} from "./link-rich.js?v=link-rich-2";
+} from "./link-rich.js?v=link-rich-3";
 
 const KB_SIDEBAR_WIDTH_KEY = "tianzi.kb-sidebar-width.v1";
 const KB_SIDEBAR_COLLAPSED_KEY = "tianzi.kb-sidebar-collapsed.v1";
@@ -2606,11 +2608,11 @@ export function bindKnowledgeWorkspace() {
         }
       }
 
-      const pastedUrl = extractPastedSingleUrl(plainData, htmlData);
-      if (pastedUrl) {
+      const pastedLink = extractPastedLinkData(plainData, htmlData);
+      if (pastedLink?.url) {
         event.preventDefault();
         pushUndoSnapshot(page);
-        const linkData = createWebLinkData(pastedUrl, { displayMode: "url" });
+        const linkData = createWebLinkData(pastedLink.url, { displayMode: "url", siteTitle: pastedLink.title || "" });
         const linkHtml = renderWebLinkHtml(linkData);
         const sel = window.getSelection();
         if (sel && sel.rangeCount && el.contains(sel.getRangeAt(0).startContainer)) {
@@ -4387,9 +4389,12 @@ function hydrateKbLinkMetadata(page, seedLink) {
       if (aEl) {
         const cur = readLinkDataFromElement(aEl);
         if (cur) {
+          const shouldUpdateTitle = Boolean(
+            meta.siteTitle && (!cur.siteTitle || meta.hasPageTitle || needsLinkTitleHydration(cur))
+          );
           const next = createWebLinkData(cur.url, {
             ...cur,
-            siteTitle: meta.siteTitle || cur.siteTitle,
+            siteTitle: shouldUpdateTitle ? meta.siteTitle : cur.siteTitle,
             description: meta.description || cur.description,
             favicon: meta.favicon || cur.favicon,
             coverImage: meta.coverImage || cur.coverImage
@@ -4412,15 +4417,17 @@ function hydrateKbLinkMetadata(page, seedLink) {
         const b = blocks[i];
         const checkCard = (card) => {
           if (card?.webLink?.id !== seedLink.id) return false;
+          const shouldUpdateTitle = Boolean(
+            meta.siteTitle && (!card.webLink.siteTitle || meta.hasPageTitle || needsLinkTitleHydration(card.webLink))
+          );
           card.webLink = {
             ...card.webLink,
-            siteTitle: meta.siteTitle || card.webLink.siteTitle,
+            siteTitle: shouldUpdateTitle ? meta.siteTitle : card.webLink.siteTitle,
             description: meta.description || card.webLink.description,
             favicon: meta.favicon || card.webLink.favicon,
             coverImage: meta.coverImage || card.webLink.coverImage
           };
-          const domain = extractDomain(card.webLink.url);
-          const nextTitle = card.webLink.siteTitle || domain;
+          const nextTitle = card.webLink.siteTitle || deriveSiteNameFromDomain(card.webLink.url);
           const nextSummary = card.webLink.description || "";
           card.title = nextTitle;
           card.titleHtml = esc(nextTitle);
@@ -4495,6 +4502,9 @@ function applyKbWebLinkMode(page, linkId, nextMode, { customText } = {}) {
     blocks.splice(idx, 1, ...replacement);
     savePage(page, { immediate: true });
     rerenderBlocksOnly(page);
+    if (needsLinkTitleHydration(cur)) {
+      hydrateKbLinkMetadata(page, cur);
+    }
     return;
   }
 
@@ -4515,6 +4525,9 @@ function applyKbWebLinkMode(page, linkId, nextMode, { customText } = {}) {
   });
   savePage(page, { immediate: true });
   refreshLinkFloatingUi(linkId, liveAnchor);
+  if (mode === "title" && needsLinkTitleHydration(nextData)) {
+    hydrateKbLinkMetadata(page, nextData);
+  }
 }
 
 function removeKbWebLink(page, linkId) {

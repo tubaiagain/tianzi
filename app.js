@@ -12,9 +12,10 @@ import {
   getActiveKbId,
   setActiveKbId,
   handleKnowledgeBack
-} from "./knowledge.js?v=knowledge-notion-48";
+} from "./knowledge.js?v=link-rich-3";
 import {
-  extractPastedSingleUrl,
+  extractPastedLinkData,
+  needsLinkTitleHydration,
   normalizeDisplayMode,
   createWebLinkData,
   readLinkDataFromElement,
@@ -27,7 +28,7 @@ import {
   closeLinkFloatingUi,
   bindLinkHoverScope,
   bindGlobalBrokenImageGuard
-} from "./link-rich.js?v=link-rich-2";
+} from "./link-rich.js?v=link-rich-3";
 
 const APP_WEB_VERSION = "2026.11.30.2";
 const APP_WEB_UPDATED_AT = "2026-11-30 21:28";
@@ -258,6 +259,34 @@ function updateSavedNoteWebLink(linkId, updater) {
   if (updatedAny) schedulePersistLocal();
   return updatedAny;
 }
+function hydrateNoteLinkMetadata(linkId, url, { editor = null, onChange = null } = {}) {
+  if (!linkId || !url) return;
+  fetchLinkMetadata(url).then((meta) => {
+    if (!meta) return;
+    const mergeMeta = (cur) => {
+      const shouldUpdateTitle = Boolean(
+        meta.siteTitle && (!cur.siteTitle || meta.hasPageTitle || needsLinkTitleHydration(cur))
+      );
+      return createWebLinkData(cur.url, {
+        ...cur,
+        siteTitle: shouldUpdateTitle ? meta.siteTitle : cur.siteTitle,
+        description: meta.description || cur.description,
+        favicon: meta.favicon || cur.favicon,
+        coverImage: meta.coverImage || cur.coverImage
+      });
+    };
+    const liveEl = editor?.isConnected ? editor.querySelector(`[data-link-id="${CSS.escape(linkId)}"]`) : null;
+    if (liveEl) {
+      const cur = readLinkDataFromElement(liveEl);
+      if (cur) {
+        applyLinkDataToElement(liveEl, mergeMeta(cur));
+        onChange?.();
+        refreshLinkFloatingUi(linkId, liveEl);
+      }
+    }
+    updateSavedNoteWebLink(linkId, mergeMeta);
+  });
+}
 function bindNoteRichEditor(editor, toolbar, { onChange, onSubmitShortcut } = {}) {
   if (!editor || !toolbar) return;
   bindGlobalBrokenImageGuard();
@@ -278,6 +307,9 @@ function bindNoteRichEditor(editor, toolbar, { onChange, onSubmitShortcut } = {}
     updateToolbarState();
     onChange?.();
     refreshLinkFloatingUi(linkId, target);
+    if (mode === "title" && needsLinkTitleHydration(nextData)) {
+      hydrateNoteLinkMetadata(linkId, nextData.url, { editor, onChange });
+    }
   };
   const removeNoteEditorLink = (linkId) => {
     const target = editor.querySelector(`[data-link-id="${CSS.escape(linkId)}"]`);
@@ -329,9 +361,9 @@ function bindNoteRichEditor(editor, toolbar, { onChange, onSubmitShortcut } = {}
     event.preventDefault();
     const html = clipboard.getData("text/html");
     const text = clipboard.getData("text/plain");
-    const pastedUrl = extractPastedSingleUrl(text, html);
-    if (pastedUrl) {
-      const linkData = createWebLinkData(pastedUrl, { displayMode: "url" });
+    const pastedLink = extractPastedLinkData(text, html);
+    if (pastedLink?.url) {
+      const linkData = createWebLinkData(pastedLink.url, { displayMode: "url", siteTitle: pastedLink.title || "" });
       const linkHtml = renderWebLinkHtml(linkData);
       const sel = window.getSelection();
       let inserted = null;
@@ -363,26 +395,7 @@ function bindNoteRichEditor(editor, toolbar, { onChange, onSubmitShortcut } = {}
           onModeChange: applyNoteEditorLinkMode
         });
       }
-      fetchLinkMetadata(pastedUrl).then((meta) => {
-        if (!meta) return;
-        const mergeMeta = (cur) => createWebLinkData(cur.url, {
-          ...cur,
-          siteTitle: meta.siteTitle || cur.siteTitle,
-          description: meta.description || cur.description,
-          favicon: meta.favicon || cur.favicon,
-          coverImage: meta.coverImage || cur.coverImage
-        });
-        const liveEl = editor.isConnected ? editor.querySelector(`[data-link-id="${CSS.escape(linkData.id)}"]`) : null;
-        if (liveEl) {
-          const cur = readLinkDataFromElement(liveEl);
-          if (cur) {
-            applyLinkDataToElement(liveEl, mergeMeta(cur));
-            onChange?.();
-            refreshLinkFloatingUi(linkData.id, liveEl);
-          }
-        }
-        updateSavedNoteWebLink(linkData.id, mergeMeta);
-      });
+      hydrateNoteLinkMetadata(linkData.id, pastedLink.url, { editor, onChange });
       return;
     }
     const payload = html ? sanitizeNoteHtml(html) : esc(text).replace(/\r\n|\r|\n/g, "<br>");
@@ -610,12 +623,22 @@ function bindNoteCardEdit(cardEl) {
     canRemove: false,
     onModeChange: (linkId, nextMode, { customText } = {}) => {
       const mode = normalizeDisplayMode(nextMode, { allowCard: false });
-      updateSavedNoteWebLink(linkId, (cur) => createWebLinkData(cur.url, {
-        ...cur,
-        displayMode: mode,
-        prevInlineMode: mode,
-        customText: customText !== undefined ? customText : cur.customText
-      }));
+      let pendingHydrateUrl = "";
+      updateSavedNoteWebLink(linkId, (cur) => {
+        const nextData = createWebLinkData(cur.url, {
+          ...cur,
+          displayMode: mode,
+          prevInlineMode: mode,
+          customText: customText !== undefined ? customText : cur.customText
+        });
+        if (mode === "title" && needsLinkTitleHydration(nextData)) {
+          pendingHydrateUrl = nextData.url;
+        }
+        return nextData;
+      });
+      if (pendingHydrateUrl) {
+        hydrateNoteLinkMetadata(linkId, pendingHydrateUrl);
+      }
     },
     onNotify: showToast
   }));
