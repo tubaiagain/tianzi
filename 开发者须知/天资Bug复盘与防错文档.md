@@ -14,7 +14,7 @@
 | 本机存储隔离 | `localhost:8000` 与 `127.0.0.1:8000`、内嵌浏览器与外部浏览器本机记录不互通 | `localStorage`（`shipage.entries.v1`）按 Origin 与浏览器实例严格隔离；调试固定同一地址，跨端依赖云端同步与 JSON 备份 |
 | 数据库约束 | 前端允许空输入或超长文本，触发 Supabase `check` 约束报错 | 在统一序列化出口（`entryToRow()`）集中做非空兜底与长度截断 |
 | 局部更新与焦点 | 全量 `render()` 闪烁、`requestAnimationFrame` 异步聚焦导致丢字 | 高频交互走局部 DOM 更新，聚焦与选区折叠同步执行 |
-| 移动端与弹窗交互 | 弹窗长表单按钮被挤出视口、侧栏拖动触发背景滚动 | 弹窗采用 `100dvh` 约束 + `overscroll-behavior: contain` + 底部粘性操作栏；拖拽排序时 `touch-action: none` 并锁定背景滚动 |
+| 移动端与弹窗交互 | 弹窗长表单按钮被挤出视口、侧栏拖动触发背景滚动、通配符 `overscroll-behavior: none` 阻断页面滑动 | 弹窗采用 `100dvh` 约束 + `overscroll-behavior: contain` + 底部粘性操作栏；拖拽排序时 `touch-action: none`；**严禁在 `*` 或非滚动的 `overflow: hidden` 卡片上设置 `overscroll-behavior: none`**，仅对真实滚动容器设置 `overscroll-behavior`；`touchmove` 守卫需忽略 `±2px` 首帧抖动并放行横向滚动容器与 `range` 滑块 |
 | Git 版本管理 | `git add .` / `git add -A` 误将 `android-app/.idea/`、本地密钥或缓存纳入版本库 | 提交前先跑 `git status --short` 与 `git diff --cached --check`，显式按文件暂存；严禁提交 `.env`、数据库密码、`service_role` 密钥、keystore 或个人数据备份 |
 
 ---
@@ -51,6 +51,7 @@
 | 24 | 多开分屏下将某页面移入回收站后，分屏布局未立即同步清理或跨库跳转；移动端进入知识库聚焦模式后点击左上角 `☰` 无法滑出空间导航栏 | **`trashKnowledgePage` 递归标记子树并立即执行 `sanitizeSplitNode` + `saveSplitLayout()` 坍缩空面板；`body.kb-focus-mode .sidebar.open` 显式覆盖 `transform: translateX(0)`** |
 | 25 | 多开分屏下某个面板切换页面/标签时，其他分屏面板的阅读滚动位置会重置回到顶部 | **在 `kbState.paneScrollTops` 中按 `paneId` 记录 `{ pageId, scrollTop }`，全量重绘绑定时仅在 `pageId` 一致时恢复原滚动位置** |
 | 26 | 移动端知识库正文超出屏幕两侧，且无法上下滑动 | **`.kb-blocks` / `.kb-heading-children` 网格轨道改为 `minmax(0, 1fr)`、块级补充 `min-width: 0` 与移动端卡片单列堆叠；补齐移动端 `.content` 至 `.kb-canvas-scroll` 全链路 `flex: 1; min-height: 0` 约束，避免 `touchmove` 防橡皮筋逻辑因无有效可滚动容器而拦截滑动** |
+| 27 | 移动端知识库首页在卡片区域无法上下滑动（`scrollTop` 卡在 0） | **移除 `* { overscroll-behavior: none }`，将 `overscroll-behavior: none` 收缩至 `html, body`、`.main-area`、`.kb-canvas-scroll`、`.kb-side-scroll` 等真实滚动容器；移动端 `.topbar` 补 `flex: none`；`touchmove` 防回弹守卫增加 `±2px` 抖动容差、`range` 滑块放行与横向滚动判断** |
 
 ### 2. 根本原因分析与防错规范
 
@@ -124,6 +125,17 @@
   - 在 `knowledge.js` 与 `app.js` 粘贴拦截前改用 `extractPastedLinkData(plainData, htmlData)` 识别单条合法 URL，并在浏览器附带单 `<a>` HTML（如 Edge 链接格式复制）时同步提取锚文本作为初始网页标题；`sanitizeInlineHtml` 与 `sanitizeNoteHtml` 统一委托 `sanitizeAnchorElement()` 校验并保留 `a.tz-web-link` 全部 `data-*` 元数据属性；
   - `fetchLinkMetadata` 优先走同源与官方 CORS API（如维基百科 REST Summary）及支持 CORS 的 `open.iframe.ly/api/iframely`，未取到完整网页标题或子页面仅返回站名时并发回退 `oembed` / `microlink` / `noembed` / `allorigins`；在 `parseMetaFromHtmlString` 中当 `og:title` 仅等于站名时优先取 `<title>`，并通过 `isUrlOrDomainLike` 与 `isLikelyBareIdTitle` 过滤裸域名及 URL 末段 ID（如 `BV1xx411c7mD`）；抓取失败时 `siteTitle` 留空且不写入持久化缓存（`tianzi.link-meta-cache.v2`），仅在展示层由 `getLinkDisplayLabel` 兜底显示 `deriveSiteNameFromDomain`；切换至「网页名称」或「卡片简介」时若检测到 `needsLinkTitleHydration`（无标题或仅有兜底站名），自动触发异步补抓；
   - 配合 `probeImageUrl` 预探测及 `bindGlobalBrokenImageGuard()` 文档级捕获阶段（`useCapture = true`）`error` 监听，自动清理失败图标与封面图容器，杜绝裂图；卡片异步元数据回填仅局部替换所属 `[data-kb-block]` 节点；快选条与悬停气泡在 `editingCustom === true` 时暂停自动关闭，并使用 `focus({ preventScroll: true })`。
+
+#### （10）【重点】移动端知识库首页无法上下滑动（问题 27）
+- **原因**：
+  1. `styles.css` 在全局通配符 `*` 上设置了 `overscroll-behavior: none`。在 Chromium/Blink（含 Android WebView 与移动端 Chrome/Edge）中，当带有 `overflow: hidden` 的非滚动卡片或截断文本元素（如知识库首页占满首屏的 `.kb-recent-card { overflow: hidden }`、`.kb-base-title`、`.kb-base-desc`）也拥有 `overscroll-behavior: none` 时，Blink 合成器会将其视为滚动链阻断边界（scroll-chaining boundary），把触摸滑动吞掉而不向上传递给外层的 `.kb-canvas-scroll`，导致手指落在「最近访问」卡片上滑动时完全无法滚动；
+  2. `app.js` 全局 `touchmove` 防回弹监听器若未对首帧 `±2px` 触控微抖动留出容差、未放行横向滚动容器（`overflow-x: auto`）与 `<input type="range">`，在边界状态下易提前调用 `e.preventDefault()` 锁死整次触摸手势；
+  3. 移动端 `.topbar` 缺少 `flex: none`，在非知识库长页面中可能被 `.content` 挤压收缩高度。
+- **预防与修复规范**：
+  1. **严禁在通配符 `*` 或非滚动元素（尤其是 `overflow: hidden` 卡片/文本截断容器）上写 `overscroll-behavior: none / contain`**，仅加在 `html, body` 及真实需要防穿透/防回弹的滚动容器（`.main-area`、`.kb-canvas-scroll`、`.kb-side-scroll`、弹窗主体等）；
+  2. 嵌套独立滚动视图（如 `.content` → `#kb-workspace` → `.kb-main` → `.kb-canvas-scroll`）必须维持整条 Flex 链路的 `flex: 1; min-height: 0` 与外层 `overflow: hidden`，唯一内层滚动容器显式设置 `overflow-y: auto; -webkit-overflow-scrolling: touch`，且父级固定顶栏（如 `.topbar`）显式声明 `flex: none`；
+  3. 全局 `{ passive: false }` 的 `touchmove` 拦截只做边界阻断：忽略 `±2px` 内微抖动，优先放行横向可滚容器与滑块控件，切勿无条件拦截未越界的触摸滑动；
+  4. 修改样式或脚本后务必同步递增 `index.html` 的 `?v=...` 版本号并用移动端视口 + 真实触摸事件（`Input.dispatchTouchEvent`）覆盖卡片表面区域验证。
 
 ---
 
