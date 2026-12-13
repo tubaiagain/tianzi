@@ -158,7 +158,6 @@ body.novel-fullscreen .main-area:has(#novel-workspace) .footer{max-width:none}
 .todo-inline-edit-input{font-size:12px;font-weight:600;line-height:1.5}
 .todo-inline-edit-textarea{margin-top:3px;font-size:11px;line-height:1.55;resize:vertical;min-height:42px}
 @media(max-width:760px){.todo-inline-edit-input,.todo-inline-edit-textarea{font-size:16px}}
-@media(max-width:700px){body.todo-inline-editing .mobile-note-add{display:none!important}}
 
 /* Notion-style Knowledge Base Workspace */
 .main-area:has(#kb-workspace) .content{width:100%;max-width:none;padding:0;display:flex;flex-direction:column}
