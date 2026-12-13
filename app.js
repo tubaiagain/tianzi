@@ -12,7 +12,7 @@ import {
   getActiveKbId,
   setActiveKbId,
   handleKnowledgeBack
-} from "./knowledge.js?v=account-card-3";
+} from "./knowledge.js?v=kb-read-mode-1";
 import {
   extractPastedLinkData,
   needsLinkTitleHydration,
@@ -36,6 +36,8 @@ const DEFAULT_VIEW_KEY = "tianzi.default-view.v1";
 const NAV_ORDER_KEY = "tianzi.nav-order.v1";
 const NOTE_DELETE_AFTER_CONVERT_KEY = "tianzi.note-delete-after-convert.v1";
 const TODO_LIST_SCOPE_KEY = "tianzi.todo-list-scope.v1";
+const TODO_VIEW_KEY = "tianzi.todo-view.v1";
+const TODO_TAG_FILTER_KEY = "tianzi.todo-tag-filter.v1";
 const STORAGE_KEY = "shipage.entries.v1";
 const PRE_CLOUD_KEY = `${STORAGE_KEY}.pre-cloud`;
 const MODE_KEY = "shipage.mode.v1";
@@ -86,11 +88,14 @@ let novelDialogAction = "";
 let novelDialogId = "";
 let novelFullscreen = false;
 const TODO_INBOX_ID = "inbox";
-let todoView = "all";
+const TODO_VALID_VIEWS = new Set(["all", "active", "completed", "today", "tomorrow", "next7", "overdue", "trash"]);
+let todoView = readStoredTodoView();
 let pendingStoredTodoListScope = readStoredTodoListScope();
 let todoListScope = resolveTodoListScope(pendingStoredTodoListScope);
 if (todoListScope === pendingStoredTodoListScope) pendingStoredTodoListScope = "";
-let todoTagFilterId = "";
+let pendingStoredTodoTagFilterId = readStoredTodoTagFilter();
+let todoTagFilterId = resolveTodoTagFilter(pendingStoredTodoTagFilterId, todoListScope);
+if (todoTagFilterId === pendingStoredTodoTagFilterId) pendingStoredTodoTagFilterId = "";
 let todoMode = "list";
 let todoSort = "created";
 let todoWeekOffset = 0;
@@ -103,6 +108,7 @@ let todoLabelNameCache = new Map();
 const TODO_REMINDER_KEY = "tianzi.todo-reminded.v1";
 let localPersistFrame = 0;
 let localPersistTimer = 0;
+let spaceOverlayTimer = 0;
 
 function readLocal() {
   try { const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]"); return Array.isArray(parsed) ? parsed : []; }
@@ -123,6 +129,38 @@ function persistTodoListScope(scope = todoListScope) {
   const next = String(scope || "all").trim() || "all";
   try { localStorage.setItem(TODO_LIST_SCOPE_KEY, next); } catch {}
 }
+function readStoredTodoView() {
+  try {
+    const stored = String(localStorage.getItem(TODO_VIEW_KEY) || "all").trim();
+    return TODO_VALID_VIEWS.has(stored) ? stored : "all";
+  } catch { return "all"; }
+}
+function persistTodoView(view = todoView) {
+  const next = TODO_VALID_VIEWS.has(view) ? view : "all";
+  try { localStorage.setItem(TODO_VIEW_KEY, next); } catch {}
+}
+function readStoredTodoTagFilter() {
+  try { return String(localStorage.getItem(TODO_TAG_FILTER_KEY) || "").trim(); }
+  catch { return ""; }
+}
+function isValidTodoTagFilter(tagId, scope = todoListScope) {
+  if (!tagId || tagId === "__untagged__") return true;
+  const labelScopeId = scope === "all" ? TODO_INBOX_ID : scope;
+  return entries.some((entry) => (
+    entry.kind === "todos"
+    && entry.data?.entityType === "tag"
+    && !entry.data?.trashedAt
+    && entry.data?.listId === labelScopeId
+    && entry.id === tagId
+  ));
+}
+function resolveTodoTagFilter(tagId, scope = todoListScope) {
+  return isValidTodoTagFilter(tagId, scope) ? tagId : "";
+}
+function persistTodoTagFilter(tagId = todoTagFilterId) {
+  const next = String(tagId || "").trim();
+  try { localStorage.setItem(TODO_TAG_FILTER_KEY, next); } catch {}
+}
 function syncStoredTodoListScopeAfterLoad() {
   if (pendingStoredTodoListScope) {
     if (isValidTodoListScope(pendingStoredTodoListScope)) {
@@ -133,11 +171,22 @@ function syncStoredTodoListScopeAfterLoad() {
       todoListScope = "all";
       persistTodoListScope("all");
     }
-    return;
-  }
-  if (!isValidTodoListScope(todoListScope)) {
+  } else if (!isValidTodoListScope(todoListScope)) {
     todoListScope = "all";
     persistTodoListScope("all");
+  }
+  if (pendingStoredTodoTagFilterId) {
+    if (isValidTodoTagFilter(pendingStoredTodoTagFilterId, todoListScope)) {
+      todoTagFilterId = pendingStoredTodoTagFilterId;
+      pendingStoredTodoTagFilterId = "";
+    } else if (!pendingStoredTodoListScope && (!cloud || !session || lastCloudSyncAt > 0)) {
+      pendingStoredTodoTagFilterId = "";
+      todoTagFilterId = "";
+      persistTodoTagFilter("");
+    }
+  } else if (!isValidTodoTagFilter(todoTagFilterId, todoListScope)) {
+    todoTagFilterId = "";
+    persistTodoTagFilter("");
   }
 }
 function normalizeNoteTags(tags = []) {
@@ -166,19 +215,29 @@ function flushScheduledPersist() {
   localPersistFrame = 0; localPersistTimer = 0; persistLocal();
 }
 window.addEventListener("pagehide", () => {
+  closeMobileSidebar();
   flushNotesOnExit();
   flushScheduledPersist();
 });
 window.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") {
+    closeMobileSidebar();
     syncNoteDraftsSnapshot();
   } else if (document.visibilityState === "visible") {
+    closeMobileSidebar();
     void handleAppResume();
   }
 });
+window.addEventListener("blur", () => {
+  document.body.classList.remove("kb-space-overlay-open");
+  clearTimeout(spaceOverlayTimer);
+});
 window.addEventListener("focus", () => { void handleAppResume(); });
 window.addEventListener("online", () => { void handleAppResume(true); });
-window.addEventListener("pageshow", (event) => { if (event.persisted) void handleAppResume(true); });
+window.addEventListener("pageshow", (event) => {
+  closeMobileSidebar();
+  if (event.persisted) void handleAppResume(true);
+});
 function configured() { return Boolean(SUPABASE_URL && SUPABASE_PUBLISHABLE_KEY); }
 function esc(value = "") { return String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]); }
 function safeReferenceUrl(value) { try { const url = new URL(value); return ["http:", "https:"].includes(url.protocol) ? url.href : ""; } catch { return ""; } }
@@ -764,7 +823,7 @@ function todoTaskCard(task, { draggable = false } = {}) {
   const subtasks = Array.isArray(task.data?.subtasks) ? task.data.subtasks : [];
   const checked = subtasks.filter((item) => item.completed).length;
   const due = task.data?.dueEnd || task.data?.dueStart;
-  return `<article class="todo-task${task.data?.status === "completed" ? " is-complete" : ""}${task.data?.trashedAt ? " is-trashed" : ""}" ${draggable ? `draggable="true" data-todo-drag="${esc(task.id)}"` : ""}>
+  return `<article class="todo-task${task.data?.status === "completed" ? " is-complete" : ""}${task.data?.trashedAt ? " is-trashed" : ""}" data-todo-task-id="${esc(task.id)}" ${draggable ? `draggable="true" data-todo-drag="${esc(task.id)}"` : ""}>
     ${!task.data?.trashedAt ? `<button class="todo-check" data-todo-complete="${esc(task.id)}" aria-label="${task.data?.status === "completed" ? "标为未完成" : "完成任务"}">${task.data?.status === "completed" ? "✓" : ""}</button>` : ""}
     <div class="todo-task-body"><strong>${esc(task.title)}</strong>${task.content ? `<p>${esc(task.content)}</p>` : ""}<div class="todo-task-meta"><span class="todo-task-list-name">${esc(todoListName(task.data?.listId || TODO_INBOX_ID))}</span>${task.data?.tagId && todoLabelName(task.data.tagId) ? `<span class="todo-task-tag">${esc(todoLabelName(task.data.tagId))}</span>` : ""}${due ? `<time class="${todoDateClass(task)}">◷ ${todoDateLabel(due)}</time>` : ""}</div>${subtasks.length && !task.data?.trashedAt ? `<div class="todo-subtasks">${subtasks.map((item, index) => `<button class="todo-subtask${item.completed ? " is-complete" : ""}" data-todo-subtask="${esc(task.id)}" data-subtask-index="${index}"><i>${item.completed ? "✓" : ""}</i>${esc(item.title)}</button>`).join("")}</div>` : ""}</div>
     <div class="todo-task-actions">${task.data?.trashedAt ? `<button class="todo-icon-button" data-todo-restore="${esc(task.id)}" title="恢复">↶</button><button class="todo-icon-button danger" data-todo-purge="${esc(task.id)}" title="永久删除">×</button>` : `<button class="todo-icon-button" data-todo-edit="${esc(task.id)}" title="编辑">✎</button><button class="todo-icon-button danger" data-todo-trash="${esc(task.id)}" title="快速删除，移入回收站">⌫</button>`}</div>
@@ -920,7 +979,8 @@ async function removeTodoList(id) {
   const changed = [];
   for (const task of todoTasks()) if (task.data?.listId === id) { task.data = { ...task.data, listId: TODO_INBOX_ID, tagId: "" }; task.updatedAt = new Date().toISOString(); changed.push(task); }
   todoListScope = "all"; todoTagFilterId = ""; todoView = "all";
-  pendingStoredTodoListScope = ""; persistTodoListScope("all");
+  pendingStoredTodoListScope = ""; pendingStoredTodoTagFilterId = "";
+  persistTodoListScope("all"); persistTodoTagFilter(""); persistTodoView("all");
   persistLocal(); closeModal("todo-modal"); render();
   for (const task of changed) void saveRemote(task);
   if (cloud && session) { await deleteRemote(id); for (const tag of tags) await deleteRemote(tag.id); }
@@ -931,7 +991,7 @@ async function removeTodoLabel(id) {
   if (!tag) return;
   const changed = []; entries = entries.filter((item) => item.id !== id);
   for (const task of todoTasks()) if (task.data?.tagId === id) { task.data = { ...task.data, tagId: "" }; task.updatedAt = new Date().toISOString(); changed.push(task); }
-  todoTagFilterId = ""; persistLocal(); closeModal("todo-modal"); render();
+  todoTagFilterId = ""; pendingStoredTodoTagFilterId = ""; persistTodoTagFilter(""); persistLocal(); closeModal("todo-modal"); render();
   for (const task of changed) void saveRemote(task);
   if (cloud && session) await deleteRemote(id);
   showToast("标签已删除，相关任务已取消标签");
@@ -1104,6 +1164,136 @@ document.addEventListener("click", (event) => {
       }
     });
   }
+  if (!window.__tianziTodoInlineEditBound) {
+    window.__tianziTodoInlineEditBound = true;
+    const startTodoInlineEdit = (cardEl, field = "title") => {
+      if (!cardEl || cardEl.classList.contains("is-trashed") || cardEl.dataset.inlineEditing === "true") return;
+      const taskId = cardEl.dataset.todoTaskId;
+      const task = entries.find((item) => item.id === taskId && item.kind === "todos" && !item.data?.trashedAt);
+      if (!task) return;
+      const bodyEl = cardEl.querySelector(".todo-task-body");
+      if (!bodyEl) return;
+      const isContent = field === "content";
+      const targetEl = isContent ? bodyEl.querySelector(":scope > p") : bodyEl.querySelector(":scope > strong");
+      if (!targetEl) return;
+      cardEl.dataset.inlineEditing = "true";
+      const wasDraggable = cardEl.getAttribute("draggable") === "true";
+      if (wasDraggable) cardEl.setAttribute("draggable", "false");
+      const editor = document.createElement(isContent ? "textarea" : "input");
+      editor.className = isContent ? "todo-inline-edit-textarea" : "todo-inline-edit-input";
+      if (!isContent) {
+        editor.type = "text";
+        editor.maxLength = 120;
+        editor.value = task.title || "";
+        editor.setAttribute("aria-label", "修改待办标题");
+      } else {
+        editor.maxLength = 4000;
+        editor.rows = Math.max(2, Math.min(6, String(task.content || "").split("\n").length));
+        editor.value = task.content || "";
+        editor.setAttribute("aria-label", "修改待办备注");
+      }
+      targetEl.replaceWith(editor);
+      editor.focus({ preventScroll: true });
+      if (typeof editor.setSelectionRange === "function") {
+        const len = editor.value.length;
+        editor.setSelectionRange(len, len);
+      }
+      let finished = false;
+      const finish = (commit) => {
+        if (finished) return;
+        finished = true;
+        delete cardEl.dataset.inlineEditing;
+        if (wasDraggable) cardEl.setAttribute("draggable", "true");
+        const raw = editor.value.trim();
+        const nextVal = isContent ? raw : (raw ? raw.slice(0, 120) : (task.title || ""));
+        const prevVal = isContent ? (task.content || "") : (task.title || "");
+        const changed = commit && nextVal !== prevVal && (isContent || Boolean(nextVal));
+        if (changed) {
+          if (isContent) task.content = nextVal;
+          else task.title = nextVal;
+          task.updatedAt = new Date().toISOString();
+          void saveTodoEntry(task, { renderBoard: false });
+          if (searchQuery) {
+            render();
+            return;
+          }
+          updateCounts();
+        }
+        const finalVal = changed ? nextVal : prevVal;
+        if (isContent && !finalVal) {
+          editor.remove();
+          return;
+        }
+        const restored = document.createElement(isContent ? "p" : "strong");
+        restored.textContent = finalVal;
+        editor.replaceWith(restored);
+      };
+      editor.addEventListener("blur", () => finish(true));
+      editor.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          finish(false);
+        } else if (event.key === "Enter" && !event.isComposing && (!isContent || event.ctrlKey || event.metaKey)) {
+          event.preventDefault();
+          event.stopPropagation();
+          finish(true);
+        }
+      });
+      editor.addEventListener("click", (event) => event.stopPropagation());
+      editor.addEventListener("dblclick", (event) => event.stopPropagation());
+    };
+    const isTodoEditIgnoredTarget = (target) => Boolean(
+      target?.closest?.("button, a, input, textarea, select, .todo-check, .todo-subtask, .todo-task-actions")
+    );
+    document.addEventListener("dblclick", (event) => {
+      const card = event.target?.closest?.("#todo .todo-task[data-todo-task-id]");
+      if (!card || isTodoEditIgnoredTarget(event.target)) return;
+      const field = event.target.closest(".todo-task-body > p") ? "content" : "title";
+      startTodoInlineEdit(card, field);
+    });
+    let lastTodoTapAt = 0;
+    let lastTodoTapCardId = "";
+    let lastTodoTapX = 0;
+    let lastTodoTapY = 0;
+    let todoTouchStart = null;
+    document.addEventListener("touchstart", (event) => {
+      const card = event.target?.closest?.("#todo .todo-task[data-todo-task-id]");
+      if (!card || event.touches.length !== 1 || isTodoEditIgnoredTarget(event.target)) {
+        todoTouchStart = null;
+        return;
+      }
+      todoTouchStart = { x: event.touches[0].clientX, y: event.touches[0].clientY, cardId: card.dataset.todoTaskId };
+    }, { passive: true });
+    document.addEventListener("touchend", (event) => {
+      if (!todoTouchStart || event.changedTouches.length !== 1) {
+        todoTouchStart = null;
+        return;
+      }
+      const t = event.changedTouches[0];
+      const moved = Math.hypot(t.clientX - todoTouchStart.x, t.clientY - todoTouchStart.y);
+      const startCardId = todoTouchStart.cardId;
+      todoTouchStart = null;
+      const card = event.target?.closest?.("#todo .todo-task[data-todo-task-id]");
+      if (moved > 12 || !card || card.dataset.todoTaskId !== startCardId || isTodoEditIgnoredTarget(event.target)) {
+        lastTodoTapAt = 0;
+        return;
+      }
+      const now = Date.now();
+      if (now - lastTodoTapAt <= 320 && lastTodoTapCardId === startCardId && Math.hypot(t.clientX - lastTodoTapX, t.clientY - lastTodoTapY) <= 28) {
+        lastTodoTapAt = 0;
+        lastTodoTapCardId = "";
+        if (event.cancelable) event.preventDefault();
+        const field = event.target.closest(".todo-task-body > p") ? "content" : "title";
+        startTodoInlineEdit(card, field);
+      } else {
+        lastTodoTapAt = now;
+        lastTodoTapCardId = startCardId;
+        lastTodoTapX = t.clientX;
+        lastTodoTapY = t.clientY;
+      }
+    });
+  }
   const quick = document.querySelector("#todo-quick-form"); if (!quick) return;
   document.querySelectorAll("[data-todo-view-menu-toggle]").forEach((el) => el.addEventListener("click", (event) => {
     event.stopPropagation();
@@ -1118,9 +1308,9 @@ document.addEventListener("click", (event) => {
   document.querySelectorAll("[data-todo-list-edit]").forEach((el) => el.addEventListener("click", (event) => { event.stopPropagation(); openTodoDialog("list", el.dataset.todoListEdit); }));
   document.querySelectorAll("[data-todo-label-add]").forEach((el) => el.addEventListener("click", () => { closeTodoViewMenu(); openTodoDialog("tag"); }));
   document.querySelectorAll("[data-todo-label-edit]").forEach((el) => el.addEventListener("click", (event) => { event.stopPropagation(); closeTodoViewMenu(); openTodoDialog("tag", el.dataset.todoLabelEdit); }));
-  document.querySelectorAll("[data-todo-view]").forEach((el) => el.addEventListener("click", () => { todoView = el.dataset.todoView; closeTodoViewMenu(); render(); }));
-  document.querySelectorAll("[data-todo-tag]").forEach((el) => el.addEventListener("click", () => { const nextTag = el.dataset.todoTag || ""; todoTagFilterId = todoTagFilterId === nextTag ? "" : nextTag; closeTodoViewMenu(); render(); }));
-  document.querySelectorAll("[data-todo-list-scope]").forEach((el) => el.addEventListener("change", () => { todoListScope = el.value; pendingStoredTodoListScope = ""; persistTodoListScope(todoListScope); todoTagFilterId = ""; render(); }));
+  document.querySelectorAll("[data-todo-view]").forEach((el) => el.addEventListener("click", () => { todoView = el.dataset.todoView; persistTodoView(todoView); closeTodoViewMenu(); render(); }));
+  document.querySelectorAll("[data-todo-tag]").forEach((el) => el.addEventListener("click", () => { const nextTag = el.dataset.todoTag || ""; todoTagFilterId = todoTagFilterId === nextTag ? "" : nextTag; pendingStoredTodoTagFilterId = ""; persistTodoTagFilter(todoTagFilterId); closeTodoViewMenu(); render(); }));
+  document.querySelectorAll("[data-todo-list-scope]").forEach((el) => el.addEventListener("change", () => { todoListScope = el.value; pendingStoredTodoListScope = ""; persistTodoListScope(todoListScope); todoTagFilterId = ""; pendingStoredTodoTagFilterId = ""; persistTodoTagFilter(""); render(); }));
   document.querySelectorAll("[data-todo-mode]").forEach((el) => el.addEventListener("click", () => { todoMode = el.dataset.todoMode; render(); }));
   document.querySelectorAll("[data-todo-sort]").forEach((el) => el.addEventListener("change", () => { todoSort = el.value; render(); }));
   document.querySelectorAll("[data-todo-week]").forEach((el) => el.addEventListener("click", () => { todoWeekOffset += Number(el.dataset.todoWeek); render(); }));
@@ -1156,14 +1346,14 @@ document.addEventListener("click", (event) => {
           const title = String(values.get("title") || "").trim();
           const entry = { id: old?.id || crypto.randomUUID(), kind: "todos", title: title.slice(0, 120), content: "", tags: [], data: { entityType: "list", icon: String(values.get("icon") || "•").trim().slice(0, 2) || "•", color: /^#[0-9a-f]{6}$/i.test(values.get("color")) ? values.get("color") : "#6f8b72" }, createdAt: old?.createdAt || now, updatedAt: now };
           todoDialogSubmitted = true;
-          await saveTodoEntry(entry, { renderBoard: false }); todoListScope = entry.id; pendingStoredTodoListScope = ""; persistTodoListScope(todoListScope); todoTagFilterId = ""; todoView = "all"; showToast(old ? "清单已更新" : "清单已创建");
+          await saveTodoEntry(entry, { renderBoard: false }); todoListScope = entry.id; pendingStoredTodoListScope = ""; persistTodoListScope(todoListScope); todoTagFilterId = ""; pendingStoredTodoTagFilterId = ""; persistTodoTagFilter(""); todoView = "all"; persistTodoView("all"); showToast(old ? "清单已更新" : "清单已创建");
         } else if (todoDialogAction === "tag") {
           const title = String(values.get("title") || "").trim(); const listId = old?.data?.listId || (todoListScope === "all" ? TODO_INBOX_ID : todoListScope);
           const duplicate = todoLabels(listId).find((tag) => tag.title.toLocaleLowerCase() === title.toLocaleLowerCase() && tag.id !== old?.id);
           if (duplicate) { showToast("这个清单下已有同名标签"); return; }
           const entry = { id: old?.id || crypto.randomUUID(), kind: "todos", title: title.slice(0, 40), content: "", tags: [], data: { entityType: "tag", listId }, createdAt: old?.createdAt || now, updatedAt: now };
           todoDialogSubmitted = true;
-          await saveTodoEntry(entry, { renderBoard: false }); todoTagFilterId = entry.id; showToast(old ? "标签已更新" : "标签已创建");
+          await saveTodoEntry(entry, { renderBoard: false }); todoTagFilterId = entry.id; pendingStoredTodoTagFilterId = ""; persistTodoTagFilter(todoTagFilterId); showToast(old ? "标签已更新" : "标签已创建");
         } else {
           const title = String(values.get("title") || "").trim(); const previous = Array.isArray(old?.data?.subtasks) ? old.data.subtasks : [];
           const subtasks = String(values.get("subtasks") || "").split(/\r?\n/).map((text) => text.trim()).filter(Boolean).map((text) => previous.find((item) => item.title === text) || { id: crypto.randomUUID(), title: text.slice(0, 160), completed: false });
@@ -1794,9 +1984,16 @@ function ensureDraftTagAvailable() {
   persistNoteTagsLocal();
   void saveNoteTagsRemote();
 }
+function isPrimarySidebarOpen() {
+  return Boolean(
+    document.querySelector("#sidebar")?.classList.contains("open")
+    || document.body.classList.contains("kb-space-overlay-open")
+  );
+}
 function closeMobileSidebar() {
+  clearTimeout(spaceOverlayTimer);
   document.querySelector("#sidebar")?.classList.remove("open");
-  document.body.classList.remove("sidebar-open");
+  document.body.classList.remove("sidebar-open", "kb-space-overlay-open");
 }
 function showModal(id) { document.getElementById(id).hidden = false; }
 function closeModal(id) {
@@ -2618,9 +2815,14 @@ document.querySelectorAll("[data-close]").forEach((el) => el.addEventListener("c
 document.querySelectorAll(".modal-backdrop").forEach((el) => el.addEventListener("click", (event) => { if (event.target === el) closeModal(el.id); }));
 const sidebarEl = document.querySelector("#sidebar");
 const mobileMenuButton = document.querySelector("#mobile-menu");
+const edgeHotzoneEl = document.querySelector("#app-edge-hotzone");
 mobileMenuButton.addEventListener("click", () => {
-  const isOpen = sidebarEl.classList.toggle("open");
-  document.body.classList.toggle("sidebar-open", isOpen);
+  if (isPrimarySidebarOpen()) {
+    closeMobileSidebar();
+    return;
+  }
+  sidebarEl.classList.add("open");
+  document.body.classList.add("sidebar-open");
 });
 document.querySelector(".brand")?.addEventListener("click", (event) => { event.preventDefault(); setView("home"); });
 let noteCollapseResizeRaf = 0;
@@ -2631,14 +2833,35 @@ window.addEventListener("resize", () => {
     document.querySelectorAll("[data-note-card]").forEach(updateNoteCardCollapse);
   });
 });
+function shouldDismissSidebarForTarget(target) {
+  if (!isPrimarySidebarOpen()) return false;
+  if (!target || target.closest?.(".modal-backdrop")) return false;
+  if (sidebarEl?.contains(target) || mobileMenuButton?.contains(target) || edgeHotzoneEl?.contains(target)) return false;
+  return true;
+}
+document.addEventListener("click", (event) => {
+  if (shouldDismissSidebarForTarget(event.target)) closeMobileSidebar();
+}, true);
+let sidebarTouchTap = null;
+document.addEventListener("pointerdown", (event) => {
+  if (event.pointerType !== "touch" || !shouldDismissSidebarForTarget(event.target)) {
+    sidebarTouchTap = null;
+    return;
+  }
+  sidebarTouchTap = { x: event.clientX, y: event.clientY };
+}, true);
+document.addEventListener("pointerup", (event) => {
+  if (!sidebarTouchTap || event.pointerType !== "touch") return;
+  const tap = sidebarTouchTap;
+  sidebarTouchTap = null;
+  if (Math.hypot(event.clientX - tap.x, event.clientY - tap.y) <= 10 && shouldDismissSidebarForTarget(event.target)) {
+    closeMobileSidebar();
+  }
+}, true);
 document.addEventListener("click", (event) => {
   if (!event.target.closest(".note-menu-wrap")) closeAllNoteMenus();
   if (!event.target.closest("#mobile-topbar-menu-wrap")) closeMobileTopbarMenu();
   if (!event.target.closest(".topbar")) document.querySelector(".topbar")?.classList.remove("search-open");
-  if (!sidebarEl.classList.contains("open")) return;
-  if (event.target.closest(".modal-backdrop")) return;
-  if (sidebarEl.contains(event.target) || mobileMenuButton.contains(event.target)) return;
-  closeMobileSidebar();
 });
 function exportBackupFile() {
   const preCloudEntries = JSON.parse(localStorage.getItem(PRE_CLOUD_KEY) || "[]");
@@ -2749,7 +2972,8 @@ async function syncCloudEntries({ silent = false, includeTags = false } = {}) {
     const inlineNoteTyping = Boolean(document.activeElement?.closest?.("#inline-note-form"));
     const todoModalOpen = Boolean(!document.getElementById("todo-modal")?.hidden);
     const todoQuickTyping = Boolean(document.activeElement?.closest?.("#todo-quick-form"));
-    if ((JSON.stringify(entries) !== prevSnapshot || !silent) && !(silent && (kbTyping || noteModalOpen || inlineNoteTyping || todoModalOpen || todoQuickTyping))) render();
+    const todoInlineEditing = Boolean(document.activeElement?.closest?.("#todo .todo-inline-edit-input, #todo .todo-inline-edit-textarea"));
+    if ((JSON.stringify(entries) !== prevSnapshot || !silent) && !(silent && (kbTyping || noteModalOpen || inlineNoteTyping || todoModalOpen || todoQuickTyping || todoInlineEditing))) render();
     setSyncLabel("已同步");
     return true;
   })().finally(() => {
@@ -2813,7 +3037,7 @@ document.querySelector("#auth-form").addEventListener("submit", async (event) =>
   if (error) { document.querySelector("#auth-error").textContent = error.message; return; }
   await activateSession(data.session); closeModal("auth-modal"); showToast("已连接云端，内容同步完成");
 });
-document.querySelector("#signout-button").addEventListener("click", async () => { if (!cloud) return; await cloud.auth.signOut(); session = null; entries = []; inlineNoteDraft = ""; inlineNoteTags = []; activeModalNoteState = null; todoListScope = "all"; pendingStoredTodoListScope = ""; localStorage.removeItem(STORAGE_KEY); localStorage.removeItem(NOTE_DRAFT_KEY); localStorage.removeItem(NOTE_PENDING_SYNC_KEY); localStorage.removeItem(TODO_LIST_SCOPE_KEY); localStorage.setItem(MODE_KEY, "local"); render(); authUi(); closeModal("auth-modal"); showToast("已退出云端账号"); });
+document.querySelector("#signout-button").addEventListener("click", async () => { if (!cloud) return; await cloud.auth.signOut(); session = null; entries = []; inlineNoteDraft = ""; inlineNoteTags = []; activeModalNoteState = null; todoListScope = "all"; pendingStoredTodoListScope = ""; todoView = "all"; todoTagFilterId = ""; pendingStoredTodoTagFilterId = ""; localStorage.removeItem(STORAGE_KEY); localStorage.removeItem(NOTE_DRAFT_KEY); localStorage.removeItem(NOTE_PENDING_SYNC_KEY); localStorage.removeItem(TODO_LIST_SCOPE_KEY); localStorage.removeItem(TODO_VIEW_KEY); localStorage.removeItem(TODO_TAG_FILTER_KEY); localStorage.setItem(MODE_KEY, "local"); render(); authUi(); closeModal("auth-modal"); showToast("已退出云端账号"); });
 document.querySelector("#password-change-button").addEventListener("click", () => { document.querySelector("#password-form").reset(); document.querySelector("#password-error").textContent = ""; showModal("password-modal"); });
 document.querySelector("#forgot-password").addEventListener("click", async () => {
   const email = document.querySelector("#auth-form").elements.email.value.trim();
@@ -2994,10 +3218,15 @@ document.querySelector("#settings-clear-cache").addEventListener("click", async 
   localStorage.removeItem(NOTE_TAGS_KEY);
   localStorage.removeItem(NOTE_DRAFT_KEY);
   localStorage.removeItem(TODO_LIST_SCOPE_KEY);
+  localStorage.removeItem(TODO_VIEW_KEY);
+  localStorage.removeItem(TODO_TAG_FILTER_KEY);
   entries = [];
   noteTags = [...DEFAULT_NOTE_TAGS];
   todoListScope = "all";
   pendingStoredTodoListScope = "";
+  todoView = "all";
+  todoTagFilterId = "";
+  pendingStoredTodoTagFilterId = "";
   render();
   showToast("本地缓存已清理");
 });
@@ -3021,11 +3250,21 @@ setKnowledgeContext({
 
 const edgeHotzone = document.querySelector("#app-edge-hotzone");
 const primarySidebar = document.querySelector("#sidebar");
-let spaceOverlayTimer = 0;
+const canUseEdgeHotzone = () => (
+  document.body.classList.contains("kb-focus-mode")
+  && !window.matchMedia("(max-width: 700px), (hover: none)").matches
+);
 edgeHotzone?.addEventListener("mouseenter", () => {
-  if (!document.body.classList.contains("kb-focus-mode")) return;
+  if (!canUseEdgeHotzone()) return;
   clearTimeout(spaceOverlayTimer);
   document.body.classList.add("kb-space-overlay-open");
+});
+edgeHotzone?.addEventListener("mouseleave", () => {
+  if (!document.body.classList.contains("kb-focus-mode")) return;
+  clearTimeout(spaceOverlayTimer);
+  spaceOverlayTimer = setTimeout(() => {
+    document.body.classList.remove("kb-space-overlay-open");
+  }, 160);
 });
 primarySidebar?.addEventListener("mouseenter", () => {
   clearTimeout(spaceOverlayTimer);
@@ -3036,6 +3275,11 @@ primarySidebar?.addEventListener("mouseleave", () => {
   spaceOverlayTimer = setTimeout(() => {
     document.body.classList.remove("kb-space-overlay-open");
   }, 160);
+});
+document.addEventListener("mouseleave", () => {
+  if (!document.body.classList.contains("kb-focus-mode")) return;
+  clearTimeout(spaceOverlayTimer);
+  document.body.classList.remove("kb-space-overlay-open");
 });
 
 // 移动端取消触底/触顶橡皮筋回弹动画（兼顾 iOS Safari 与 Android WebView）
@@ -3077,7 +3321,7 @@ document.addEventListener("touchmove", (e) => {
 }, { passive: false });
 
 function handleAppBack() {
-  if (sidebarEl?.classList.contains("open")) {
+  if (isPrimarySidebarOpen()) {
     closeMobileSidebar();
     return true;
   }

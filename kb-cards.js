@@ -147,23 +147,24 @@ function renderInfoQuickBar(card) {
 
 function renderSingleCardMarkup(card, ctx = {}) {
   const style = normalizeCardStyle(card.cardStyle || "info");
+  const isReadMode = Boolean(ctx.readMode);
   const linked = card.linkedEntryId ? ctx.resolveLinked?.(card.linkedEntryId) : null;
   const webLink = !linked && card.webLink?.url ? card.webLink : null;
   const webDomain = webLink ? (extractDomain(webLink.url) || webLink.url) : "";
   const title = linked?.title || card.title || (webLink ? (webLink.siteTitle || deriveSiteNameFromDomain(webLink.url)) : "未命名卡片");
   const summary = linked?.summary ?? card.summary ?? (webLink ? (webLink.description || "") : "");
   const coverUrl = safeMediaUrl(linked?.coverUrl || card.coverUrl || webLink?.coverImage || "");
-  const isSelected = ctx.selectedCardId === card.id;
+  const isSelected = !isReadMode && ctx.selectedCardId === card.id;
   const selClass = isSelected ? " is-selected" : "";
   const sizeStyle = `${card.cardWidth ? `width:${Number(card.cardWidth)}px;max-width:100%;` : ""}${card.cardHeight ? `min-height:${Number(card.cardHeight)}px;` : ""}`;
-  const toolbar = renderCardToolbar(card.id, style, card);
-  const handles = renderResizeHandles(card.id);
+  const toolbar = isReadMode ? "" : renderCardToolbar(card.id, style, card);
+  const handles = isReadMode ? "" : renderResizeHandles(card.id);
 
   if (style === "info") {
     const tone = NOTE_CARD_TONES[card.noteTone] || NOTE_CARD_TONES.green;
     const showIcon = card.showIcon !== false;
     const showTitle = card.showTitle !== false;
-    const isStatic = Boolean(linked || webLink);
+    const isStatic = Boolean(linked || webLink || isReadMode);
     const titleHtml = isStatic ? esc(title) : (card.titleHtml ?? (card.title ? esc(card.title) : ""));
     const bodyHtml = webLink
       ? esc(summary || webLink.url)
@@ -193,7 +194,7 @@ function renderSingleCardMarkup(card, ctx = {}) {
       : (webLink ? `<div class="kb-info-crumb kb-info-web-domain" contenteditable="false">${esc(webDomain)}</div>` : "");
     return `<div class="kb-card-unit kb-card-info kb-info-side-${mediaSide}${webLink ? " kb-card-web-link" : ""}${selClass}" data-kb-card-id="${esc(card.id)}" ${webLink ? `data-kb-web-url="${esc(webLink.url)}"` : ""} style="${sizeStyle}background:${tone.bg};border-color:${tone.border};color:${tone.ink}" contenteditable="false">
       ${toolbar}
-      ${renderInfoQuickBar(card)}
+      ${isReadMode ? "" : renderInfoQuickBar(card)}
       ${handles}
       <div class="kb-info-layout">
         ${mediaSide === "left" ? mediaHtml : ""}
@@ -254,23 +255,23 @@ function renderSingleCardMarkup(card, ctx = {}) {
     const maskedPwd = passwordVal ? "•".repeat(Math.min(12, Math.max(6, passwordVal.length))) : "";
     return `<div class="kb-card-unit kb-card-account${selClass}" data-kb-card-id="${esc(card.id)}" style="${sizeStyle}background:${tone.bg};border-color:${tone.border};color:${tone.ink}" contenteditable="false">
       ${toolbar}
-      <div class="kb-info-quickbar" contenteditable="false"><div class="kb-info-qb-tones">${renderToneDots(card, "white")}</div></div>
+      ${isReadMode ? "" : `<div class="kb-info-quickbar" contenteditable="false"><div class="kb-info-qb-tones">${renderToneDots(card, "white")}</div></div>`}
       ${handles}
       <div class="kb-account-head">
         <span class="kb-account-icon">${esc(card.icon || "🔐")}</span>
-        <div class="kb-card-editable kb-account-title" contenteditable="true" data-kb-card-editable="${esc(card.id)}" data-field="title" data-placeholder="输入账号名称…">${esc(card.title || "")}</div>
+        <div class="kb-card-editable kb-account-title" contenteditable="${isReadMode ? "false" : "true"}" data-kb-card-editable="${esc(card.id)}" data-field="title" data-placeholder="输入账号名称…">${esc(card.title || "")}</div>
       </div>
       <div class="kb-account-rows">
         <div class="kb-account-row">
           <span class="kb-account-label">账号</span>
-          <div class="kb-card-editable kb-account-value" contenteditable="true" data-kb-card-editable="${esc(card.id)}" data-field="account" data-placeholder="点击输入账号">${esc(accountVal)}</div>
+          <div class="kb-card-editable kb-account-value" contenteditable="${isReadMode ? "false" : "true"}" data-kb-card-editable="${esc(card.id)}" data-field="account" data-placeholder="点击输入账号">${esc(accountVal)}</div>
           <div class="kb-account-actions">
             <button type="button" class="kb-account-copy-btn" data-kb-account-copy="account" data-kb-account-label="账号" data-kb-card-id="${esc(card.id)}">点击复制</button>
           </div>
         </div>
         <div class="kb-account-row">
           <span class="kb-account-label">密码</span>
-          <div class="kb-card-editable kb-account-value is-secret" contenteditable="true" data-kb-card-editable="${esc(card.id)}" data-field="password" data-placeholder="点击输入密码" data-kb-secret-val="${esc(passwordVal)}" data-kb-secret-masked="${passwordVal ? "1" : "0"}">${esc(maskedPwd)}</div>
+          <div class="kb-card-editable kb-account-value is-secret" contenteditable="${isReadMode ? "false" : "true"}" data-kb-card-editable="${esc(card.id)}" data-field="password" data-placeholder="点击输入密码" data-kb-secret-val="${esc(passwordVal)}" data-kb-secret-masked="${passwordVal ? "1" : "0"}">${esc(maskedPwd)}</div>
           <div class="kb-account-actions">
             <button type="button" class="kb-account-eye" data-kb-account-eye aria-label="显示或隐藏密码" title="显示/隐藏密码"${passwordVal ? "" : " hidden"}>👁</button>
             <button type="button" class="kb-account-copy-btn" data-kb-account-copy="password" data-kb-account-label="密码" data-kb-card-id="${esc(card.id)}">点击复制</button>
@@ -278,10 +279,10 @@ function renderSingleCardMarkup(card, ctx = {}) {
         </div>
         ${card.hideSummary ? "" : `<div class="kb-account-row">
           <span class="kb-account-label">简介</span>
-          <div class="kb-card-editable kb-account-value" contenteditable="true" data-kb-card-editable="${esc(card.id)}" data-field="summary" data-placeholder="点击输入简介">${esc(summaryVal)}</div>
-          <div class="kb-account-actions">
+          <div class="kb-card-editable kb-account-value" contenteditable="${isReadMode ? "false" : "true"}" data-kb-card-editable="${esc(card.id)}" data-field="summary" data-placeholder="点击输入简介">${esc(summaryVal)}</div>
+          ${isReadMode ? "" : `<div class="kb-account-actions">
             <button type="button" class="kb-account-del-btn" data-kb-account-del-summary="${esc(card.id)}" title="删除简介行" aria-label="删除简介行">删除</button>
-          </div>
+          </div>`}
         </div>`}
       </div>
     </div>`;
@@ -324,7 +325,7 @@ export function renderCardBlockMarkup(block, ctx = {}) {
     return `<div class="kb-card-row" data-kb-card-row="${esc(block.id)}" style="grid-template-columns:${templateParts.join(" ")}" contenteditable="false">
       ${cols.map((col, idx) => `
         <div class="kb-card-col" data-kb-card-col="${idx}">${renderSingleCardMarkup(col, ctx)}</div>
-        ${idx < cols.length - 1 ? `<div class="kb-card-col-resizer" data-kb-card-resizer="${esc(block.id)}" data-col-idx="${idx}" title="拖拽调整列宽比例"></div>` : ""}
+        ${idx < cols.length - 1 && !ctx.readMode ? `<div class="kb-card-col-resizer" data-kb-card-resizer="${esc(block.id)}" data-col-idx="${idx}" title="拖拽调整列宽比例"></div>` : ""}
       `).join("")}
     </div>`;
   }

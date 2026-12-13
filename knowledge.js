@@ -25,7 +25,7 @@ import {
   createWebLinkInfoCard,
   renderCardBlockMarkup,
   openCardEditorPopover
-} from "./kb-cards.js?v=account-card-3";
+} from "./kb-cards.js?v=kb-read-mode-1";
 import {
   extractPastedLinkData,
   extractDomain,
@@ -80,6 +80,7 @@ const kbState = {
   homeSearchQuery: "",
   selectedTag: "",
   mobileTab: "editor", // "tree" | "editor"
+  readMode: false,
   collapsedNodes: new Set(),
   favoritesOpen: true,
   backlinksOpen: false,
@@ -105,6 +106,10 @@ const kbState = {
   selectedCardId: "",
   internalClipboard: null // { html, text, ts } Edge/浏览器剪贴板兜底
 };
+
+function isKbMobileViewport() {
+  return typeof window !== "undefined" && Boolean(window.matchMedia?.("(max-width: 700px)")?.matches);
+}
 
 function makePaneNode(tabs = [], activeTabId = "") {
   const cleanTabs = [...new Set(tabs.filter(Boolean))];
@@ -381,10 +386,12 @@ function expandAncestorsForPage(pageId) {
   }
 }
 
-function openPageInPane(pageId, { paneId = kbState.activePaneId, newTab = false, splitRight = false } = {}) {
+function openPageInPane(pageId, { paneId = kbState.activePaneId, newTab = false, splitRight = false, enterEditMode = false } = {}) {
   if (!findPage(pageId)) return;
   expandAncestorsForPage(pageId);
   ensureSplitLayout();
+  if (enterEditMode) kbState.readMode = false;
+  else if (isKbMobileViewport()) kbState.readMode = true;
   if (splitRight) {
     const panes = collectPanes(kbState.layout);
     const current = findPane(paneId) || panes[0];
@@ -852,6 +859,7 @@ export function handleKnowledgeBack() {
   setActiveKbId(null);
   kbState.selectedTag = "";
   kbState.mobileTab = "editor";
+  kbState.readMode = false;
   kbCtx.render();
   return true;
 }
@@ -934,7 +942,7 @@ export async function createKnowledgePage({ parentId = "", title = "无标题页
   kbState.showHome = false;
   kbCtx.markPendingSync?.(entry.id);
   kbCtx.persistLocal();
-  openPageInPane(entry.id, { newTab });
+  openPageInPane(entry.id, { newTab, enterEditMode: Boolean(focusTitle) });
   const snapshot = JSON.parse(JSON.stringify(entry));
   kbSaveQueue = kbSaveQueue.then(() => kbCtx.saveRemote(snapshot)).catch(() => false);
   if (focusTitle) {
@@ -1225,12 +1233,15 @@ function renderBlockMarkup(block, index, blocks, hiddenCount = 0) {
     toggle: "折叠标题…",
     paragraph: ""
   };
+  const isReadMode = Boolean(kbState.readMode);
+  const editableAttr = isReadMode ? "false" : "true";
   let body = "";
   if (block.type === "card" || block.type === "cardRow" || block.type === "callout") {
     const cardBlock = block.type === "callout"
       ? { ...createCardData("info", { id: block.id, icon: block.emoji || "💡", showIcon: true, showTitle: false, bodyHtml: block.html || "", summary: block.text || "" }), type: "card" }
       : block;
     body = renderCardBlockMarkup(cardBlock, {
+      readMode: isReadMode,
       selectedCardId: kbState.selectedCardId,
       resolveLinked: (entryId) => {
         const entry = kbCtx.getEntries().find((e) => e.id === entryId && !e.data?.trashedAt);
@@ -1265,19 +1276,19 @@ function renderBlockMarkup(block, index, blocks, hiddenCount = 0) {
   } else if (block.type === "code") {
     body = `<div class="kb-code-block">
       <div class="kb-code-head" contenteditable="false">
-        <select class="kb-code-lang" data-kb-code-lang="${esc(block.id)}" aria-label="代码语言">
+        <select class="kb-code-lang" data-kb-code-lang="${esc(block.id)}" aria-label="代码语言"${isReadMode ? " disabled" : ""}>
           ${["text", "javascript", "typescript", "python", "html", "css", "sql", "json", "bash"].map((l) => `<option value="${l}"${block.lang === l ? " selected" : ""}>${l}</option>`).join("")}
         </select>
         <button type="button" class="kb-code-copy" data-kb-code-copy="${esc(block.id)}">复制</button>
       </div>
-      <textarea class="kb-code-input" data-kb-code-input="${esc(block.id)}" rows="${Math.max(2, (block.text || "").split("\n").length)}" placeholder="输入代码…">${esc(block.text || "")}</textarea>
+      <textarea class="kb-code-input" data-kb-code-input="${esc(block.id)}" rows="${Math.max(2, (block.text || "").split("\n").length)}" placeholder="输入代码…"${isReadMode ? " readonly" : ""}>${esc(block.text || "")}</textarea>
     </div>`;
   } else if (block.type === "table") {
     const rows = Array.isArray(block.rows) && block.rows.length ? block.rows : [["列 1", "列 2"], ["", ""]];
     body = `<div class="kb-table-wrap">
       <table class="kb-table">
         <tbody>
-          ${rows.map((row, rIdx) => `<tr>${row.map((cell, cIdx) => `<td contenteditable="true" class="${rIdx === 0 ? "is-header" : ""}" data-kb-cell="${esc(block.id)}" data-row="${rIdx}" data-col="${cIdx}">${esc(cell)}</td>`).join("")}</tr>`).join("")}
+          ${rows.map((row, rIdx) => `<tr>${row.map((cell, cIdx) => `<td contenteditable="${editableAttr}" class="${rIdx === 0 ? "is-header" : ""}" data-kb-cell="${esc(block.id)}" data-row="${rIdx}" data-col="${cIdx}">${esc(cell)}</td>`).join("")}</tr>`).join("")}
         </tbody>
       </table>
       <div class="kb-table-controls" contenteditable="false">
@@ -1289,13 +1300,13 @@ function renderBlockMarkup(block, index, blocks, hiddenCount = 0) {
     </div>`;
   } else if (block.type === "image") {
     body = `<div class="kb-image-block">
-      ${block.url ? `<img src="${esc(block.url)}" alt="${esc(block.text || "图片")}" loading="lazy" />` : `<div class="kb-image-empty"><input type="url" class="kb-image-url-input" data-kb-image-url="${esc(block.id)}" placeholder="粘贴图片链接 (https://...) 或直接在编辑器粘贴截图" /><button type="button" class="button quiet" data-kb-image-apply="${esc(block.id)}">嵌入</button></div>`}
-      ${block.url ? `<input type="text" class="kb-image-caption" data-kb-image-caption="${esc(block.id)}" value="${esc(block.text || "")}" placeholder="添加图片说明（可选）" />` : ""}
+      ${block.url ? `<img src="${esc(block.url)}" alt="${esc(block.text || "图片")}" loading="lazy" />` : `<div class="kb-image-empty"><input type="url" class="kb-image-url-input" data-kb-image-url="${esc(block.id)}" placeholder="粘贴图片链接 (https://...) 或直接在编辑器粘贴截图"${isReadMode ? " readonly" : ""} /><button type="button" class="button quiet" data-kb-image-apply="${esc(block.id)}">嵌入</button></div>`}
+      ${block.url ? `<input type="text" class="kb-image-caption" data-kb-image-caption="${esc(block.id)}" value="${esc(block.text || "")}" placeholder="${isReadMode ? "" : "添加图片说明（可选）"}"${isReadMode ? " readonly" : ""} />` : ""}
     </div>`;
   } else if (block.type === "todo") {
     body = `<div class="kb-todo-row${block.checked ? " is-checked" : ""}">
       <button type="button" class="kb-todo-check" contenteditable="false" data-kb-todo-toggle="${esc(block.id)}" aria-label="完成待办">${block.checked ? "✓" : ""}</button>
-      <div class="kb-editable" contenteditable="true" data-kb-editable="${esc(block.id)}" data-placeholder="${placeholderMap.paragraph}">${block.html || ""}</div>
+      <div class="kb-editable" contenteditable="${editableAttr}" data-kb-editable="${esc(block.id)}" data-placeholder="${placeholderMap.paragraph}">${block.html || ""}</div>
     </div>`;
   } else if (block.type === "ul" || block.type === "ol") {
     let orderNum = 1;
@@ -1308,32 +1319,32 @@ function renderBlockMarkup(block, index, blocks, hiddenCount = 0) {
     const marker = block.type === "ol" ? `${orderNum}.` : "•";
     body = `<div class="kb-list-row">
       <span class="kb-list-marker" contenteditable="false">${marker}</span>
-      <div class="kb-editable" contenteditable="true" data-kb-editable="${esc(block.id)}" data-placeholder="${placeholderMap.paragraph}">${block.html || ""}</div>
+      <div class="kb-editable" contenteditable="${editableAttr}" data-kb-editable="${esc(block.id)}" data-placeholder="${placeholderMap.paragraph}">${block.html || ""}</div>
     </div>`;
   } else if (block.type === "toggle") {
     body = `<div class="kb-toggle-block${block.open !== false ? " is-open" : ""}">
       <div class="kb-toggle-head">
         <button type="button" class="kb-toggle-btn" contenteditable="false" data-kb-toggle-block="${esc(block.id)}">${block.open !== false ? "▾" : "▸"}</button>
-        <div class="kb-editable kb-toggle-title" contenteditable="true" data-kb-editable="${esc(block.id)}" data-placeholder="${placeholderMap.toggle}">${block.html || ""}</div>
+        <div class="kb-editable kb-toggle-title" contenteditable="${editableAttr}" data-kb-editable="${esc(block.id)}" data-placeholder="${placeholderMap.toggle}">${block.html || ""}</div>
       </div>
-      ${block.open !== false ? `<textarea class="kb-toggle-detail" data-kb-toggle-detail="${esc(block.id)}" rows="2" placeholder="输入折叠内容…">${esc(block.text || "")}</textarea>` : ""}
+      ${block.open !== false ? `<textarea class="kb-toggle-detail" data-kb-toggle-detail="${esc(block.id)}" rows="2" placeholder="输入折叠内容…"${isReadMode ? " readonly" : ""}>${esc(block.text || "")}</textarea>` : ""}
     </div>`;
   } else if (block.type === "callout") {
     body = `<div class="kb-callout-block">
       <button type="button" class="kb-callout-emoji" contenteditable="false" data-kb-callout-emoji="${esc(block.id)}" title="切换图标">${esc(block.emoji || "💡")}</button>
-      <div class="kb-editable" contenteditable="true" data-kb-editable="${esc(block.id)}" data-placeholder="${placeholderMap.callout}">${block.html || ""}</div>
+      <div class="kb-editable" contenteditable="${editableAttr}" data-kb-editable="${esc(block.id)}" data-placeholder="${placeholderMap.callout}">${block.html || ""}</div>
     </div>`;
   } else if (block.type === "quote") {
-    body = `<blockquote class="kb-quote-block"><div class="kb-editable" contenteditable="true" data-kb-editable="${esc(block.id)}" data-placeholder="${placeholderMap.quote}">${block.html || ""}</div></blockquote>`;
+    body = `<blockquote class="kb-quote-block"><div class="kb-editable" contenteditable="${editableAttr}" data-kb-editable="${esc(block.id)}" data-placeholder="${placeholderMap.quote}">${block.html || ""}</div></blockquote>`;
   } else if (HEADING_LEVEL[block.type]) {
     const cls = `kb-heading-${block.type}`;
     body = `<div class="kb-heading-row${block.collapsed ? " is-collapsed" : ""}">
       <button type="button" class="kb-heading-toggle" contenteditable="false" data-kb-heading-toggle="${esc(block.id)}" aria-label="${block.collapsed ? "展开标题" : "折叠标题"}" title="${block.collapsed ? "展开" : "折叠"}">${block.collapsed ? "▸" : "▾"}</button>
-      <div class="kb-editable ${cls}" contenteditable="true" data-kb-editable="${esc(block.id)}" data-placeholder="${placeholderMap[block.type]}">${block.html || ""}</div>
+      <div class="kb-editable ${cls}" contenteditable="${editableAttr}" data-kb-editable="${esc(block.id)}" data-placeholder="${placeholderMap[block.type]}">${block.html || ""}</div>
       ${block.collapsed && hiddenCount > 0 ? `<span class="kb-heading-badge" contenteditable="false">已折叠 ${hiddenCount} 项</span>` : ""}
     </div>`;
   } else {
-    body = `<div class="kb-editable kb-paragraph" contenteditable="true" data-kb-editable="${esc(block.id)}" data-placeholder="${placeholderMap.paragraph}">${block.html || ""}</div>`;
+    body = `<div class="kb-editable kb-paragraph" contenteditable="${editableAttr}" data-kb-editable="${esc(block.id)}" data-placeholder="${placeholderMap.paragraph}">${block.html || ""}</div>`;
   }
 
   return `<div class="kb-block" data-kb-block="${esc(block.id)}" data-block-type="${esc(block.type)}" ${indentStyle}>
@@ -1385,7 +1396,10 @@ function renderEditor(page, pane) {
   const backlinks = getBacklinks(page.id);
   const tags = page.tags || [];
 
-  return `<div class="kb-editor-shell ${fontClass} ${widthClass}">
+  const isReadMode = Boolean(kbState.readMode);
+  const readModeClass = isReadMode ? " is-read-mode" : "";
+
+  return `<div class="kb-editor-shell ${fontClass} ${widthClass}${readModeClass}">
     <div class="kb-topbar">
       <div class="kb-topbar-left">
         ${kbState.sidebarCollapsed ? `<button type="button" class="kb-top-btn" data-kb-expand-sidebar title="展开知识库目录 (Cmd/Ctrl+\\)">☰</button>` : ""}
@@ -1396,6 +1410,7 @@ function renderEditor(page, pane) {
       </div>
       <div class="kb-topbar-right">
         <span class="kb-sync-pill" title="已同步到本地与云端">已保存 · ${kbCtx.shortDate(page.updatedAt)}</span>
+        <button type="button" class="kb-read-mode-btn${isReadMode ? " is-reading" : ""}" data-kb-toggle-read-mode aria-pressed="${isReadMode ? "true" : "false"}" title="${isReadMode ? "点击或双击正文进入编辑模式" : "切换为阅读模式"}">${isReadMode ? "阅读中" : "阅读模式"}</button>
         <button type="button" class="kb-top-btn${page.data?.favorite ? " is-starred" : ""}" data-kb-toggle-fav="${esc(page.id)}" title="收藏星标">${page.data?.favorite ? "★" : "☆"}</button>
         <div class="kb-page-menu-wrap">
           <button type="button" class="kb-top-btn" data-kb-page-menu-toggle aria-expanded="false" title="页面设置">···</button>
@@ -1426,7 +1441,7 @@ function renderEditor(page, pane) {
           </div>
           <div class="kb-title-row">
             ${(page.data?.icon || page.data?.emoji) ? `<button type="button" class="kb-page-emoji" data-kb-cycle-emoji="${esc(page.id)}" title="点击切换图标">${renderPageIconHtml(page, { size: 32, className: "kb-page-icon-glyph" })}</button>` : ""}
-            <input class="kb-page-title" value="${esc(page.title || "")}" maxlength="120" placeholder="无标题页面" />
+            <input class="kb-page-title" value="${esc(page.title || "")}" maxlength="120" placeholder="无标题页面"${isReadMode ? ' readonly tabindex="-1"' : ""} />
           </div>
           <div class="kb-page-meta-row">
             <div class="kb-page-tags">
@@ -2875,6 +2890,7 @@ export function bindKnowledgeWorkspace() {
     setActiveKbId(null);
     kbState.selectedTag = "";
     kbState.mobileTab = "editor";
+    kbState.readMode = false;
     kbCtx.render();
   }));
   workspace.querySelectorAll("[data-kb-enter-kb]").forEach((btn) => {
@@ -3719,6 +3735,66 @@ export function bindKnowledgeWorkspace() {
     const blocks = ensureKnowledgeBlocks(page);
     page.data = { ...(page.data || {}), blocks };
 
+    paneEl.querySelector("[data-kb-toggle-read-mode]")?.addEventListener("click", () => {
+      kbState.readMode = !kbState.readMode;
+      kbCtx.render();
+    });
+    const scrollerEl = paneEl.querySelector(".kb-canvas-scroll");
+    if (kbState.readMode && scrollerEl) {
+      const enterEditFromReadMode = (target) => {
+        if (!kbState.readMode) return;
+        if (target?.closest?.("button, a, select, input[type='range'], .kb-audio-play, .kb-backlinks-toggle, [data-kb-todo-toggle], [data-kb-toggle-block], [data-kb-heading-toggle], [data-kb-open], [data-kb-card-open], [data-kb-web-url], [data-kb-card-web-link]")) return;
+        const paneId = paneEl.dataset.kbPane;
+        const hitTitle = Boolean(target?.closest?.(".kb-page-title"));
+        const targetBlockId = target?.closest?.("[data-kb-block]")?.dataset?.kbBlock || "";
+        kbState.readMode = false;
+        kbCtx.render();
+        const nextPane = document.querySelector(`[data-kb-pane="${CSS.escape(paneId)}"]`) || getActivePaneEl();
+        if (hitTitle) {
+          const nextTitle = nextPane?.querySelector(".kb-page-title");
+          nextTitle?.focus?.({ preventScroll: true });
+        } else if (targetBlockId) {
+          focusBlockElement(targetBlockId, true, nextPane);
+        }
+      };
+      scrollerEl.addEventListener("dblclick", (e) => {
+        enterEditFromReadMode(e.target);
+      });
+      let lastTapAt = 0;
+      let lastTapX = 0;
+      let lastTapY = 0;
+      let touchStartPoint = null;
+      scrollerEl.addEventListener("touchstart", (e) => {
+        if (e.touches.length !== 1) {
+          touchStartPoint = null;
+          return;
+        }
+        touchStartPoint = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+      }, { passive: true });
+      scrollerEl.addEventListener("touchend", (e) => {
+        if (!kbState.readMode || !touchStartPoint || e.changedTouches.length !== 1) {
+          touchStartPoint = null;
+          return;
+        }
+        const t = e.changedTouches[0];
+        const moved = Math.hypot(t.clientX - touchStartPoint.x, t.clientY - touchStartPoint.y);
+        touchStartPoint = null;
+        if (moved > 12) {
+          lastTapAt = 0;
+          return;
+        }
+        const now = Date.now();
+        if (now - lastTapAt <= 320 && Math.hypot(t.clientX - lastTapX, t.clientY - lastTapY) <= 28) {
+          lastTapAt = 0;
+          if (e.cancelable) e.preventDefault();
+          enterEditFromReadMode(e.target);
+        } else {
+          lastTapAt = now;
+          lastTapX = t.clientX;
+          lastTapY = t.clientY;
+        }
+      });
+    }
     paneEl.querySelector("[data-kb-toggle-fav]")?.addEventListener("click", () => {
       page.data = { ...(page.data || {}), favorite: !page.data?.favorite };
       savePage(page, { immediate: true });
@@ -4002,6 +4078,7 @@ function openCoverPicker(page, anchorEl) {
 }
 
     paneEl.querySelectorAll("[data-kb-cycle-emoji]").forEach((btn) => btn.addEventListener("click", (e) => {
+      if (kbState.readMode) return;
       e.stopPropagation();
       openIconPicker(page, btn);
     }));
@@ -4114,6 +4191,7 @@ function openCoverPicker(page, anchorEl) {
   });
 
   bindLinkHoverScope(workspace, (linkEl) => {
+    if (kbState.readMode) return null;
     const editable = linkEl.closest?.("[data-kb-editable]");
     const paneEl = linkEl.closest?.("[data-kb-pane]");
     const page = paneEl ? getPanePage(paneEl) : null;
@@ -4892,6 +4970,7 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
   };
   root.querySelectorAll(".kb-card-unit").forEach((cardEl) => {
     cardEl.addEventListener("pointerdown", (e) => {
+      if (kbState.readMode) return;
       if (e.target.closest("[data-kb-card-resize]")) return;
       selectCardInDom(cardEl.dataset.kbCardId);
     });
@@ -5620,13 +5699,13 @@ function attachBlocksRuntime(paneEl, page, blocks) {
   let dragSelectingInBlocks = false;
   let unlockedForCrossSelect = false;
   const restoreEditable = () => {
-    if (!unlockedForCrossSelect) return;
+    if (kbState.readMode || !unlockedForCrossSelect) return;
     unlockedForCrossSelect = false;
     blocksRoot.removeAttribute("contenteditable");
     blocksRoot.querySelectorAll("[data-kb-editable], [data-kb-cell]").forEach((node) => { node.contentEditable = "true"; });
   };
   const unlockCrossSelect = () => {
-    if (unlockedForCrossSelect) return;
+    if (kbState.readMode || unlockedForCrossSelect) return;
     unlockedForCrossSelect = true;
     const sel = window.getSelection();
     const saved = sel && sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
@@ -5658,6 +5737,7 @@ function attachBlocksRuntime(paneEl, page, blocks) {
     return null;
   };
   blocksRoot.addEventListener("mousedown", (e) => {
+    if (kbState.readMode) return;
     if (e.shiftKey && blocksRoot.contains(document.activeElement)) {
       unlockCrossSelect();
       return;
@@ -5766,6 +5846,7 @@ function attachBlocksRuntime(paneEl, page, blocks) {
     }
   });
   blocksRoot.addEventListener("click", (e) => {
+    if (kbState.readMode) return;
     const sel = window.getSelection();
     if (!sel || sel.isCollapsed) {
       restoreEditable();
@@ -5775,6 +5856,7 @@ function attachBlocksRuntime(paneEl, page, blocks) {
   });
 
   paneEl.querySelector("[data-kb-append-end]")?.addEventListener("click", () => {
+    if (kbState.readMode) return;
     restoreEditable();
     const last = blocks[blocks.length - 1];
     if (last && last.type === "paragraph" && !stripHtmlText(last.html || "")) {

@@ -159,7 +159,7 @@
 - **其他模块**：
   - 移动端仅靠 CSS `overscroll-behavior: none` 在 iOS Safari / 部分移动端浏览器仍会触发根视口橡皮筋回弹；需在 `≤700px` 锁定 `html, body { height: 100%; overflow: hidden }` 改由 `.main-area`（`100dvh`）承载滚动，并在 `document` 上通过 `{ passive: false }` 的 `touchmove` 边界拦截阻止越界拖拽。
 - **待办（`todos`）**：
-  - 清单与标签关系：收集箱使用固定 ID `inbox` 而不新建清单记录，避免与云端列表重复；移动端顶部栏/标签栏通过 `min-width: 0` 与 `flex-wrap` 防止窄屏横向溢出。
+  - 清单、视图与标签持久化：收集箱使用固定 ID `inbox` 而不新建清单记录，避免与云端列表重复；`todoListScope`（`tianzi.todo-list-scope.v1`）、`todoView`（`tianzi.todo-view.v1`）与 `todoTagFilterId`（`tianzi.todo-tag-filter.v1`）均持久化至 `localStorage`，其中清单与自定义标签会在云端同步完成后二次校验归属与有效性（`syncStoredTodoListScopeAfterLoad`），避免离线缓存或云端延迟加载时被提前重置；行内双击/双点编辑待办文字（`.todo-inline-edit-input` / `.todo-inline-edit-textarea`）时临时取消卡片 `draggable` 并纳入静默同步重绘守卫，防止后台拉取打断输入。移动端顶部栏/标签栏通过 `min-width: 0` 与 `flex-wrap` 防止窄屏横向溢出。
   - **新建任务弹窗打开后任务名称框未自动聚焦**：`openTodoDialog()` 表单首个 `<input>` 为 `<input type="hidden" name="listId">`，旧代码 `fields.querySelector("input")?.focus()` 在异步 `setTimeout` 中命中隐藏输入框导致无聚焦且移动端无法同步唤起软键盘。防错：必须精确选择 `input[name="title"]`（或 `input:not([type="hidden"])`）并在 `showModal("todo-modal")` 后同一用户手势同步调用 `focus({ preventScroll: true })`（可附带短延迟兜底检查）。
   - **工具栏二级下拉菜单被容器裁切 & 移动端精简表单编辑覆盖既有字段**：① `.todo-workspace` 早期设置了 `overflow: hidden`，当任务列表为空或较短时会导致绝对定位的 `#todo-view-menu` 下拉菜单被裁切；改为 `overflow: visible` 并由 `.todo-sidebar` / `.todo-main` 各自承接圆角。② 移动端精简任务抽屉隐藏了 `status`、`dueEnd` 与 `remindAt` 输入框，提交保存时必须使用 `values.has(...)` 判断字段是否存在，未渲染的字段继承 `old?.data` 原值（若移动后 `dueStart` 晚于隐藏的 `dueEnd` 则清空 `dueEnd`），防止移动端编辑已有任务时丢失进行中状态、结束时间或提醒时间。
   - **任务弹窗「任务」输入框按 `Enter` 连续创建两条重复任务**：移动端任务抽屉隐藏了表单内置 `.modal-actions` 并将保存按钮放到 `<header>`（`<button type="submit" form="todo-form">`），在 `#todo-form-fields` 的 `keydown` 中监听 `Enter` 调用 `requestSubmit()` 时，由于 `saveTodoEntry()` 本地路径同步 resolve 仅间隔 1 个微任务即把 `todoForm.dataset.submitting` 重置为 `"false"`，且新建态 `todoDialogId` 仍为空，导致同一弹窗会话中再次触发的提交流程绕过锁并生成新 UUID 创建重复任务。防错：增加 `todoDialogSubmitted` 会话级防重标志（仅在 `openTodoDialog()` 重置，校验通过并进入保存时置 `true`，`catch` 失败才恢复为 `false`）；`submit` 处理器前置校验 `#todo-modal` 未隐藏且 `!todoDialogSubmitted`；`keydown` `Enter` 同时校验 `!event.isComposing && !event.repeat` 并 `preventDefault()` + `stopPropagation()`。
@@ -171,7 +171,9 @@
   - **兼容旧数据与响应式布局**：兼容历史无 `entityType` 的旧章节数据，按旧作品名归入书架；无栏目标记的旧素材默认归入「灵感」；窄屏写作台使用章节目录、章节正文、项目正文、项目目录、项目栏目五个面板切换。修改小说响应式样式时对照当前 CSS 规则，避免沿用早期三栏/上下堆叠描述。
 - **安卓外壳构建（`android-app/`）**：
   - **包名校验与 Gradle 代理认证弹窗**：Android 包名每一段必须以字母开头，不可直接使用纯数字域名段（需用 `xyz.a2633310.tianzi` 而非 `xyz.2633310.tianzi`）；Android Studio 默认 `Auto-detect proxy settings` 会抓取 Windows 本地代理并弹出 `127.0.0.1` 认证框阻断 Gradle Sync，应将 `HTTP Proxy` 设为 `No proxy`（不影响系统 VPN）或填写本地代理软件实际端口与凭据。
-- **移动端全局侧栏与滚动锁定**：
+- **移动端全局侧栏与滚动锁定 / 隔一段时间回访后左侧「我的空间」目录一直滞留**：
+  - **现象与原因**：① 知识库单库聚焦模式（`body.kb-focus-mode`）通过 `#app-edge-hotzone` `mouseenter` 触发 `kb-space-overlay-open`，但既未对移动/触控端禁用（左边缘误触或切屏恢复会触发 `mouseenter` 且手机无 `mouseleave`），又仅依赖 `#sidebar` 的 `mouseleave` 关闭（鼠标未进入侧栏或窗口失焦/切后台后 `kb-space-overlay-open` 永久滞留）；② `document` 冒泡阶段 `click` 监听仅检查 `.sidebar.open` 而未检查 `kb-space-overlay-open`，且子模块（知识库、待办、链接浮层等）大量使用 `stopPropagation()` 拦截了冒泡点击导致点击其余空白处无法退出目录。
+  - **预防与修复**：将关闭逻辑收口至 `closeMobileSidebar()`（同时清理 `.sidebar.open`、`body.sidebar-open`、`body.kb-space-overlay-open` 与 `spaceOverlayTimer`）；在 CSS（`@media(max-width:700px),(hover:none)`）与 JS 共同禁用触控/移动端边缘热区；在 `pagehide`、`visibilitychange`（`hidden` 与 `visible`）、`pageshow` 与 `window.blur` 时清理滞留态；采用**捕获阶段** `click` 监听配合触屏短点击 `pointerdown`/`pointerup` 兜底，确保点击侧栏外任意位置（不受 `stopPropagation()` 影响）均能立即自动退出左侧「我的空间」目录。
   - 打开侧栏时为 `body` 添加 `sidebar-open`（`overflow: hidden; overscroll-behavior: none`），避免背景穿透滚动；关闭设置或切换“本地空间”时保持移动端目录状态稳定。
 - **移动端系统返回手势/返回键直接退出**：
   - **原因**：单页应用（SPA）默认不写入浏览器历史栈，且安卓外壳 `MainActivity` 仅判断 `webView.canGoBack()`，导致在子页面按返回键时直接退出。
