@@ -1177,6 +1177,7 @@ document.addEventListener("click", (event) => {
       const targetEl = isContent ? bodyEl.querySelector(":scope > p") : bodyEl.querySelector(":scope > strong");
       if (!targetEl) return;
       cardEl.dataset.inlineEditing = "true";
+      document.body.classList.add("todo-inline-editing");
       const wasDraggable = cardEl.getAttribute("draggable") === "true";
       if (wasDraggable) cardEl.setAttribute("draggable", "false");
       const editor = document.createElement(isContent ? "textarea" : "input");
@@ -1209,6 +1210,7 @@ document.addEventListener("click", (event) => {
         finished = true;
         document.removeEventListener("pointerdown", onOutsidePointerDown, true);
         delete cardEl.dataset.inlineEditing;
+        document.body.classList.remove("todo-inline-editing");
         if (wasDraggable) cardEl.setAttribute("draggable", "true");
         const raw = editor.value.trim();
         const nextVal = isContent ? raw : (raw ? raw.slice(0, 120) : (task.title || ""));
@@ -1429,6 +1431,7 @@ function render() {
   document.body.classList.toggle("kb-focus-mode", currentView === "knowledge" && Boolean(getActiveKbId()));
   document.body.classList.toggle("novel-fullscreen", Boolean(activeNovelBookId && novelFullscreen));
   document.body.classList.toggle("mobile-fab-view", ["notes", "knowledge", "skills", "assets", "todos"].includes(currentView) || (currentView === "novels" && !activeNovelBookId));
+  document.body.classList.remove("todo-inline-editing");
   updateCounts();
   renderMobileTopbarMenu();
   content.innerHTML = currentView === "home" ? renderHome() : renderCollection(currentView);
