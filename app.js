@@ -1199,9 +1199,15 @@ document.addEventListener("click", (event) => {
         editor.setSelectionRange(len, len);
       }
       let finished = false;
+      const onOutsidePointerDown = (event) => {
+        if (event.target === editor || editor.contains(event.target)) return;
+        editor.blur();
+      };
+      document.addEventListener("pointerdown", onOutsidePointerDown, true);
       const finish = (commit) => {
         if (finished) return;
         finished = true;
+        document.removeEventListener("pointerdown", onOutsidePointerDown, true);
         delete cardEl.dataset.inlineEditing;
         if (wasDraggable) cardEl.setAttribute("draggable", "true");
         const raw = editor.value.trim();
@@ -1222,11 +1228,15 @@ document.addEventListener("click", (event) => {
         const finalVal = changed ? nextVal : prevVal;
         if (isContent && !finalVal) {
           editor.remove();
-          return;
+        } else {
+          const restored = document.createElement(isContent ? "p" : "strong");
+          restored.textContent = finalVal;
+          editor.replaceWith(restored);
         }
-        const restored = document.createElement(isContent ? "p" : "strong");
-        restored.textContent = finalVal;
-        editor.replaceWith(restored);
+        if (window.matchMedia("(max-width: 700px)").matches && (window.scrollX || window.scrollY)) {
+          window.scrollTo(0, 0);
+          requestAnimationFrame(() => window.scrollTo(0, 0));
+        }
       };
       editor.addEventListener("blur", () => finish(true));
       editor.addEventListener("keydown", (event) => {

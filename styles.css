@@ -157,7 +157,7 @@ body.novel-fullscreen .main-area:has(#novel-workspace) .footer{max-width:none}
 .todo-inline-edit-input,.todo-inline-edit-textarea{width:100%;border:1px solid #9eaf9d;border-radius:6px;background:#fbfaf7;color:var(--ink);padding:2px 7px;outline:0;box-shadow:0 0 0 3px rgba(116,145,113,.1);font-family:"Noto Sans SC",sans-serif}
 .todo-inline-edit-input{font-size:12px;font-weight:600;line-height:1.5}
 .todo-inline-edit-textarea{margin-top:3px;font-size:11px;line-height:1.55;resize:vertical;min-height:42px}
-@media(max-width:760px){.todo-inline-edit-input{font-size:13px}.todo-inline-edit-textarea{font-size:12px}}
+@media(max-width:760px){.todo-inline-edit-input,.todo-inline-edit-textarea{font-size:16px}}
 
 /* Notion-style Knowledge Base Workspace */
 .main-area:has(#kb-workspace) .content{width:100%;max-width:none;padding:0;display:flex;flex-direction:column}
