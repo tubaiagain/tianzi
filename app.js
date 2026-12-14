@@ -14,7 +14,7 @@ import {
   handleKnowledgeBack,
   migrateKnowledgeEntries,
   openCreateKnowledgeBaseModal
-} from "./knowledge.js?v=kb-lobby-4";
+} from "./knowledge.js?v=kb-lobby-5";
 import {
   extractPastedLinkData,
   needsLinkTitleHydration,
@@ -2831,7 +2831,7 @@ document.querySelector("#mobile-topbar-menu-btn")?.addEventListener("click", (ev
   btn?.setAttribute("aria-expanded", String(opening));
 });
 
-document.addEventListener("keydown", (event) => { if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") { event.preventDefault(); if (currentView === "knowledge") openCommandPalette(); else document.querySelector("#global-search").focus(); } if (event.key === "Escape") { closeAllNoteMenus(); closeMobileTopbarMenu(); document.querySelector(".topbar")?.classList.remove("search-open"); const openModal = document.querySelector(".modal-backdrop:not([hidden])"); if (openModal) closeModal(openModal.id); else if (novelFullscreen) { novelFullscreen = false; render(); } } });
+document.addEventListener("keydown", (event) => { if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") { event.preventDefault(); if (currentView === "knowledge") openCommandPalette(); else document.querySelector("#global-search").focus(); } if (event.key === "Escape") { closeAllNoteMenus(); closeMobileTopbarMenu(); document.querySelector(".topbar")?.classList.remove("search-open"); const openModals = [...document.querySelectorAll(".modal-backdrop:not([hidden])")]; const openModal = openModals[openModals.length - 1]; if (openModal) closeModal(openModal.id); else if (novelFullscreen) { novelFullscreen = false; render(); } } });
 document.querySelectorAll("[data-close]").forEach((el) => el.addEventListener("click", () => closeModal(el.dataset.close)));
 document.querySelectorAll(".modal-backdrop").forEach((el) => el.addEventListener("click", (event) => { if (event.target === el) closeModal(el.id); }));
 const sidebarEl = document.querySelector("#sidebar");

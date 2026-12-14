@@ -117,7 +117,12 @@ const kbState = {
   selectedPages: new Set(),
   lastSelectedPageId: "",
   selectedCardId: "",
-  internalClipboard: null // { html, text, ts } Edge/浏览器剪贴板兜底
+  internalClipboard: null, // { html, text, ts } Edge/浏览器剪贴板兜底
+  trashTab: "docs", // "docs" | "kbs"
+  trashSearch: "",
+  trashScopeKbId: "",
+  trashExpandedKbs: new Set(),
+  trashModalBound: false
 };
 
 function isKbMobileViewport() {
@@ -804,10 +809,145 @@ function knowledgeDocs({ includeTrashed = false } = {}) {
   return knowledgePages({ includeTrashed, includeBases: false });
 }
 
+const KB_TRASH_RETENTION_DAYS = 30;
+const KB_DAY_MS = 24 * 60 * 60 * 1000;
+
+function getRawRootKb(pageOrId) {
+  let cur = typeof pageOrId === "string" ? findPage(pageOrId) : pageOrId;
+  if (!cur) return null;
+  if (isKnowledgeBaseEntry(cur)) return cur;
+  const startDoc = cur;
+  const seen = new Set();
+  while (cur && cur.data?.parentId && !seen.has(cur.id)) {
+    seen.add(cur.id);
+    const parent = findPage(cur.data.parentId);
+    if (!parent) break;
+    cur = parent;
+    if (isKnowledgeBaseEntry(cur)) return cur;
+  }
+  const fallbackKbId = startDoc?.data?.kbId || "";
+  if (fallbackKbId) {
+    const fallbackKb = findPage(fallbackKbId);
+    if (fallbackKb && isKnowledgeBaseEntry(fallbackKb)) return fallbackKb;
+  }
+  return null;
+}
+
+function getRawRootKbId(pageOrId) {
+  return getRawRootKb(pageOrId)?.id || "";
+}
+
+function getOriginalKbInfo(doc) {
+  const kb = getRawRootKb(doc);
+  if (kb) {
+    return {
+      kb,
+      kbId: kb.id,
+      kbName: kb.title || kb.data?.name || "未命名知识库",
+      isDeleted: isKnowledgeTrashed(kb),
+      isPurged: false
+    };
+  }
+  const fallbackId = doc?.data?.kbId || "";
+  const fallbackName = doc?.data?.kbTitle || "";
+  if (fallbackId || fallbackName) {
+    return {
+      kb: null,
+      kbId: fallbackId,
+      kbName: fallbackName || "已删除知识库",
+      isDeleted: true,
+      isPurged: true
+    };
+  }
+  return {
+    kb: null,
+    kbId: "",
+    kbName: "未归类知识库",
+    isDeleted: false,
+    isPurged: false
+  };
+}
+
 function trashedKnowledgePages() {
   return kbCtx.getEntries()
     .filter((entry) => entry.kind === "knowledge" && !isKnowledgeGroupEntry(entry) && isKnowledgeTrashed(entry))
     .sort((a, b) => toTimestampMs(b.data?.deletedAt ?? b.data?.trashedAt, 0) - toTimestampMs(a.data?.deletedAt ?? a.data?.trashedAt, 0));
+}
+
+function trashedAloneDocs({ kbId = "" } = {}) {
+  return kbCtx.getEntries()
+    .filter((entry) => (
+      isKnowledgeDocEntry(entry)
+      && isKnowledgeTrashed(entry)
+      && entry.data?.deleteType !== "deleted_with_kb"
+      && (!kbId || getOriginalKbInfo(entry).kbId === kbId)
+    ))
+    .sort((a, b) => toTimestampMs(b.data?.deletedAt ?? b.data?.trashedAt, 0) - toTimestampMs(a.data?.deletedAt ?? a.data?.trashedAt, 0));
+}
+
+function trashedKnowledgeBases() {
+  return kbCtx.getEntries()
+    .filter((entry) => isKnowledgeBaseEntry(entry) && isKnowledgeTrashed(entry))
+    .sort((a, b) => toTimestampMs(b.data?.deletedAt ?? b.data?.trashedAt, 0) - toTimestampMs(a.data?.deletedAt ?? a.data?.trashedAt, 0));
+}
+
+function trashedDocsWithKb(kbId) {
+  if (!kbId) return [];
+  const rawDocs = kbCtx.getEntries()
+    .filter((entry) => (
+      isKnowledgeDocEntry(entry)
+      && isKnowledgeTrashed(entry)
+      && entry.data?.deleteType === "deleted_with_kb"
+      && getOriginalKbInfo(entry).kbId === kbId
+    ));
+  const idSet = new Set(rawDocs.map((d) => d.id));
+  const byParent = new Map();
+  for (const doc of rawDocs) {
+    const pid = doc.data?.parentId || kbId;
+    const key = pid === kbId || idSet.has(pid) ? pid : kbId;
+    if (!byParent.has(key)) byParent.set(key, []);
+    byParent.get(key).push(doc);
+  }
+  for (const list of byParent.values()) {
+    list.sort((a, b) => Number(a.data?.sortOrder ?? 0) - Number(b.data?.sortOrder ?? 0) || new Date(a.createdAt) - new Date(b.createdAt));
+  }
+  const ordered = [];
+  const visited = new Set();
+  const walk = (pid) => {
+    for (const child of (byParent.get(pid) || [])) {
+      if (visited.has(child.id)) continue;
+      visited.add(child.id);
+      ordered.push(child);
+      walk(child.id);
+    }
+  };
+  walk(kbId);
+  for (const doc of rawDocs) {
+    if (!visited.has(doc.id)) ordered.push(doc);
+  }
+  return ordered;
+}
+
+function getLobbyTrashCount() {
+  return trashedAloneDocs().length + trashedKnowledgeBases().length;
+}
+
+function getSidebarTrashCount(kbId) {
+  return kbId ? trashedAloneDocs({ kbId }).length : 0;
+}
+
+function formatTrashDate(tsMs) {
+  if (!Number.isFinite(tsMs) || tsMs <= 0) return "";
+  const d = new Date(tsMs);
+  const now = new Date();
+  const prefix = d.getFullYear() !== now.getFullYear() ? `${d.getFullYear()}年` : "";
+  return `${prefix}${d.getMonth() + 1}月${d.getDate()}日`;
+}
+
+function getTrashRemainingDays(tsMs, nowMs = Date.now()) {
+  if (!Number.isFinite(tsMs) || tsMs <= 0) return KB_TRASH_RETENTION_DAYS;
+  const expireMs = tsMs + KB_TRASH_RETENTION_DAYS * KB_DAY_MS;
+  return Math.max(0, Math.min(KB_TRASH_RETENTION_DAYS, Math.ceil((expireMs - nowMs) / KB_DAY_MS)));
 }
 
 function findPage(id) {
@@ -1063,6 +1203,34 @@ function touchParentKnowledgeBase(entry, nowIso = entry?.updatedAt || new Date()
   kbCtx.markPendingSync?.(kb.id);
   const kbSnapshot = JSON.parse(JSON.stringify(kb));
   kbSaveQueue = kbSaveQueue.then(() => kbCtx.saveRemote(kbSnapshot)).catch(() => false);
+}
+
+function saveBatchKnowledgeChanges(entriesToSave = []) {
+  const list = entriesToSave.filter(Boolean);
+  if (!list.length) return;
+  const nowIso = new Date().toISOString();
+  const allEntries = kbCtx.getEntries();
+  const snapshots = [];
+  const seenIds = new Set();
+  for (const entry of list) {
+    if (seenIds.has(entry.id)) continue;
+    seenIds.add(entry.id);
+    entry.updatedAt = nowIso;
+    if (isKnowledgeBaseEntry(entry)) {
+      const cleanName = String(entry.title || entry.data?.name || "").trim() || "未命名知识库";
+      entry.title = cleanName.slice(0, 120);
+      const updatedAtMs = toTimestampMs(entry.data?.updatedAt ?? nowIso);
+      entry.data = { ...(entry.data || {}), name: cleanName, updatedAt: updatedAtMs };
+    }
+    const idx = allEntries.findIndex((item) => item.id === entry.id);
+    if (idx >= 0 && allEntries[idx] !== entry) allEntries[idx] = entry;
+    kbCtx.markPendingSync?.(entry.id);
+    snapshots.push(JSON.parse(JSON.stringify(entry)));
+  }
+  kbCtx.persistLocal();
+  for (const snapshot of snapshots) {
+    kbSaveQueue = kbSaveQueue.then(() => kbCtx.saveRemote(snapshot)).catch(() => false);
+  }
 }
 
 function saveKnowledgeMetaChanges(entriesToSave = []) {
@@ -1421,7 +1589,21 @@ export function openKnowledgePage(id, options = {}) {
   openPageInPane(id, options);
 }
 
-export function openKnowledgeTrash() {
+export function openKnowledgeTrash(options = {}) {
+  const scopedKb = options?.scopeKbId !== undefined ? String(options.scopeKbId || "") : String(kbState.activeKbId || "");
+  kbState.trashScopeKbId = scopedKb;
+  kbState.trashSearch = "";
+  kbState.trashExpandedKbs.clear();
+  if (kbState.trashScopeKbId) {
+    kbState.trashTab = "docs";
+  } else if (trashedAloneDocs().length === 0 && trashedKnowledgeBases().length > 0) {
+    kbState.trashTab = "kbs";
+  } else {
+    kbState.trashTab = "docs";
+  }
+  const searchInput = document.querySelector("#kb-trash-search-input");
+  if (searchInput) searchInput.value = "";
+  bindKnowledgeTrashModalEvents();
   renderKnowledgeTrashModal();
   kbCtx.showModal("kb-trash-modal");
 }
@@ -1710,6 +1892,7 @@ const KB_TRASH_SVG = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none
 const KB_GRIP_SVG = `<svg width="12" height="14" viewBox="0 0 12 16" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="3" r="1.2"/><circle cx="8.5" cy="3" r="1.2"/><circle cx="3.5" cy="8" r="1.2"/><circle cx="8.5" cy="8" r="1.2"/><circle cx="3.5" cy="13" r="1.2"/><circle cx="8.5" cy="13" r="1.2"/></svg>`;
 const KB_PLUS_SVG = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
 const KB_EDIT_SVG = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
+const KB_INFO_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>`;
 
 function toggleKnowledgeBasePin(kb) {
   if (!kb) return;
@@ -2040,7 +2223,7 @@ function renderDashboard() {
       .map((page) => ({ page, timeMs: toTimestampMs(page.data?.updatedAt ?? page.updatedAt, 0) }))
     : null;
   const recentEntries = tagFiltered || recentPool;
-  const trashCount = trashedKnowledgePages().length;
+  const trashCount = getLobbyTrashCount();
   const isListView = kbState.viewMode === "list";
   const nowMs = Date.now();
 
@@ -2578,7 +2761,7 @@ export function renderKnowledgeWorkspace() {
   const activeKbFinal = findPage(kbState.activeKbId) || currentKb;
   window.__tianziKbActivePageId = kbState.activePageId || "";
 
-  const trashCount = trashedKnowledgePages().length;
+  const trashCount = getSidebarTrashCount(kbState.activeKbId);
   const treeHtml = renderTreeNodes(kbState.activeKbId, 0);
 
   return `<div class="kb-workspace${kbState.sidebarCollapsed ? " is-collapsed" : ""}" id="kb-workspace" data-kb-mobile-tab="${kbState.mobileTab}" style="--kb-sidebar-width:${kbState.sidebarWidth}px">
@@ -2627,7 +2810,7 @@ export function renderKnowledgeWorkspace() {
       <div class="kb-side-bottom">
         <button type="button" class="kb-side-new-btn" data-kb-new-root>＋ 新建页面</button>
         <div class="kb-side-foot-row">
-          <button type="button" class="kb-side-foot-btn" data-kb-open-trash>⌫ 回收站${trashCount ? ` (${trashCount})` : ""}</button>
+          <button type="button" class="kb-side-foot-btn" data-kb-open-trash>⌫ 回收站 (${trashCount})</button>
           <button type="button" class="kb-side-foot-btn" data-kb-collapse-sidebar title="收起目录 (Cmd/Ctrl+\\)">⇤ 收起</button>
         </div>
       </div>
@@ -2651,88 +2834,730 @@ export function renderKnowledgeWorkspace() {
   </div>`;
 }
 
-function renderKnowledgeTrashModal() {
-  const list = trashedKnowledgePages();
-  const container = document.querySelector("#kb-trash-list");
-  const emptyBtn = document.querySelector("#kb-trash-empty-btn");
-  if (!container) return;
-  document.querySelector("#kb-trash-subtitle").textContent = list.length ? `共 ${list.length} 篇已删除页面` : "知识库回收站";
-  emptyBtn.hidden = !list.length;
-  if (!list.length) {
-    container.innerHTML = `<div class="note-trash-empty">回收站是空的。</div>`;
+function findNearestAliveAncestorId(doc, fallbackKbId, extraAliveIds = new Set()) {
+  let curParentId = doc?.data?.parentId || "";
+  const visited = new Set(doc?.id ? [doc.id] : []);
+  while (curParentId && !visited.has(curParentId)) {
+    visited.add(curParentId);
+    const parent = findPage(curParentId);
+    if (!parent) break;
+    const isAlive = !isKnowledgeTrashed(parent) || extraAliveIds.has(parent.id);
+    if (isAlive) {
+      if (parent.id === fallbackKbId || extraAliveIds.has(parent.id) || getRawRootKbId(parent) === fallbackKbId) {
+        return parent.id;
+      }
+      break;
+    }
+    curParentId = parent.data?.parentId || "";
+  }
+  return fallbackKbId;
+}
+
+async function purgeEntriesByIds(idSet) {
+  if (!idSet || !idSet.size) return;
+  const ids = new Set(idSet);
+  ids.forEach((id) => {
+    kbCtx.markPendingDelete?.(id);
+    kbState.trashExpandedKbs.delete(id);
+  });
+  kbCtx.setEntries(kbCtx.getEntries().filter((e) => !ids.has(e.id)));
+  kbCtx.persistLocal();
+  renderKnowledgeTrashModal();
+  kbCtx.render();
+  for (const id of ids) {
+    await kbCtx.deleteRemote(id);
+  }
+}
+
+function openTrashActionModal({ eyebrow = "回收站操作", title = "确认操作", bodyHtml = "", footerHtml = "", onMount = null } = {}) {
+  const modal = document.querySelector("#kb-trash-action-modal");
+  if (!modal) return;
+  const eyebrowEl = document.querySelector("#kb-trash-action-eyebrow");
+  const titleEl = document.querySelector("#kb-trash-action-title");
+  const bodyEl = document.querySelector("#kb-trash-action-body");
+  const footerEl = document.querySelector("#kb-trash-action-footer");
+  if (eyebrowEl) eyebrowEl.textContent = eyebrow;
+  if (titleEl) titleEl.textContent = title;
+  if (bodyEl) bodyEl.innerHTML = bodyHtml;
+  if (footerEl) footerEl.innerHTML = footerHtml;
+  kbCtx.showModal("kb-trash-action-modal");
+  onMount?.(modal, bodyEl, footerEl);
+}
+
+function restoreAloneDocToOriginalKb(docId) {
+  const doc = findPage(docId);
+  if (!doc || !isKnowledgeDocEntry(doc)) return;
+  const orig = getOriginalKbInfo(doc);
+  if (!orig.kb || orig.isDeleted) {
+    openRestoreDeletedKbDocDialog(doc, orig);
     return;
   }
-  container.innerHTML = list.map((page) => `<article class="note-history-item">
-    <div class="note-history-head">
-      <span class="note-history-badge">${esc(page.data?.emoji || "📄")} ${esc(page.title || "无标题页面")}<small>${kbCtx.formatFullDate(page.data.trashedAt)}</small></span>
-      <div class="note-trash-actions">
-        <button type="button" class="note-history-restore" data-kb-trash-restore="${esc(page.id)}">恢复</button>
-        <button type="button" class="note-card-action danger" data-kb-trash-purge="${esc(page.id)}">彻底删除</button>
-      </div>
-    </div>
-  </article>`).join("");
-  container.querySelectorAll("[data-kb-trash-restore]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const page = findPage(btn.dataset.kbTrashRestore);
-      if (!page) return;
-      const nextData = { ...(page.data || {}), deletedAt: null };
-      delete nextData.trashedAt;
-      if (!isKnowledgeBaseEntry(page)) nextData.deleteType = null;
-      page.data = nextData;
-      savePage(page, { immediate: true });
-      renderKnowledgeTrashModal();
-      kbCtx.render();
-      kbCtx.showToast("页面已恢复");
-    });
+  const targetParentId = findNearestAliveAncestorId(doc, orig.kb.id);
+  const nextData = { ...(doc.data || {}), parentId: targetParentId, deletedAt: null, deleteType: null, kbId: orig.kb.id };
+  delete nextData.trashedAt;
+  delete nextData.kbTitle;
+  doc.data = nextData;
+  orig.kb.data = { ...(orig.kb.data || {}), updatedAt: Date.now() };
+  saveBatchKnowledgeChanges([doc, orig.kb]);
+  renderKnowledgeTrashModal();
+  kbCtx.render();
+  kbCtx.showToast(`已恢复文档「${doc.title || "无标题页面"}」`);
+}
+
+function restoreDocToTargetKb(docId, targetKbId) {
+  const doc = findPage(docId);
+  const targetKb = findPage(targetKbId);
+  if (!doc || !targetKb || !isKnowledgeBaseEntry(targetKb) || isKnowledgeTrashed(targetKb)) return false;
+  const oldParentId = doc.data?.parentId || "";
+  const oldOrig = getOriginalKbInfo(doc);
+  const oldKbId = oldOrig.kbId || "";
+  const oldKbName = oldOrig.kbName || "";
+  const relinkedChildren = [];
+  for (const entry of kbCtx.getEntries()) {
+    if (isKnowledgeDocEntry(entry) && isKnowledgeTrashed(entry) && entry.data?.parentId === doc.id) {
+      entry.data = {
+        ...(entry.data || {}),
+        parentId: oldParentId || oldKbId,
+        ...(oldKbId ? { kbId: oldKbId, kbTitle: oldKbName } : {})
+      };
+      relinkedChildren.push(entry);
+    }
+  }
+  const nextData = {
+    ...(doc.data || {}),
+    parentId: targetKb.id,
+    sortOrder: childrenOf(targetKb.id).length,
+    deletedAt: null,
+    deleteType: null,
+    kbId: targetKb.id
+  };
+  delete nextData.trashedAt;
+  delete nextData.kbTitle;
+  doc.data = nextData;
+  targetKb.data = { ...(targetKb.data || {}), updatedAt: Date.now() };
+  saveBatchKnowledgeChanges([doc, targetKb, ...relinkedChildren]);
+  return true;
+}
+
+function restoreKnowledgeBase(kbId, { extraDocId = "" } = {}) {
+  const kb = findPage(kbId);
+  if (!kb || !isKnowledgeBaseEntry(kb)) return { ok: false, restoredDocCount: 0 };
+  const withKbDocs = trashedDocsWithKb(kb.id);
+  const extraDoc = extraDocId ? findPage(extraDocId) : null;
+  const restoringIds = new Set([kb.id, ...withKbDocs.map((d) => d.id), ...(extraDoc ? [extraDoc.id] : [])]);
+  const nextKbData = { ...(kb.data || {}), deletedAt: null, updatedAt: Date.now() };
+  delete nextKbData.trashedAt;
+  kb.data = nextKbData;
+  const toSave = [kb];
+  for (const doc of withKbDocs) {
+    const parentId = findNearestAliveAncestorId(doc, kb.id, restoringIds);
+    const nextData = { ...(doc.data || {}), parentId, deletedAt: null, deleteType: null, kbId: kb.id };
+    delete nextData.trashedAt;
+    delete nextData.kbTitle;
+    doc.data = nextData;
+    toSave.push(doc);
+  }
+  if (extraDoc && isKnowledgeDocEntry(extraDoc)) {
+    const parentId = findNearestAliveAncestorId(extraDoc, kb.id, restoringIds);
+    const nextData = { ...(extraDoc.data || {}), parentId, deletedAt: null, deleteType: null, kbId: kb.id };
+    delete nextData.trashedAt;
+    delete nextData.kbTitle;
+    extraDoc.data = nextData;
+    toSave.push(extraDoc);
+  }
+  kbState.trashExpandedKbs.delete(kb.id);
+  saveBatchKnowledgeChanges(toSave);
+  return { ok: true, restoredDocCount: withKbDocs.length + (extraDoc ? 1 : 0) };
+}
+
+function restoreShellKbWithDoc(docId, origKbId) {
+  const kb = findPage(origKbId);
+  const doc = findPage(docId);
+  if (!kb || !doc || !isKnowledgeBaseEntry(kb)) return false;
+  const remainingWithKb = trashedDocsWithKb(kb.id);
+  const nextKbData = { ...(kb.data || {}), deletedAt: null, updatedAt: Date.now() };
+  delete nextKbData.trashedAt;
+  kb.data = nextKbData;
+  const nextDocData = { ...(doc.data || {}), parentId: kb.id, sortOrder: 0, deletedAt: null, deleteType: null, kbId: kb.id };
+  delete nextDocData.trashedAt;
+  delete nextDocData.kbTitle;
+  doc.data = nextDocData;
+  const convertedDocs = remainingWithKb.map((item) => {
+    item.data = {
+      ...(item.data || {}),
+      deleteType: "deleted_alone",
+      kbId: kb.id,
+      kbTitle: kb.title || kb.data?.name || "未命名知识库"
+    };
+    return item;
   });
-  container.querySelectorAll("[data-kb-trash-purge]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const id = btn.dataset.kbTrashPurge;
-      kbCtx.markPendingDelete?.(id);
-      kbCtx.setEntries(kbCtx.getEntries().filter((e) => e.id !== id));
-      kbCtx.persistLocal();
-      renderKnowledgeTrashModal();
-      kbCtx.render();
-      await kbCtx.deleteRemote(id);
-      kbCtx.showToast("页面已彻底删除");
-    });
+  kbState.trashExpandedKbs.delete(kb.id);
+  saveBatchKnowledgeChanges([kb, doc, ...convertedDocs]);
+  return true;
+}
+
+function openRescueDocDialog(docId) {
+  const doc = findPage(docId);
+  if (!doc) return;
+  const activeBases = knowledgeBases();
+  const optionsHtml = activeBases.length
+    ? activeBases.map((kb) => `<option value="${esc(kb.id)}">${esc(kb.data?.emoji || "▤")} ${esc(kb.title || "未命名知识库")}</option>`).join("")
+    : "";
+  openTrashActionModal({
+    eyebrow: "单篇捞出",
+    title: "捞出到其他知识库",
+    bodyHtml: `
+      <p class="kb-trash-action-desc">将「<strong>${esc(doc.title || "无标题页面")}</strong>」恢复并迁入所选活跃知识库的根目录，原已删除知识库内的其余内容不受影响。</p>
+      ${activeBases.length
+        ? `<label class="field"><span>目标知识库</span><select id="kb-trash-rescue-select">${optionsHtml}</select></label>`
+        : `<div class="kb-trash-action-warn">当前没有可用的活跃知识库，请先恢复一个知识库或新建知识库。</div>`}
+    `,
+    footerHtml: `
+      <button type="button" class="button quiet" data-close="kb-trash-action-modal">取消</button>
+      <button type="button" class="button primary" id="kb-trash-rescue-confirm"${activeBases.length ? "" : " disabled"}>确认捞出</button>
+    `,
+    onMount: (modal) => {
+      modal.querySelectorAll("[data-close]").forEach((btn) => btn.addEventListener("click", () => kbCtx.closeModal(btn.dataset.close)));
+      modal.querySelector("#kb-trash-rescue-confirm")?.addEventListener("click", () => {
+        const selectEl = modal.querySelector("#kb-trash-rescue-select");
+        const targetKbId = selectEl?.value || "";
+        const targetKb = findPage(targetKbId);
+        if (!targetKb) return;
+        if (restoreDocToTargetKb(doc.id, targetKb.id)) {
+          kbCtx.closeModal("kb-trash-action-modal");
+          renderKnowledgeTrashModal();
+          kbCtx.render();
+          kbCtx.showToast(`已将「${doc.title || "无标题页面"}」捞出至「${targetKb.title || "知识库"}」`);
+        }
+      });
+    }
   });
 }
 
-function trashKnowledgePage(id) {
-  const page = findPage(id);
-  if (!page) return;
+function openRestoreDeletedKbDocDialog(doc, orig) {
+  const activeBases = knowledgeBases();
+  const canRestoreOrigKb = Boolean(orig.kb && !orig.isPurged);
+  const withKbCount = canRestoreOrigKb ? trashedDocsWithKb(orig.kb.id).length : 0;
+  const defaultMode = activeBases.length ? "other" : (canRestoreOrigKb ? "restore-kb" : "other");
+  const optionsHtml = activeBases.map((kb) => `<option value="${esc(kb.id)}">${esc(kb.data?.emoji || "▤")} ${esc(kb.title || "未命名知识库")}</option>`).join("");
+
+  openTrashActionModal({
+    eyebrow: "原库已删",
+    title: "选择文档恢复方式",
+    bodyHtml: `
+      <p class="kb-trash-action-desc">文档「<strong>${esc(doc.title || "无标题页面")}</strong>」的原属知识库「${esc(orig.kbName)}」当前在回收站中，请选择恢复方式：</p>
+      <div class="kb-trash-choice-list">
+        <label class="kb-trash-choice-card${defaultMode === "other" ? " is-selected" : ""}${activeBases.length ? "" : " is-disabled"}">
+          <div class="kb-trash-choice-head">
+            <input type="radio" name="kb-trash-restore-mode" value="other"${defaultMode === "other" ? " checked" : ""}${activeBases.length ? "" : " disabled"} />
+            <strong>恢复到其他活跃知识库</strong>
+          </div>
+          <div class="kb-trash-choice-sub">
+            ${activeBases.length
+              ? `<select id="kb-trash-other-kb-select">${optionsHtml}</select>`
+              : `<span class="muted-inline">暂无其他活跃知识库，可选择右侧恢复原知识库</span>`}
+          </div>
+        </label>
+        ${canRestoreOrigKb ? `
+        <label class="kb-trash-choice-card${defaultMode === "restore-kb" ? " is-selected" : ""}">
+          <div class="kb-trash-choice-head">
+            <input type="radio" name="kb-trash-restore-mode" value="restore-kb"${defaultMode === "restore-kb" ? " checked" : ""} />
+            <strong>先恢复原知识库「${esc(orig.kbName)}」并放回该文档</strong>
+          </div>
+          <div class="kb-trash-choice-sub">
+            <span class="kb-trash-choice-hint">默认仅恢复空壳原库并放入此文档</span>
+            ${withKbCount > 0 ? `<label class="note-action-check kb-trash-subcheck">
+              <input type="checkbox" id="kb-trash-restore-all-with-kb" />
+              <span>一并恢复原库删除时的全部文档（共 ${withKbCount} 篇）</span>
+            </label>` : ""}
+          </div>
+        </label>` : `<div class="kb-trash-action-warn">原知识库已被彻底删除，仅支持恢复到其他活跃知识库。</div>`}
+      </div>
+    `,
+    footerHtml: `
+      <button type="button" class="button quiet" data-close="kb-trash-action-modal">取消</button>
+      <button type="button" class="button primary" id="kb-trash-restore-choice-confirm"${(!activeBases.length && !canRestoreOrigKb) ? " disabled" : ""}>确认恢复</button>
+    `,
+    onMount: (modal) => {
+      modal.querySelectorAll("[data-close]").forEach((btn) => btn.addEventListener("click", () => kbCtx.closeModal(btn.dataset.close)));
+      const syncCards = () => {
+        const selected = modal.querySelector('input[name="kb-trash-restore-mode"]:checked')?.value || defaultMode;
+        modal.querySelectorAll(".kb-trash-choice-card").forEach((card) => {
+          const radio = card.querySelector('input[type="radio"]');
+          card.classList.toggle("is-selected", Boolean(radio && radio.value === selected));
+        });
+      };
+      modal.querySelectorAll('input[name="kb-trash-restore-mode"]').forEach((r) => r.addEventListener("change", syncCards));
+      modal.querySelector("#kb-trash-other-kb-select")?.addEventListener("focus", () => {
+        const otherRadio = modal.querySelector('input[name="kb-trash-restore-mode"][value="other"]');
+        if (otherRadio && !otherRadio.disabled) {
+          otherRadio.checked = true;
+          syncCards();
+        }
+      });
+      modal.querySelector("#kb-trash-restore-all-with-kb")?.addEventListener("change", () => {
+        const kbRadio = modal.querySelector('input[name="kb-trash-restore-mode"][value="restore-kb"]');
+        if (kbRadio) {
+          kbRadio.checked = true;
+          syncCards();
+        }
+      });
+      modal.querySelector("#kb-trash-restore-choice-confirm")?.addEventListener("click", () => {
+        const mode = modal.querySelector('input[name="kb-trash-restore-mode"]:checked')?.value || defaultMode;
+        if (mode === "other") {
+          const targetKbId = modal.querySelector("#kb-trash-other-kb-select")?.value || "";
+          const targetKb = findPage(targetKbId);
+          if (!targetKb) return;
+          if (restoreDocToTargetKb(doc.id, targetKb.id)) {
+            kbCtx.closeModal("kb-trash-action-modal");
+            renderKnowledgeTrashModal();
+            kbCtx.render();
+            kbCtx.showToast(`已恢复文档至「${targetKb.title || "知识库"}」`);
+          }
+          return;
+        }
+        if (mode === "restore-kb" && canRestoreOrigKb) {
+          const restoreAll = Boolean(modal.querySelector("#kb-trash-restore-all-with-kb")?.checked);
+          if (restoreAll) {
+            const res = restoreKnowledgeBase(orig.kb.id, { extraDocId: doc.id });
+            kbCtx.closeModal("kb-trash-action-modal");
+            renderKnowledgeTrashModal();
+            kbCtx.render();
+            kbCtx.showToast(`已恢复知识库「${orig.kbName}」及 ${res.restoredDocCount} 篇文档`);
+          } else {
+            restoreShellKbWithDoc(doc.id, orig.kb.id);
+            kbCtx.closeModal("kb-trash-action-modal");
+            renderKnowledgeTrashModal();
+            kbCtx.render();
+            kbCtx.showToast(`已恢复知识库「${orig.kbName}」并放回「${doc.title || "无标题页面"}」`);
+          }
+        }
+      });
+    }
+  });
+}
+
+function openPurgeKbConfirmDialog(kbId) {
+  const kb = findPage(kbId);
+  if (!kb || !isKnowledgeBaseEntry(kb)) return;
+  const withKbDocs = trashedDocsWithKb(kb.id);
+  const aloneDocs = trashedAloneDocs({ kbId: kb.id });
+  const kbName = kb.title || kb.data?.name || "未命名知识库";
+
+  openTrashActionModal({
+    eyebrow: "彻底删除",
+    title: "彻底删除知识库",
+    bodyHtml: `
+      <p class="kb-trash-action-desc">确定要彻底删除「<strong>${esc(kbName)}</strong>」${withKbDocs.length ? `及其随库打包的 <strong>${withKbDocs.length}</strong> 篇文档` : ""}吗？此操作无法撤销。</p>
+      ${aloneDocs.length ? `
+      <label class="note-action-check kb-trash-purge-check">
+        <input type="checkbox" id="kb-trash-purge-alone-check" checked />
+        <span>同时彻底清理此前单独删除的 ${aloneDocs.length} 篇该库文档</span>
+      </label>` : ""}
+    `,
+    footerHtml: `
+      <button type="button" class="button quiet" data-close="kb-trash-action-modal">取消</button>
+      <button type="button" class="button danger" id="kb-trash-purge-kb-confirm">确认彻底删除</button>
+    `,
+    onMount: (modal) => {
+      modal.querySelectorAll("[data-close]").forEach((btn) => btn.addEventListener("click", () => kbCtx.closeModal(btn.dataset.close)));
+      modal.querySelector("#kb-trash-purge-kb-confirm")?.addEventListener("click", async () => {
+        const purgeAlone = aloneDocs.length ? Boolean(modal.querySelector("#kb-trash-purge-alone-check")?.checked) : false;
+        kbCtx.closeModal("kb-trash-action-modal");
+        const idsToPurge = new Set([kb.id, ...withKbDocs.map((d) => d.id)]);
+        if (purgeAlone) {
+          aloneDocs.forEach((d) => idsToPurge.add(d.id));
+        } else if (aloneDocs.length) {
+          const updatedAlone = aloneDocs.map((d) => {
+            const nextParentId = idsToPurge.has(d.data?.parentId) ? "" : (d.data?.parentId || "");
+            d.data = { ...(d.data || {}), parentId: nextParentId, kbId: kb.id, kbTitle: kbName };
+            return d;
+          });
+          saveBatchKnowledgeChanges(updatedAlone);
+        }
+        await purgeEntriesByIds(idsToPurge);
+        kbCtx.showToast(`已彻底删除知识库「${kbName}」`);
+      });
+    }
+  });
+}
+
+function openEmptyTrashConfirmDialog() {
+  const scopeKbId = kbState.trashScopeKbId || "";
+  if (scopeKbId) {
+    const scopedDocs = trashedAloneDocs({ kbId: scopeKbId });
+    if (!scopedDocs.length) return;
+    const kb = findPage(scopeKbId);
+    const kbName = kb?.title || kb?.data?.name || "当前知识库";
+    openTrashActionModal({
+      eyebrow: "清空回收站",
+      title: "清理当前库已删除文档",
+      bodyHtml: `<p class="kb-trash-action-desc">确定要彻底清理「<strong>${esc(kbName)}</strong>」回收站中的 <strong>${scopedDocs.length}</strong> 篇已删除文档吗？此操作无法撤销。</p>`,
+      footerHtml: `
+        <button type="button" class="button quiet" data-close="kb-trash-action-modal">取消</button>
+        <button type="button" class="button danger" id="kb-trash-empty-confirm">确认清理</button>
+      `,
+      onMount: (modal) => {
+        modal.querySelectorAll("[data-close]").forEach((btn) => btn.addEventListener("click", () => kbCtx.closeModal(btn.dataset.close)));
+        modal.querySelector("#kb-trash-empty-confirm")?.addEventListener("click", async () => {
+          kbCtx.closeModal("kb-trash-action-modal");
+          const idsToPurge = new Set(scopedDocs.map((d) => d.id));
+          const updatedChildren = [];
+          for (const entry of kbCtx.getEntries()) {
+            if (isKnowledgeDocEntry(entry) && isKnowledgeTrashed(entry) && !idsToPurge.has(entry.id) && idsToPurge.has(entry.data?.parentId)) {
+              entry.data = { ...(entry.data || {}), parentId: scopeKbId, kbId: scopeKbId, kbTitle: kbName };
+              updatedChildren.push(entry);
+            }
+          }
+          if (updatedChildren.length) saveBatchKnowledgeChanges(updatedChildren);
+          await purgeEntriesByIds(idsToPurge);
+          kbCtx.showToast(`已清理「${kbName}」回收站`);
+        });
+      }
+    });
+    return;
+  }
+
+  const allTrashed = trashedKnowledgePages();
+  if (!allTrashed.length) return;
+  const aloneCount = trashedAloneDocs().length;
+  const kbCount = trashedKnowledgeBases().length;
+  const summaryParts = [];
+  if (aloneCount) summaryParts.push(`${aloneCount} 篇已删除文档`);
+  if (kbCount) summaryParts.push(`${kbCount} 个已删除知识库`);
+  const summaryText = summaryParts.length ? summaryParts.join("和 ") : `${allTrashed.length} 项内容`;
+
+  openTrashActionModal({
+    eyebrow: "清空回收站",
+    title: "清空全部回收站",
+    bodyHtml: `<p class="kb-trash-action-desc">确定要彻底清空回收站中的 <strong>${esc(summaryText)}</strong>（含库内打包文档）吗？此操作无法撤销。</p>`,
+    footerHtml: `
+      <button type="button" class="button quiet" data-close="kb-trash-action-modal">取消</button>
+      <button type="button" class="button danger" id="kb-trash-empty-confirm">确认清空</button>
+    `,
+    onMount: (modal) => {
+      modal.querySelectorAll("[data-close]").forEach((btn) => btn.addEventListener("click", () => kbCtx.closeModal(btn.dataset.close)));
+      modal.querySelector("#kb-trash-empty-confirm")?.addEventListener("click", async () => {
+        kbCtx.closeModal("kb-trash-action-modal");
+        await purgeEntriesByIds(new Set(allTrashed.map((p) => p.id)));
+        kbCtx.showToast("知识库回收站已清空");
+      });
+    }
+  });
+}
+
+async function purgeSingleDoc(docId) {
+  const doc = findPage(docId);
+  if (!doc) return;
+  const orig = getOriginalKbInfo(doc);
+  const relinkedChildren = [];
+  for (const entry of kbCtx.getEntries()) {
+    if (isKnowledgeDocEntry(entry) && isKnowledgeTrashed(entry) && entry.id !== doc.id && entry.data?.parentId === doc.id) {
+      entry.data = {
+        ...(entry.data || {}),
+        parentId: doc.data?.parentId || orig.kbId || "",
+        ...(orig.kbId ? { kbId: orig.kbId, kbTitle: orig.kbName } : {})
+      };
+      relinkedChildren.push(entry);
+    }
+  }
+  if (relinkedChildren.length) saveBatchKnowledgeChanges(relinkedChildren);
+  await purgeEntriesByIds(new Set([doc.id]));
+  kbCtx.showToast("文档已彻底删除");
+}
+
+function bindKnowledgeTrashModalEvents() {
+  if (kbState.trashModalBound) return;
+  kbState.trashModalBound = true;
+  document.querySelectorAll("[data-kb-trash-tab]").forEach((tabBtn) => {
+    tabBtn.addEventListener("click", () => {
+      const nextTab = tabBtn.dataset.kbTrashTab === "kbs" ? "kbs" : "docs";
+      kbState.trashTab = nextTab;
+      if (nextTab === "kbs" && kbState.trashScopeKbId) {
+        kbState.trashScopeKbId = "";
+      }
+      renderKnowledgeTrashModal();
+    });
+  });
+  const searchInput = document.querySelector("#kb-trash-search-input");
+  searchInput?.addEventListener("input", () => {
+    kbState.trashSearch = searchInput.value || "";
+    renderKnowledgeTrashModal();
+  });
+  document.querySelector("#kb-trash-empty-btn")?.addEventListener("click", openEmptyTrashConfirmDialog);
+}
+
+function renderKnowledgeTrashModal() {
+  bindKnowledgeTrashModalEvents();
+  const container = document.querySelector("#kb-trash-list");
+  const emptyBtn = document.querySelector("#kb-trash-empty-btn");
+  const docsCountEl = document.querySelector("#kb-trash-docs-count");
+  const kbsCountEl = document.querySelector("#kb-trash-kbs-count");
+  const docsTabBtn = document.querySelector("#kb-trash-tab-docs");
+  const kbsTabBtn = document.querySelector("#kb-trash-tab-kbs");
+  const scopeBarEl = document.querySelector("#kb-trash-scope-bar");
+  const subtitleEl = document.querySelector("#kb-trash-subtitle");
+  if (!container) return;
+
+  const scopeKbId = kbState.trashScopeKbId || "";
+  const scopedKb = scopeKbId ? findPage(scopeKbId) : null;
+  if (scopeKbId && (!scopedKb || isKnowledgeTrashed(scopedKb))) {
+    kbState.trashScopeKbId = "";
+  }
+  const activeScopeKbId = kbState.trashScopeKbId || "";
+
+  const allAloneDocs = trashedAloneDocs({ kbId: activeScopeKbId });
+  const allTrashedKbs = trashedKnowledgeBases();
+  const nowMs = Date.now();
+  const q = kbState.trashSearch.trim().toLowerCase();
+
+  if (subtitleEl) {
+    subtitleEl.textContent = `删除的内容将保留 ${KB_TRASH_RETENTION_DAYS} 天，到期后自动彻底清理`;
+  }
+  if (docsCountEl) docsCountEl.textContent = String(allAloneDocs.length);
+  if (kbsCountEl) kbsCountEl.textContent = String(allTrashedKbs.length);
+  if (docsTabBtn) {
+    const active = kbState.trashTab !== "kbs";
+    docsTabBtn.classList.toggle("active", active);
+    docsTabBtn.setAttribute("aria-selected", String(active));
+  }
+  if (kbsTabBtn) {
+    const active = kbState.trashTab === "kbs";
+    kbsTabBtn.classList.toggle("active", active);
+    kbsTabBtn.setAttribute("aria-selected", String(active));
+  }
+  if (emptyBtn) {
+    emptyBtn.innerHTML = `${KB_TRASH_SVG}<span>清空回收站</span>`;
+    emptyBtn.hidden = activeScopeKbId ? !allAloneDocs.length : (!allAloneDocs.length && !allTrashedKbs.length);
+  }
+  if (scopeBarEl) {
+    if (activeScopeKbId && scopedKb) {
+      scopeBarEl.hidden = false;
+      scopeBarEl.innerHTML = `<span>当前仅显示「<strong>${esc(scopedKb.title || scopedKb.data?.name || "当前知识库")}</strong>」的已删除文档</span><button type="button" class="kb-trash-scope-clear" data-kb-trash-clear-scope>查看全部回收站</button>`;
+      scopeBarEl.querySelector("[data-kb-trash-clear-scope]")?.addEventListener("click", () => {
+        kbState.trashScopeKbId = "";
+        renderKnowledgeTrashModal();
+      });
+    } else {
+      scopeBarEl.hidden = true;
+      scopeBarEl.innerHTML = "";
+    }
+  }
+
+  if (kbState.trashTab === "kbs") {
+    const filteredKbs = q
+      ? allTrashedKbs.filter((kb) => {
+        const kbText = `${kb.title || ""} ${kb.data?.name || ""} ${kb.data?.description || ""}`.toLowerCase();
+        if (kbText.includes(q)) return true;
+        return trashedDocsWithKb(kb.id).some((d) => `${d.title || ""} ${d.content || ""}`.toLowerCase().includes(q));
+      })
+      : allTrashedKbs;
+
+    if (!filteredKbs.length) {
+      container.innerHTML = `<div class="note-trash-empty">${q ? "没有找到匹配的已删除知识库。" : "暂无已删除知识库。"}</div>`;
+      return;
+    }
+
+    container.innerHTML = filteredKbs.map((kb) => {
+      const withKbDocs = trashedDocsWithKb(kb.id);
+      const isExpanded = kbState.trashExpandedKbs.has(kb.id);
+      const deletedMs = toTimestampMs(kb.data?.deletedAt ?? kb.data?.trashedAt, nowMs);
+      const dateStr = formatTrashDate(deletedMs);
+      const remainDays = getTrashRemainingDays(deletedMs, nowMs);
+      const filteredPreviewDocs = q
+        ? withKbDocs.filter((d) => `${d.title || ""} ${d.content || ""}`.toLowerCase().includes(q) || `${kb.title || ""} ${kb.data?.name || ""}`.toLowerCase().includes(q))
+        : withKbDocs;
+
+      return `<article class="kb-trash-kb-card${isExpanded ? " is-expanded" : ""}" data-kb-trash-kb="${esc(kb.id)}">
+        <div class="kb-trash-kb-head">
+          <div class="kb-trash-kb-left">
+            <span class="kb-trash-kb-icon-wrap">${renderPageIconHtml(kb, { size: 22, fallback: "▤", className: "kb-trash-kb-icon" })}</span>
+            <div class="kb-trash-kb-info">
+              <div class="kb-trash-kb-title-row">
+                <strong class="kb-trash-kb-name">${esc(kb.title || kb.data?.name || "未命名知识库")}</strong>
+                <span class="kb-trash-count-pill">内含 ${withKbDocs.length} 篇文档</span>
+              </div>
+              <div class="kb-trash-meta">删除于 ${esc(dateStr)} · 剩余 ${remainDays} 天</div>
+            </div>
+          </div>
+          <div class="kb-trash-item-actions">
+            <button type="button" class="kb-trash-preview-btn" data-kb-trash-toggle-preview="${esc(kb.id)}" aria-expanded="${isExpanded ? "true" : "false"}">${isExpanded ? "收起预览 ▴" : "预览内容 ▾"}</button>
+            <button type="button" class="kb-trash-restore-btn" data-kb-trash-restore-kb="${esc(kb.id)}">恢复整库</button>
+            <button type="button" class="kb-trash-purge-btn" data-kb-trash-purge-kb="${esc(kb.id)}">彻底删除</button>
+          </div>
+        </div>
+        ${isExpanded ? `<div class="kb-trash-kb-preview">
+          <div class="kb-trash-preview-hint">${KB_INFO_SVG}<span>注：仅包含删除库时仍存活的文档；此前单独删除的文档仍保留在「已删除文档」中</span></div>
+          ${filteredPreviewDocs.length
+            ? `<div class="kb-trash-preview-list">${filteredPreviewDocs.map((doc) => `<div class="kb-trash-preview-row">
+                <span class="kb-trash-preview-doc">${KB_DOC_ICON_SVG}<span class="kb-trash-preview-doc-title">${esc(doc.title || "无标题页面")}</span></span>
+                <button type="button" class="kb-trash-rescue-btn" data-kb-trash-rescue="${esc(doc.id)}">捞出到其他库</button>
+              </div>`).join("")}</div>`
+            : `<div class="kb-trash-preview-empty">${q ? "该知识库内没有匹配的文档。" : "该知识库删除时没有包含存活文档。"}</div>`}
+        </div>` : ""}
+      </article>`;
+    }).join("");
+
+    container.querySelectorAll("[data-kb-trash-toggle-preview]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const kbId = btn.dataset.kbTrashTogglePreview;
+        if (kbState.trashExpandedKbs.has(kbId)) kbState.trashExpandedKbs.delete(kbId);
+        else kbState.trashExpandedKbs.add(kbId);
+        renderKnowledgeTrashModal();
+      });
+    });
+    container.querySelectorAll("[data-kb-trash-restore-kb]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const kbId = btn.dataset.kbTrashRestoreKb;
+        const kb = findPage(kbId);
+        if (!kb) return;
+        const res = restoreKnowledgeBase(kbId);
+        if (res.ok) {
+          renderKnowledgeTrashModal();
+          kbCtx.render();
+          kbCtx.showToast(res.restoredDocCount ? `已恢复知识库「${kb.title || "知识库"}」（含 ${res.restoredDocCount} 篇文档）` : `已恢复知识库「${kb.title || "知识库"}」`);
+        }
+      });
+    });
+    container.querySelectorAll("[data-kb-trash-purge-kb]").forEach((btn) => {
+      btn.addEventListener("click", () => openPurgeKbConfirmDialog(btn.dataset.kbTrashPurgeKb));
+    });
+    container.querySelectorAll("[data-kb-trash-rescue]").forEach((btn) => {
+      btn.addEventListener("click", () => openRescueDocDialog(btn.dataset.kbTrashRescue));
+    });
+    return;
+  }
+
+  const filteredDocs = q
+    ? allAloneDocs.filter((page) => {
+      const orig = getOriginalKbInfo(page);
+      return `${page.title || ""} ${page.content || ""} ${orig.kbName}`.toLowerCase().includes(q);
+    })
+    : allAloneDocs;
+
+  if (!filteredDocs.length) {
+    container.innerHTML = `<div class="note-trash-empty">${q ? "没有找到匹配的已删除文档。" : (activeScopeKbId ? "当前知识库下没有已删除文档。" : "暂无已删除文档。")}</div>`;
+    return;
+  }
+
+  container.innerHTML = filteredDocs.map((page) => {
+    const orig = getOriginalKbInfo(page);
+    const deletedMs = toTimestampMs(page.data?.deletedAt ?? page.data?.trashedAt, nowMs);
+    const dateStr = formatTrashDate(deletedMs);
+    const remainDays = getTrashRemainingDays(deletedMs, nowMs);
+    return `<article class="kb-trash-doc-card" data-kb-trash-doc="${esc(page.id)}">
+      <div class="kb-trash-doc-left">
+        <span class="kb-trash-doc-icon-wrap">${renderPageIconHtml(page, { size: 17, className: "kb-trash-doc-icon" })}</span>
+        <div class="kb-trash-doc-info">
+          <div class="kb-trash-doc-title-row">
+            <strong class="kb-trash-doc-title">${esc(page.title || "无标题页面")}</strong>
+          </div>
+          <div class="kb-trash-meta">
+            <span>来自：${esc(orig.kbName)}</span>${orig.isDeleted ? `<span class="kb-trash-orig-deleted-tag">原库已删</span>` : ""}<span> · 删除于 ${esc(dateStr)} · 剩余 ${remainDays} 天</span>
+          </div>
+        </div>
+      </div>
+      <div class="kb-trash-item-actions">
+        <button type="button" class="kb-trash-restore-btn" data-kb-trash-restore="${esc(page.id)}">恢复</button>
+        <button type="button" class="kb-trash-purge-btn" data-kb-trash-purge="${esc(page.id)}">彻底删除</button>
+      </div>
+    </article>`;
+  }).join("");
+
+  container.querySelectorAll("[data-kb-trash-restore]").forEach((btn) => {
+    btn.addEventListener("click", () => restoreAloneDocToOriginalKb(btn.dataset.kbTrashRestore));
+  });
+  container.querySelectorAll("[data-kb-trash-purge]").forEach((btn) => {
+    btn.addEventListener("click", () => { void purgeSingleDoc(btn.dataset.kbTrashPurge); });
+  });
+}
+
+function trashKnowledgeNodes(ids = []) {
+  const uniqueIds = [...new Set(ids.filter(Boolean))];
+  const targets = uniqueIds.map(findPage).filter((p) => p && !isKnowledgeTrashed(p));
+  if (!targets.length) return;
   const nowIso = new Date().toISOString();
   const nowMs = toTimestampMs(nowIso);
-  const rootIsKb = isKnowledgeBaseEntry(page);
-  const markTree = (pid) => {
-    const p = findPage(pid);
-    if (!p || isKnowledgeTrashed(p)) return;
-    const nextData = { ...(p.data || {}), trashedAt: nowIso, deletedAt: nowMs };
-    if (!isKnowledgeBaseEntry(p)) {
-      nextData.deleteType = rootIsKb ? "deleted_with_kb" : "deleted_alone";
+  const trashedSet = new Set();
+  const changed = [];
+  const activeKbsToTouch = new Set();
+
+  for (const target of targets) {
+    if (isKnowledgeBaseEntry(target)) {
+      if (!trashedSet.has(target.id)) {
+        trashedSet.add(target.id);
+        target.data = { ...(target.data || {}), trashedAt: nowIso, deletedAt: nowMs };
+        changed.push(target);
+      }
+      const aliveDocs = knowledgeDocs({ includeTrashed: false });
+      for (const doc of aliveDocs) {
+        if (trashedSet.has(doc.id)) continue;
+        if (getRawRootKbId(doc) !== target.id) continue;
+        trashedSet.add(doc.id);
+        doc.data = {
+          ...(doc.data || {}),
+          trashedAt: nowIso,
+          deletedAt: nowMs,
+          deleteType: "deleted_with_kb",
+          kbId: target.id,
+          kbTitle: target.title || target.data?.name || "未命名知识库"
+        };
+        changed.push(doc);
+      }
+    } else {
+      const markAloneSubtree = (pid) => {
+        if (trashedSet.has(pid)) return;
+        const p = findPage(pid);
+        if (!p || isKnowledgeTrashed(p) || isKnowledgeBaseEntry(p)) return;
+        const origKb = getRawRootKb(p);
+        trashedSet.add(p.id);
+        p.data = {
+          ...(p.data || {}),
+          trashedAt: nowIso,
+          deletedAt: nowMs,
+          deleteType: "deleted_alone",
+          ...(origKb ? { kbId: origKb.id, kbTitle: origKb.title || origKb.data?.name || "未命名知识库" } : {})
+        };
+        changed.push(p);
+        if (origKb && !isKnowledgeTrashed(origKb) && !trashedSet.has(origKb.id)) {
+          activeKbsToTouch.add(origKb);
+        }
+        childrenOf(pid).forEach((child) => markAloneSubtree(child.id));
+      };
+      markAloneSubtree(target.id);
     }
-    p.data = nextData;
-    savePage(p, { immediate: true });
-    childrenOf(pid).forEach((child) => markTree(child.id));
-  };
-  markTree(id);
+  }
+
+  for (const kb of activeKbsToTouch) {
+    if (!trashedSet.has(kb.id)) {
+      kb.data = { ...(kb.data || {}), updatedAt: nowMs };
+      changed.push(kb);
+    }
+  }
+
+  saveBatchKnowledgeChanges(changed);
+  trashedSet.forEach((tid) => kbState.selectedPages.delete(tid));
+
   if (kbState.layout) {
     kbState.layout = sanitizeSplitNode(kbState.layout, true) || { type: "pane", id: "pane-1", tabs: [], activeTabId: "" };
     const panes = collectPanes(kbState.layout);
     if (!findPane(kbState.activePaneId)) kbState.activePaneId = panes[0]?.id || "pane-1";
     saveSplitLayout();
   }
-  if (id === kbState.activeKbId) {
-    kbState.activeKbId = null;
+  if (kbState.activeKbId && trashedSet.has(kbState.activeKbId)) {
+    setActiveKbId(null);
     kbState.activePageId = "";
-  } else if (kbState.activePageId === id || findPage(kbState.activePageId)?.data?.trashedAt) {
+  } else if (trashedSet.has(kbState.activePageId) || findPage(kbState.activePageId)?.data?.trashedAt) {
     const activePane = findPane(kbState.activePaneId) || collectPanes(kbState.layout)[0];
     const sameKbNext = kbState.activeKbId ? (childrenOf(kbState.activeKbId)[0] || findPage(kbState.activeKbId)) : knowledgePages()[0];
     kbState.activePageId = activePane?.activeTabId || sameKbNext?.id || "";
   }
   kbCtx.render();
-  kbCtx.showToast("已移入知识库回收站");
+  kbCtx.showToast(targets.length > 1 ? `已将 ${targets.length} 项移入回收站` : "已移入回收站");
+}
+
+function trashKnowledgePage(id) {
+  trashKnowledgeNodes([id]);
 }
 
 function duplicateKnowledgePage(id) {
@@ -4274,18 +5099,6 @@ export function bindKnowledgeWorkspace() {
       else if (event.key === "ArrowUp") { event.preventDefault(); kbState.cmdIndex = (kbState.cmdIndex - 1 + items.length) % items.length; renderCommandPaletteList(); }
       else if (event.key === "Enter") { event.preventDefault(); items[kbState.cmdIndex]?.click(); }
     });
-    document.querySelector("#kb-trash-empty-btn")?.addEventListener("click", async () => {
-      const list = trashedKnowledgePages();
-      if (!list.length) return;
-      const ids = new Set(list.map((p) => p.id));
-      ids.forEach((id) => kbCtx.markPendingDelete?.(id));
-      kbCtx.setEntries(kbCtx.getEntries().filter((e) => !ids.has(e.id)));
-      kbCtx.persistLocal();
-      renderKnowledgeTrashModal();
-      kbCtx.render();
-      for (const id of ids) await kbCtx.deleteRemote(id);
-      kbCtx.showToast("知识库回收站已清空");
-    });
   }
 
   // Mobile tree/editor switch
@@ -5033,29 +5846,7 @@ export function bindKnowledgeWorkspace() {
   workspace.querySelector("[data-kb-multi-trash]")?.addEventListener("click", () => {
     const ids = [...kbState.selectedPages].filter((id) => findPage(id));
     if (!ids.length) return;
-    const nowIso = new Date().toISOString();
-    const nowMs = toTimestampMs(nowIso);
-    const trashedSet = new Set();
-    const markTreeTrash = (pid) => {
-      if (trashedSet.has(pid)) return;
-      const p = findPage(pid);
-      if (!p) return;
-      trashedSet.add(pid);
-      const nextData = { ...(p.data || {}), trashedAt: nowIso, deletedAt: nowMs };
-      if (!isKnowledgeBaseEntry(p)) nextData.deleteType = "deleted_alone";
-      p.data = nextData;
-      savePage(p, { immediate: true });
-      childrenOf(pid).forEach((child) => markTreeTrash(child.id));
-    };
-    ids.forEach(markTreeTrash);
-    kbState.selectedPages.clear();
-    if (trashedSet.has(kbState.activePageId)) {
-      const next = knowledgePages()[0];
-      kbState.activePageId = next?.id || "";
-    }
-    saveSplitLayout();
-    kbCtx.render();
-    kbCtx.showToast(`已将 ${ids.length} 项移入回收站`);
+    trashKnowledgeNodes(ids);
   });
 
   workspace.querySelector("[data-kb-multi-move]")?.addEventListener("click", (e) => {

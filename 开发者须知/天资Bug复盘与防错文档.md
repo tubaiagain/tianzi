@@ -136,6 +136,18 @@
   1. `app.js` 顶层将 `let cloud = null; let session = null;` 置于所有可能调用 `persistLocal()` 的初始化迁移之前；
   2. 知识库大厅卡片/列表行与分组排序统一采用基于 `window` Pointer Events 的自研拖拽引擎（`kbLobbyDrag`）：鼠标端严格校验 `Math.hypot(dx, dy) >= 5` 阈值避免普通点击误判，触摸端对卡片走 `320ms` 长按判定且滑移 `> 8px` 立即放行垂直滚动，仅分组抓手 `.kb-group-drag-handle` 设置 `touch-action: none`；分组拖放排序通过容器 CSS 类 `.is-group-reordering` 无重建收起组体，悬停折叠分组 `400ms` 原地切类展开而不销毁被拖节点；
   3. 元数据变更（`isPinned`、`groupId`、`sortOrder`、分组重命名/排序）统一使用 `saveKnowledgeMetaChanges()` 仅刷新顶层同步用 `entry.updatedAt` 而保留 `entry.data.updatedAt`；同组调序必须以当前 `kbState.sortMode` 的渲染顺序 `getDashboardBucketKbs(dstKey, kbState.sortMode)` 为基准计算新索引。
+
+#### （12）回收站「单删 / 整库删」边界：已删父链截断、捞出子节点串库、空壳原库幽灵文档与双层弹窗 `Esc` 错关
+- **问题与原因**：
+  1. **原库归属识别被软删除截断**：旧版 `getRootKbId()` 遇到 `parent.data.trashedAt` 即提前 `break`，导致知识库被删后，库内所有已删除文档（含此前单删的 `deleted_alone` 与随库删的 `deleted_with_kb`）均无法回溯到原属知识库；
+  2. **捞出或彻底清理父节点导致子节点失联或串库**：若已删文档 `D` 下仍挂有已删子文档 `D_child`（`parentId = D.id`），在将 `D` 捞出到其他活跃知识库 `T` 时若未重接 `D_child.parentId`，`D_child` 会因 `parentId` 链路跟随 `D` 而错误归入目标库 `T`；
+  3. **空壳原库恢复留下幽灵文档**：在「原库已删」二选一恢复弹窗中选择「先恢复原知识库并放回该文档」且未勾选「一并恢复原库删除时的全部文档」时，原知识库转为活跃并离开「已删除知识库」Tab，若不处理该库剩余的 `deleted_with_kb` 文档，它们会同时从两个 Tab 中消失成为不可见幽灵数据；
+  4. **叠层弹窗按 `Esc` 误关底层弹窗**：`app.js` 全局 `Escape` 监听原先使用 `document.querySelector(".modal-backdrop:not([hidden])")` 只取 DOM 首个打开遮罩，导致在回收站上方打开二次确认框时按 `Esc` 会误关底层回收站弹窗。
+- **预防与修复规范**：
+  1. 回收站专用回溯链 `getRawRootKb()` / `getOriginalKbInfo()` 遍历完整 `parentId` 链（不因 `trashedAt` 中断），并在软删除时快照 `kbId`/`kbTitle` 作为父节点物理清理后的兜底元数据；`trashKnowledgeNodes()` 删库时仅扫描 `deletedAt === null` 的存活文档写入 `deleteType = 'deleted_with_kb'`，严格保留既有 `deleted_alone` 文档；
+  2. `restoreDocToTargetKb()` 与 `purgeSingleDoc()` 在变更或移除文档前先将仍处于回收站的子节点 `parentId` 重接至原父节点或原属知识库；
+  3. `restoreShellKbWithDoc()` 在恢复空壳原库时将未一并恢复的 `deleted_with_kb` 文档平滑转为 `deleted_alone`，确保其继续在「已删除文档」中可见且可恢复/清理；
+  4. `app.js` 全局 `Escape` 处理与返回栈统一取 `openModals[openModals.length - 1]`（最顶层可见弹窗）。
 - **原因**：
   1. `styles.css` 在全局通配符 `*` 上设置了 `overscroll-behavior: none`。在 Chromium/Blink（含 Android WebView 与移动端 Chrome/Edge）中，当带有 `overflow: hidden` 的非滚动卡片或截断文本元素（如知识库首页占满首屏的 `.kb-recent-card { overflow: hidden }`、`.kb-base-title`、`.kb-base-desc`）也拥有 `overscroll-behavior: none` 时，Blink 合成器会将其视为滚动链阻断边界（scroll-chaining boundary），把触摸滑动吞掉而不向上传递给外层的 `.kb-canvas-scroll`，导致手指落在「最近访问」卡片上滑动时完全无法滚动；
   2. `app.js` 全局 `touchmove` 防回弹监听器若未对首帧 `±2px` 触控微抖动留出容差、未放行横向滚动容器（`overflow-x: auto`）与 `<input type="range">`，在边界状态下易提前调用 `e.preventDefault()` 锁死整次触摸手势；

@@ -13,7 +13,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./styles.css?v=kb-lobby-4" />
+    <link rel="stylesheet" href="./styles.css?v=kb-lobby-5" />
   </head>
   <body>
     <div class="app-shell">
@@ -284,9 +284,42 @@
       </section>
     </div>
     <div class="modal-backdrop" id="kb-trash-modal" hidden>
-      <section class="modal note-history-modal" role="dialog" aria-modal="true" aria-labelledby="kb-trash-title">
-        <header class="modal-header"><div><span class="eyebrow" id="kb-trash-subtitle">知识库回收站</span><h2 id="kb-trash-title">已删除页面</h2></div><div class="note-trash-head-actions"><button type="button" class="button quiet danger-text" id="kb-trash-empty-btn" hidden>清空回收站</button><button class="close-button" data-close="kb-trash-modal" aria-label="关闭">×</button></div></header>
-        <div class="note-history-list" id="kb-trash-list"></div>
+      <section class="modal kb-trash-modal" role="dialog" aria-modal="true" aria-labelledby="kb-trash-title">
+        <header class="modal-header kb-trash-header">
+          <div class="kb-trash-header-text">
+            <h2 id="kb-trash-title">回收站</h2>
+            <p class="kb-trash-subtitle" id="kb-trash-subtitle">删除的内容将保留 30 天，到期后自动彻底清理</p>
+          </div>
+          <div class="note-trash-head-actions">
+            <button type="button" class="kb-trash-empty-link" id="kb-trash-empty-btn" hidden></button>
+            <button type="button" class="close-button" data-close="kb-trash-modal" aria-label="关闭">×</button>
+          </div>
+        </header>
+        <div class="kb-trash-toolbar">
+          <div class="kb-trash-tabs" role="tablist" aria-label="回收站分类">
+            <button type="button" role="tab" class="kb-trash-tab active" id="kb-trash-tab-docs" data-kb-trash-tab="docs" aria-selected="true">已删除文档 (<span id="kb-trash-docs-count">0</span>)</button>
+            <button type="button" role="tab" class="kb-trash-tab" id="kb-trash-tab-kbs" data-kb-trash-tab="kbs" aria-selected="false">已删除知识库 (<span id="kb-trash-kbs-count">0</span>)</button>
+          </div>
+          <label class="kb-trash-search" aria-label="搜索已删除内容">
+            <span class="kb-trash-search-icon" aria-hidden="true">⌕</span>
+            <input type="search" id="kb-trash-search-input" placeholder="搜索已删除内容..." autocomplete="off" />
+          </label>
+        </div>
+        <div class="kb-trash-scope-bar" id="kb-trash-scope-bar" hidden></div>
+        <div class="kb-trash-list" id="kb-trash-list"></div>
+      </section>
+    </div>
+    <div class="modal-backdrop kb-trash-submodal-backdrop" id="kb-trash-action-modal" hidden>
+      <section class="modal kb-trash-action-modal" role="dialog" aria-modal="true" aria-labelledby="kb-trash-action-title">
+        <header class="modal-header">
+          <div>
+            <span class="eyebrow" id="kb-trash-action-eyebrow">回收站操作</span>
+            <h2 id="kb-trash-action-title">确认操作</h2>
+          </div>
+          <button type="button" class="close-button" data-close="kb-trash-action-modal" aria-label="关闭">×</button>
+        </header>
+        <div class="kb-trash-action-body" id="kb-trash-action-body"></div>
+        <div class="modal-actions" id="kb-trash-action-footer"></div>
       </section>
     </div>
     <div class="modal-backdrop" id="kb-cmd-modal" hidden>
@@ -296,6 +329,6 @@
       </section>
     </div>
     <div class="toast" id="toast" role="status"></div>
-    <script type="module" src="./app.js?v=kb-lobby-4"></script>
+    <script type="module" src="./app.js?v=kb-lobby-5"></script>
   </body>
 </html>
