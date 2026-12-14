@@ -104,7 +104,7 @@ const kbState = {
   slash: null, // { blockId, paneId, query, activeIndex }
   linkPicker: null, // { blockId, paneId, query, activeIndex }
   cmdPaletteOpen: false,
-  cmdGlobalMode: false,
+  cmdGlobalMode: true,
   cmdQuery: "",
   cmdIndex: 0,
   pendingHighlightQuery: "",
@@ -4011,41 +4011,50 @@ function formatCommandBreadcrumb(page, scopedKbId = null) {
   return names.join(" / ");
 }
 
-function extractContentSnippet(content, query) {
-  const plain = (content || "").replace(/\s+/g, " ").trim();
-  const q = (query || "").trim().toLowerCase();
-  if (!plain || !q) return "";
-  const idx = plain.toLowerCase().indexOf(q);
-  if (idx < 0) return "";
-  const start = Math.max(0, idx - 24);
-  const end = Math.min(plain.length, idx + q.length + 46);
-  return `${start > 0 ? "…" : ""}${plain.slice(start, end)}${end < plain.length ? "…" : ""}`;
+function syncCommandScopeUi() {
+  const activeKb = kbState.activeKbId ? findPage(kbState.activeKbId) : null;
+  if (!activeKb) kbState.cmdGlobalMode = true;
+  document.querySelectorAll("[data-kb-cmd-scope]").forEach((btn) => {
+    const isCurrent = btn.dataset.kbCmdScope === "current";
+    if (isCurrent) {
+      btn.disabled = !activeKb;
+      btn.title = activeKb ? `仅搜索「${activeKb.title || "当前知识库"}」` : "请先进入一个知识库";
+    }
+    const isActive = isCurrent ? (!kbState.cmdGlobalMode && Boolean(activeKb)) : (kbState.cmdGlobalMode || !activeKb);
+    btn.classList.toggle("active", isActive);
+    btn.setAttribute("aria-pressed", isActive ? "true" : "false");
+  });
+  const input = document.querySelector("#kb-cmd-input");
+  if (input) {
+    input.placeholder = (!kbState.cmdGlobalMode && activeKb)
+      ? `在「${activeKb.title || "当前知识库"}」内搜索文档标题或正文…`
+      : "搜索全部知识库文档标题或正文…";
+  }
 }
 
-export function openCommandPalette({ global = false, paneId = "" } = {}) {
+function pickCommandResult(btn, { splitRight = false } = {}) {
+  if (!btn) return;
+  const pageId = btn.dataset.kbCmdPick;
+  if (!pageId) return;
+  kbState.pendingHighlightQuery = btn.dataset.kbBodyHit === "1" ? kbState.cmdQuery.trim() : "";
+  const targetPaneId = kbState.pendingTargetPaneId || kbState.activePaneId;
+  kbState.pendingTargetPaneId = "";
+  kbCtx.closeModal("kb-cmd-modal");
+  kbCtx.setView("knowledge");
+  openKnowledgePage(pageId, { paneId: targetPaneId, newTab: !splitRight, splitRight });
+}
+
+export function openCommandPalette({ global = true, paneId = "" } = {}) {
   const modal = document.querySelector("#kb-cmd-modal");
   if (!modal) return;
   kbState.cmdPaletteOpen = true;
-  kbState.cmdGlobalMode = Boolean(global);
+  kbState.cmdGlobalMode = global !== false;
   kbState.pendingTargetPaneId = paneId || "";
   kbState.cmdQuery = "";
   kbState.cmdIndex = 0;
-  const scopeEl = document.querySelector("#kb-cmd-scope");
-  const activeKb = !kbState.cmdGlobalMode && kbState.activeKbId ? findPage(kbState.activeKbId) : null;
-  if (scopeEl) {
-    if (activeKb) {
-      scopeEl.hidden = false;
-      scopeEl.textContent = `${activeKb.data?.emoji || "▤"} ${activeKb.title || "未命名知识库"}`;
-    } else {
-      scopeEl.hidden = true;
-      scopeEl.textContent = "";
-    }
-  }
+  syncCommandScopeUi();
   const input = document.querySelector("#kb-cmd-input");
-  if (input) {
-    input.value = "";
-    input.placeholder = activeKb ? `在「${activeKb.title || "当前知识库"}」内搜索标题、路径或正文…` : "跨知识库搜索全部文档标题或正文…";
-  }
+  if (input) input.value = "";
   renderCommandPaletteList();
   kbCtx.showModal("kb-cmd-modal");
   requestAnimationFrame(() => input?.focus());
@@ -4066,7 +4075,7 @@ function renderCommandPaletteList() {
       .slice()
       .sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt))
       .slice(0, 10)
-      .map((page) => ({ page, crumb: formatCommandBreadcrumb(page, scopedKbId), snippet: "", bodyHit: false }));
+      .map((page) => ({ page, bodyHit: false }));
   } else {
     results = pool
       .map((page) => {
@@ -4079,8 +4088,7 @@ function renderCommandPaletteList() {
         const tagHit = (page.tags || []).join(" ").toLowerCase().includes(q);
         if (!titleHit && !crumbHit && !bodyHit && !tagHit) return null;
         const score = titleHit ? 3 : crumbHit ? 2 : 1;
-        const snippet = bodyHit ? extractContentSnippet(body, q) : "";
-        return { page, crumb, snippet, bodyHit, score };
+        return { page, bodyHit, score };
       })
       .filter(Boolean)
       .sort((a, b) => (b.score - a.score) || (new Date(b.page.updatedAt) - new Date(a.page.updatedAt)))
@@ -4092,22 +4100,33 @@ function renderCommandPaletteList() {
     return;
   }
   kbState.cmdIndex = Math.min(kbState.cmdIndex, results.length - 1);
-  container.innerHTML = results.map(({ page, crumb, snippet, bodyHit }, idx) => `<button type="button" class="kb-cmd-item${idx === kbState.cmdIndex ? " active" : ""}" data-kb-cmd-pick="${esc(page.id)}" data-kb-body-hit="${bodyHit ? "1" : "0"}">
-    <span class="kb-cmd-icon">${esc(page.data?.emoji || "📄")}</span>
-    <span class="kb-cmd-body">
-      <span class="kb-cmd-head"><span class="kb-cmd-title-group"><strong>${highlightSearchMatch(page.title || "无标题页面", q)}</strong><span class="kb-cmd-inline-crumb">${highlightSearchMatch(crumb, q)}</span></span><time class="kb-cmd-time">${kbCtx.shortDate(page.updatedAt)}</time></span>
-      ${snippet ? `<span class="kb-cmd-snippet">${highlightSearchMatch(snippet, q)}</span>` : ""}
-    </span>
-  </button>`).join("");
+  container.innerHTML = results.map(({ page, bodyHit }, idx) => {
+    const rootKbId = getRootKbId(page.id);
+    const kb = rootKbId ? findPage(rootKbId) : null;
+    const kbTitle = kb?.title || "未命名知识库";
+    const kbColor = kb?.data?.icon?.color || "";
+    const isNeutralColor = !kbColor || kbColor.toLowerCase() === "#37352f";
+    const kbTagStyle = isNeutralColor ? "" : ` style="--kb-tag-color:${esc(kbColor)}"`;
+    const kbTagHtml = kb
+      ? `<span class="kb-cmd-kb-tag${isNeutralColor ? " is-neutral" : ""}"${kbTagStyle}>${renderPageIconHtml(kb, { size: 12, fallback: "▤", className: "kb-cmd-kb-icon" })}<span class="kb-cmd-kb-name">${esc(kbTitle)}</span></span>`
+      : "";
+    return `<button type="button" class="kb-cmd-item${idx === kbState.cmdIndex ? " active" : ""}" data-kb-cmd-pick="${esc(page.id)}" data-kb-body-hit="${bodyHit ? "1" : "0"}">
+      <span class="kb-cmd-main">
+        ${renderPageIconHtml(page, { size: 15, fallback: "📄", className: "kb-cmd-icon" })}
+        <span class="kb-cmd-title">${highlightSearchMatch(page.title || "无标题页面", q)}</span>
+      </span>
+      ${kbTagHtml}
+    </button>`;
+  }).join("");
   container.querySelector(".kb-cmd-item.active")?.scrollIntoView({ block: "nearest" });
-  container.querySelectorAll("[data-kb-cmd-pick]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      kbState.pendingHighlightQuery = btn.dataset.kbBodyHit === "1" ? kbState.cmdQuery.trim() : "";
-      const targetPaneId = kbState.pendingTargetPaneId || kbState.activePaneId;
-      kbState.pendingTargetPaneId = "";
-      kbCtx.closeModal("kb-cmd-modal");
-      kbCtx.setView("knowledge");
-      openKnowledgePage(btn.dataset.kbCmdPick, { paneId: targetPaneId });
+  const itemEls = [...container.querySelectorAll("[data-kb-cmd-pick]")];
+  itemEls.forEach((btn, idx) => {
+    btn.addEventListener("mouseenter", () => {
+      kbState.cmdIndex = idx;
+      itemEls.forEach((el, i) => el.classList.toggle("active", i === idx));
+    });
+    btn.addEventListener("click", (e) => {
+      pickCommandResult(btn, { splitRight: e.metaKey || e.ctrlKey });
     });
   });
 }
@@ -5225,7 +5244,17 @@ export function bindKnowledgeWorkspace() {
       if (!items.length) return;
       if (event.key === "ArrowDown") { event.preventDefault(); kbState.cmdIndex = (kbState.cmdIndex + 1) % items.length; renderCommandPaletteList(); }
       else if (event.key === "ArrowUp") { event.preventDefault(); kbState.cmdIndex = (kbState.cmdIndex - 1 + items.length) % items.length; renderCommandPaletteList(); }
-      else if (event.key === "Enter") { event.preventDefault(); items[kbState.cmdIndex]?.click(); }
+      else if (event.key === "Enter") { event.preventDefault(); pickCommandResult(items[kbState.cmdIndex], { splitRight: event.metaKey || event.ctrlKey }); }
+    });
+    document.querySelectorAll("[data-kb-cmd-scope]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (btn.disabled) return;
+        kbState.cmdGlobalMode = btn.dataset.kbCmdScope !== "current";
+        kbState.cmdIndex = 0;
+        syncCommandScopeUi();
+        renderCommandPaletteList();
+        cmdInput?.focus();
+      });
     });
   }
 
@@ -5239,7 +5268,7 @@ export function bindKnowledgeWorkspace() {
   });
 
   // Sidebar & Knowledge Base Home actions
-  workspace.querySelectorAll("[data-kb-open-cmd]").forEach((btn) => btn.addEventListener("click", openCommandPalette));
+  workspace.querySelectorAll("[data-kb-open-cmd]").forEach((btn) => btn.addEventListener("click", () => openCommandPalette()));
   workspace.querySelectorAll("[data-kb-back-home], [data-kb-go-home]").forEach((btn) => btn.addEventListener("click", () => {
     setActiveKbId(null);
     kbState.selectedTag = "";

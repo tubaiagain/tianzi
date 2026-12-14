@@ -14,7 +14,7 @@ import {
   handleKnowledgeBack,
   migrateKnowledgeEntries,
   openCreateKnowledgeBaseModal
-} from "./knowledge.js?v=kb-outline-1";
+} from "./knowledge.js?v=kb-search-1";
 import {
   extractPastedLinkData,
   needsLinkTitleHydration,
