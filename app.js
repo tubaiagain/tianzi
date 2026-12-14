@@ -14,7 +14,7 @@ import {
   handleKnowledgeBack,
   migrateKnowledgeEntries,
   openCreateKnowledgeBaseModal
-} from "./knowledge.js?v=kb-search-2";
+} from "./knowledge.js?v=kb-ux-fix-1";
 import {
   extractPastedLinkData,
   needsLinkTitleHydration,
@@ -111,7 +111,10 @@ let todoLabelNameCache = new Map();
 const TODO_REMINDER_KEY = "tianzi.todo-reminded.v1";
 let localPersistFrame = 0;
 let localPersistTimer = 0;
-let spaceOverlayTimer = 0;
+let spaceOverlayOpenTimer = 0;
+let spaceOverlayCloseTimer = 0;
+let spaceOverlayHovering = false;
+let spaceOverlayController = null;
 
 function readLocal() {
   try { const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]"); return Array.isArray(parsed) ? parsed : []; }
@@ -232,8 +235,7 @@ window.addEventListener("visibilitychange", () => {
   }
 });
 window.addEventListener("blur", () => {
-  document.body.classList.remove("kb-space-overlay-open");
-  clearTimeout(spaceOverlayTimer);
+  closeSpaceOverlay();
 });
 window.addEventListener("focus", () => { void handleAppResume(); });
 window.addEventListener("online", () => { void handleAppResume(true); });
@@ -568,7 +570,7 @@ function setView(view) {
   if (currentView === "notes" && nextView !== "notes") void flushInlineNoteDraftAsDraft();
   if (nextView !== "knowledge") {
     setActiveKbId(null);
-    document.body.classList.remove("kb-space-overlay-open");
+    closeSpaceOverlay();
   }
   currentView = nextView;
   document.body.classList.toggle("notes-view", currentView === "notes");
@@ -1429,7 +1431,9 @@ function renderCollection(kind) {
   return `${pageHeading(names[kind], desc, kind)}${extra}${list.length ? `<div class="entry-list">${list.map(card).join("")}</div>` : empty(kind)}`;
 }
 function render() {
-  document.body.classList.toggle("kb-focus-mode", currentView === "knowledge" && Boolean(getActiveKbId()));
+  const inKbFocus = currentView === "knowledge" && Boolean(getActiveKbId());
+  document.body.classList.toggle("kb-focus-mode", inKbFocus);
+  if (!inKbFocus) closeSpaceOverlay();
   document.body.classList.toggle("novel-fullscreen", Boolean(activeNovelBookId && novelFullscreen));
   document.body.classList.toggle("mobile-fab-view", ["notes", "knowledge", "skills", "assets", "todos"].includes(currentView) || (currentView === "novels" && !activeNovelBookId));
   const globalSearchInput = document.querySelector("#global-search");
@@ -2008,9 +2012,9 @@ function isPrimarySidebarOpen() {
   );
 }
 function closeMobileSidebar() {
-  clearTimeout(spaceOverlayTimer);
+  closeSpaceOverlay();
   document.querySelector("#sidebar")?.classList.remove("open");
-  document.body.classList.remove("sidebar-open", "kb-space-overlay-open");
+  document.body.classList.remove("sidebar-open");
 }
 function showModal(id) { document.getElementById(id).hidden = false; }
 function closeModal(id) {
@@ -3282,33 +3286,88 @@ const canUseEdgeHotzone = () => (
   document.body.classList.contains("kb-focus-mode")
   && !window.matchMedia("(max-width: 700px), (hover: none)").matches
 );
-edgeHotzone?.addEventListener("mouseenter", () => {
+
+function onSpaceOverlayMouseMove(event) {
+  if (!document.body.classList.contains("kb-space-overlay-open") || !document.body.classList.contains("kb-focus-mode")) {
+    closeSpaceOverlay();
+    return;
+  }
+  const drawerWidth = primarySidebar?.getBoundingClientRect?.().width || primarySidebar?.offsetWidth || 200;
+  if (event.clientX > drawerWidth + 24) {
+    closeSpaceOverlay();
+  }
+}
+
+function openSpaceOverlay() {
   if (!canUseEdgeHotzone()) return;
-  clearTimeout(spaceOverlayTimer);
+  clearTimeout(spaceOverlayCloseTimer);
+  spaceOverlayCloseTimer = 0;
   document.body.classList.add("kb-space-overlay-open");
-});
-edgeHotzone?.addEventListener("mouseleave", () => {
-  if (!document.body.classList.contains("kb-focus-mode")) return;
-  clearTimeout(spaceOverlayTimer);
-  spaceOverlayTimer = setTimeout(() => {
-    document.body.classList.remove("kb-space-overlay-open");
-  }, 160);
-});
-primarySidebar?.addEventListener("mouseenter", () => {
-  clearTimeout(spaceOverlayTimer);
-});
-primarySidebar?.addEventListener("mouseleave", () => {
-  if (!document.body.classList.contains("kb-focus-mode")) return;
-  clearTimeout(spaceOverlayTimer);
-  spaceOverlayTimer = setTimeout(() => {
-    document.body.classList.remove("kb-space-overlay-open");
-  }, 160);
-});
-document.addEventListener("mouseleave", () => {
-  if (!document.body.classList.contains("kb-focus-mode")) return;
-  clearTimeout(spaceOverlayTimer);
+  window.removeEventListener("mousemove", onSpaceOverlayMouseMove);
+  window.addEventListener("mousemove", onSpaceOverlayMouseMove, { passive: true });
+}
+
+function closeSpaceOverlay() {
+  clearTimeout(spaceOverlayOpenTimer);
+  clearTimeout(spaceOverlayCloseTimer);
+  spaceOverlayOpenTimer = 0;
+  spaceOverlayCloseTimer = 0;
+  spaceOverlayHovering = false;
   document.body.classList.remove("kb-space-overlay-open");
-});
+  window.removeEventListener("mousemove", onSpaceOverlayMouseMove);
+}
+
+function bindSpaceOverlayDrawer() {
+  if (spaceOverlayController) spaceOverlayController.abort();
+  spaceOverlayController = new AbortController();
+  const { signal } = spaceOverlayController;
+
+  edgeHotzone?.addEventListener("mouseenter", (event) => {
+    if (!canUseEdgeHotzone() || event.clientY < 38) return;
+    clearTimeout(spaceOverlayCloseTimer);
+    spaceOverlayCloseTimer = 0;
+    if (document.body.classList.contains("kb-space-overlay-open")) return;
+    spaceOverlayHovering = true;
+    clearTimeout(spaceOverlayOpenTimer);
+    spaceOverlayOpenTimer = setTimeout(() => {
+      spaceOverlayOpenTimer = 0;
+      if (spaceOverlayHovering && canUseEdgeHotzone()) openSpaceOverlay();
+    }, 200);
+  }, { signal });
+
+  edgeHotzone?.addEventListener("mouseleave", () => {
+    spaceOverlayHovering = false;
+    clearTimeout(spaceOverlayOpenTimer);
+    spaceOverlayOpenTimer = 0;
+    if (!document.body.classList.contains("kb-focus-mode")) return;
+    if (!document.body.classList.contains("kb-space-overlay-open")) return;
+    clearTimeout(spaceOverlayCloseTimer);
+    spaceOverlayCloseTimer = setTimeout(() => {
+      closeSpaceOverlay();
+    }, 160);
+  }, { signal });
+
+  primarySidebar?.addEventListener("mouseenter", () => {
+    clearTimeout(spaceOverlayCloseTimer);
+    spaceOverlayCloseTimer = 0;
+  }, { signal });
+
+  primarySidebar?.addEventListener("mouseleave", () => {
+    if (!document.body.classList.contains("kb-focus-mode")) return;
+    clearTimeout(spaceOverlayCloseTimer);
+    spaceOverlayCloseTimer = setTimeout(() => {
+      closeSpaceOverlay();
+    }, 160);
+  }, { signal });
+
+  document.addEventListener("mouseleave", closeSpaceOverlay, { signal });
+  document.documentElement.addEventListener("mouseleave", closeSpaceOverlay, { signal });
+  window.addEventListener("mouseout", (event) => {
+    if (!event.relatedTarget && !event.toElement) closeSpaceOverlay();
+  }, { signal });
+}
+
+bindSpaceOverlayDrawer();
 
 // 移动端取消触底/触顶橡皮筋回弹动画（兼顾 iOS Safari 与 Android WebView）
 let touchStartX = 0;

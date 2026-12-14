@@ -53,6 +53,8 @@
 | 26 | 移动端知识库正文超出屏幕两侧，且无法上下滑动 | **`.kb-blocks` / `.kb-heading-children` 网格轨道改为 `minmax(0, 1fr)`、块级补充 `min-width: 0` 与移动端卡片单列堆叠；补齐移动端 `.content` 至 `.kb-canvas-scroll` 全链路 `flex: 1; min-height: 0` 约束，避免 `touchmove` 防橡皮筋逻辑因无有效可滚动容器而拦截滑动** |
 | 27 | 移动端知识库首页在卡片区域无法上下滑动（`scrollTop` 卡在 0） | **移除 `* { overscroll-behavior: none }`，将 `overscroll-behavior: none` 收缩至 `html, body`、`.main-area`、`.kb-canvas-scroll`、`.kb-side-scroll` 等真实滚动容器；移动端 `.topbar` 补 `flex: none`；`touchmove` 防回弹守卫增加 `±2px` 抖动容差、`range` 滑块放行与横向滚动判断** |
 | 28 | 启动时存在旧版知识库本地数据需迁移（`migrateKnowledgeEntries(entries)` 返回 `true`）时页面直接白屏报 `ReferenceError: Cannot access 'cloud' before initialization` | **调整 `app.js` 顶层变量声明顺序，将 `let cloud = null; let session = null;` 置于 `if (migrateKnowledgeEntries(entries)) persistLocal();` 之前，消除 TDZ 死区报错** |
+| 29 | 在单库聚焦模式下移向左上角点击「← 知识库」时易误触最左侧空间抽屉弹出遮挡或偶发卡死不收起 | **热区下移 `top: 38px` 避开顶栏、限宽 `7px` 并加 `200ms` 触发延迟；抽屉展开时绑定全局 `mousemove`（`clientX > 抽屉宽 + 24px` 立即收起）及 `window.blur` / `mouseleave` 强收兜底** |
+| 30 | 多开分屏（尤其跨知识库分屏）下点击非激活面板右上角功能按钮时，第 1 次仅激活分屏，第 2 次才响应功能 | **分离焦点切换与 DOM 重建：`setActivePane()` 严禁调用 `kbCtx.render()` 重建分屏/顶栏，跨库时仅局部刷新同级 `#kb-sidebar`；顶栏 5 按钮显式绑定所属 `paneId` 与 `docId`** |
 
 ### 2. 根本原因分析与防错规范
 
@@ -161,6 +163,16 @@
 #### （13）收起单库左侧边栏后右侧主内容区宽度塌陷为 `0`（整页空白）
 - **问题与原因**：`.kb-workspace.is-collapsed` 原先设置 `grid-template-columns: 0 0 minmax(0, 1fr)`，但同时将 `.kb-sidebar` 设为 `position: fixed`（脱离 Grid 文档流）、将 `.kb-resizer` 设为 `display: none`（脱离 Grid 文档流），导致唯一仍在流内的网格子项 `.kb-main` 被 CSS Grid 自动放置到第 1 列（宽 `0px`），进而使右侧所有正文内容及展开按钮 `[◧]` 一并被压扁消失。
 - **预防与修复规范**：将 `.kb-workspace.is-collapsed` 改为单列 `grid-template-columns: minmax(0, 1fr)`，使脱离流后的唯一在流子项 `.kb-main` 占满 `100%` 宽度；同时保留 `Cmd/Ctrl + \` 快捷键与首个分屏顶栏左侧 `[◧]` 展开按钮，确保侧边栏收起态下右侧内容正常铺满且随时可一键展开。
+
+#### （14）左边缘工作空间抽屉误触卡死 & 非激活分屏按钮「点两次」竞态（问题 29、30）
+- **现象与原因**：
+  1. **左边缘热区与左上角返回冲突、抽屉偶发卡死**：`.app-edge-hotzone` 原先设 `top: 0; height: 100vh;` 且无触发延迟，`mouseenter` 立即打开抽屉，用户把鼠标移向左上角 `38px` 顶栏点击「← 知识库」时极易擦边触发抽屉盖住返回按钮；且仅靠热区与侧栏 `mouseleave` 关闭，若指针快速越过侧栏或切出窗口，抽屉会卡死常驻。
+  2. **非激活分屏顶栏按钮需点击两次**：`.kb-pane` 在 `mousedown` 与 `focusin` 中调用 `setActivePane(paneId)`；当非激活分屏展示另一知识库文档时，`setActivePane()` 判断 `nextRootKb !== kbState.activeKbId` 并直接调用全量 `kbCtx.render()`，在 `mousedown` 阶段销毁了刚点击的顶栏按钮 DOM，导致随后的 `mouseup` / `click` 事件丢失；第 1 次点击只能完成焦点激活，必须点第 2 次才能触发功能。
+  3. **Tab 路径 Tooltip 单行截断与大纲固定挤压**：单行 Tooltip 在父级目录过长时尾部当前页名被吞掉；大纲固定后若仍为 `position: absolute` 会遮挡正文，若直接切 `position: relative` 无宽度过渡则正文跳变，且 `< 560px` 极窄分屏下强行固定 `180px` 会挤压阅读空间。
+- **预防与修复规范**：
+  1. `.app-edge-hotzone` 必须跳过 `38px` 顶栏（`top: 38px; height: calc(100vh - 38px); width: 7px;`）并设置 `200ms` 悬停延迟（`mouseleave` 立即取消打开定时器）；通过 `AbortController` 单例绑定全局交互，抽屉展开期间监听 `window` `mousemove`（`clientX > 抽屉宽度 + 24px` 立即收起）及 `window.blur`、`document/html mouseleave`、`window mouseout(!relatedTarget)` 强制收起并注销 `mousemove` 监听。
+  2. **`setActivePane(paneId)` 严禁触发 `.kb-main` 或全量 `kbCtx.render()`**：仅在原 DOM 切换 `.is-active-pane`；跨库切焦点时仅通过 `rerenderKbSidebarOnly()` 局部重渲染同级兄弟节点 `#kb-sidebar` 并独立绑定 `bindKbSidebarEvents()`，保证分屏顶栏与 5 个功能按钮（`🔍`/`📖`/`☆`/`◫`/`⋯`）在 `mousedown` → `click` 完整周期内 DOM 零重建且显式携带各自 `paneId` 与 `docId` 上下文，实现非激活分屏单击一键直达。
+  3. Tab 悬停路径重构为双行布局（首行每级父目录独立 `<span>` `max-width: 120px` 截断，次行完整折行展示当前页名）；`.kb-editor-shell` 改为横向 Flex 布局，`.kb-mini-toc` 固定态宽度从 `0` 平滑过渡到 `180px`（`0.28s cubic-bezier(.25,1,.5,1)`）伴随左侧 `1px` 分割线与图钉交叉淡入旋转，并通过 `ResizeObserver` 在分屏宽度 `< 560px` 时自动隐藏图钉与固定态。
 
 ---
 
