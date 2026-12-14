@@ -2585,7 +2585,7 @@ function renderCoverBannerMarkup(page) {
   </div>`;
 }
 
-function renderEditor(page, pane) {
+function renderEditor(page, pane, totalPanes = 1) {
   const blocks = ensureKnowledgeBlocks(page);
   const breadcrumbs = getBreadcrumbs(page);
   const fontClass = `kb-font-${page.data?.font || "sans"}`;
@@ -2600,7 +2600,7 @@ function renderEditor(page, pane) {
   return `<div class="kb-editor-shell ${fontClass} ${widthClass}${readModeClass}">
     <div class="kb-topbar">
       <div class="kb-topbar-left">
-        ${kbState.sidebarCollapsed ? `<button type="button" class="kb-top-btn" data-kb-expand-sidebar title="展开知识库目录 (Cmd/Ctrl+\\)">☰</button>` : ""}
+        ${totalPanes === 1 && kbState.sidebarCollapsed ? `<button type="button" class="kb-top-btn kb-expand-sidebar-btn" data-kb-expand-sidebar title="展开知识库目录 (Cmd/Ctrl+\\)" aria-label="展开知识库目录">◧</button>` : ""}
         <nav class="kb-breadcrumbs" aria-label="页面路径">
           <button type="button" data-kb-go-home="${esc(pane.id)}">知识库</button>
           ${breadcrumbs.map((item) => `<span>/</span><button type="button" data-kb-open="${esc(item.id)}">${esc(item.data?.emoji || "📄")} ${esc(item.title || "无标题页面")}</button>`).join("")}
@@ -2669,7 +2669,7 @@ function renderEditor(page, pane) {
   </div>`;
 }
 
-function renderSplitNode(node, totalPanes, isBottomRight = true) {
+function renderSplitNode(node, totalPanes, isBottomRight = true, isFirstPane = true) {
   if (!node) return "";
   if (node.type === "split" && Array.isArray(node.children) && node.children.length === 2) {
     const dir = node.direction === "vertical" ? "vertical" : "horizontal";
@@ -2680,9 +2680,9 @@ function renderSplitNode(node, totalPanes, isBottomRight = true) {
       ? `grid-template-rows:minmax(0,${pct1}fr) 6px minmax(0,${pct2}fr)`
       : `grid-template-columns:minmax(0,${pct1}fr) 6px minmax(0,${pct2}fr)`;
     return `<div class="kb-split-node is-${dir}" data-kb-split="${esc(node.id)}" style="${track}">
-      ${renderSplitNode(node.children[0], totalPanes, false)}
+      ${renderSplitNode(node.children[0], totalPanes, false, isFirstPane)}
       <div class="kb-split-resizer is-${dir}" data-kb-split-resizer="${esc(node.id)}" data-dir="${dir}" title="拖拽调整分屏比例，双击均分 50%"></div>
-      ${renderSplitNode(node.children[1], totalPanes, isBottomRight)}
+      ${renderSplitNode(node.children[1], totalPanes, isBottomRight, false)}
     </div>`;
   }
 
@@ -2704,6 +2704,7 @@ function renderSplitNode(node, totalPanes, isBottomRight = true) {
 
   return `<section class="kb-pane${isActive ? " is-active-pane" : ""}${isBottomRight ? " is-bottom-right-pane" : ""}" data-kb-pane="${esc(node.id)}" data-kb-page-id="${esc(showDashboard ? "" : (page?.id || ""))}">
     ${showMultiChrome ? `<div class="kb-tabbar" data-kb-tabbar="${esc(node.id)}">
+      ${isFirstPane && kbState.sidebarCollapsed ? `<button type="button" class="kb-tab-act kb-expand-sidebar-btn" data-kb-expand-sidebar title="展开知识库目录 (Cmd/Ctrl+\\)" aria-label="展开知识库目录">◧</button>` : ""}
       <div class="kb-tabs-scroll">${tabsHtml}</div>
       <div class="kb-tabbar-actions">
         <button type="button" class="kb-tab-act" data-kb-new-tab="${esc(node.id)}" title="新建标签页">＋</button>
@@ -2714,7 +2715,7 @@ function renderSplitNode(node, totalPanes, isBottomRight = true) {
       </div>
     </div>` : ""}
     <div class="kb-pane-body" data-kb-pane-drop="${esc(node.id)}">
-      ${showDashboard ? renderDashboard() : renderEditor(page, node)}
+      ${showDashboard ? renderDashboard() : renderEditor(page, node, totalPanes)}
     </div>
   </section>`;
 }
@@ -2761,7 +2762,6 @@ export function renderKnowledgeWorkspace() {
   const activeKbFinal = findPage(kbState.activeKbId) || currentKb;
   window.__tianziKbActivePageId = kbState.activePageId || "";
 
-  const trashCount = getSidebarTrashCount(kbState.activeKbId);
   const treeHtml = renderTreeNodes(kbState.activeKbId, 0);
 
   return `<div class="kb-workspace${kbState.sidebarCollapsed ? " is-collapsed" : ""}" id="kb-workspace" data-kb-mobile-tab="${kbState.mobileTab}" style="--kb-sidebar-width:${kbState.sidebarWidth}px">
@@ -2784,6 +2784,7 @@ export function renderKnowledgeWorkspace() {
             ${allBases.map((kb) => `<button type="button" class="kb-menu-item${kb.id === activeKbFinal?.id ? " active" : ""}" data-kb-switch-id="${esc(kb.id)}"><span>${esc(kb.data?.emoji || "▤")} ${esc(kb.title || "未命名知识库")}</span>${kb.id === activeKbFinal?.id ? "<small>✓</small>" : ""}</button>`).join("")}
           </div>
         </div>
+        <button type="button" class="kb-focus-collapse-btn" data-kb-collapse-sidebar title="收起目录 (Cmd/Ctrl+\\)" aria-label="收起目录">◧</button>
       </div>
       <div class="kb-side-top">
         <div class="kb-side-top-row">
@@ -2805,13 +2806,6 @@ export function renderKnowledgeWorkspace() {
           <button type="button" data-kb-multi-move>批量移动…</button>
           <button type="button" data-kb-multi-tag>批量加标签</button>
           <button type="button" class="danger" data-kb-multi-trash>批量移入回收站</button>
-        </div>
-      </div>
-      <div class="kb-side-bottom">
-        <button type="button" class="kb-side-new-btn" data-kb-new-root>＋ 新建页面</button>
-        <div class="kb-side-foot-row">
-          <button type="button" class="kb-side-foot-btn" data-kb-open-trash>⌫ 回收站 (${trashCount})</button>
-          <button type="button" class="kb-side-foot-btn" data-kb-collapse-sidebar title="收起目录 (Cmd/Ctrl+\\)">⇤ 收起</button>
         </div>
       </div>
     </aside>
