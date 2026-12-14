@@ -14,7 +14,7 @@ import {
   handleKnowledgeBack,
   migrateKnowledgeEntries,
   openCreateKnowledgeBaseModal
-} from "./knowledge.js?v=kb-focus-1";
+} from "./knowledge.js?v=kb-tabbar-1";
 import {
   extractPastedLinkData,
   needsLinkTitleHydration,

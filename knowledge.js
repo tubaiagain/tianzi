@@ -501,8 +501,17 @@ function setActivePane(paneId) {
   window.__tianziKbActivePageId = kbState.showHome ? "" : (kbState.activePageId || "");
   const showMultiChrome = collectPanes(kbState.layout).length > 1;
   document.querySelectorAll(".kb-pane").forEach((el) => {
-    el.classList.toggle("is-active-pane", showMultiChrome && el.dataset.kbPane === pane.id && Boolean(el.dataset.kbPageId));
+    el.classList.toggle("is-active-pane", el.dataset.kbPane === pane.id && Boolean(el.dataset.kbPageId));
   });
+  const sidebar = document.querySelector("#kb-sidebar");
+  if (sidebar) {
+    sidebar.querySelectorAll("[data-kb-node]").forEach((row) => {
+      row.classList.toggle("active", !kbState.showHome && row.dataset.kbNode === kbState.activePageId);
+    });
+    sidebar.querySelectorAll(".kb-fav-item, .kb-side-btn[data-kb-open]").forEach((btn) => {
+      btn.classList.toggle("active", !kbState.showHome && btn.dataset.kbOpen === kbState.activePageId);
+    });
+  }
   saveSplitLayout();
 }
 
@@ -988,6 +997,13 @@ function getBreadcrumbs(page) {
     cursor = pid ? findPage(pid) : null;
   }
   return chain;
+}
+
+function getTabTooltipPath(page) {
+  if (!page) return "";
+  const chain = getBreadcrumbs(page);
+  if (!chain.length) return "";
+  return chain.map((item, idx) => item.title || (idx === 0 ? "未命名知识库" : "无标题页面")).join(" / ");
 }
 
 function readRecentAccessRaw() {
@@ -1893,6 +1909,11 @@ const KB_GRIP_SVG = `<svg width="12" height="14" viewBox="0 0 12 16" fill="curre
 const KB_PLUS_SVG = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
 const KB_EDIT_SVG = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
 const KB_INFO_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>`;
+const KB_TAB_SEARCH_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`;
+const KB_TAB_READ_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>`;
+const KB_TAB_STAR_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`;
+const KB_TAB_STAR_FILLED_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`;
+const KB_TAB_SPLIT_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="12" y1="4" x2="12" y2="20"/></svg>`;
 
 function toggleKnowledgeBasePin(kb) {
   if (!kb) return;
@@ -2587,7 +2608,6 @@ function renderCoverBannerMarkup(page) {
 
 function renderEditor(page, pane, totalPanes = 1) {
   const blocks = ensureKnowledgeBlocks(page);
-  const breadcrumbs = getBreadcrumbs(page);
   const fontClass = `kb-font-${page.data?.font || "sans"}`;
   const widthClass = page.data?.fullWidth ? "is-full-width" : "";
   const hasCover = Boolean(page.data?.cover && (KB_COVERS[page.data.cover] || /^(https?:\/\/|data:image\/)/i.test(page.data.cover)));
@@ -2598,36 +2618,6 @@ function renderEditor(page, pane, totalPanes = 1) {
   const readModeClass = isReadMode ? " is-read-mode" : "";
 
   return `<div class="kb-editor-shell ${fontClass} ${widthClass}${readModeClass}">
-    <div class="kb-topbar">
-      <div class="kb-topbar-left">
-        ${totalPanes === 1 && kbState.sidebarCollapsed ? `<button type="button" class="kb-top-btn kb-expand-sidebar-btn" data-kb-expand-sidebar title="展开知识库目录 (Cmd/Ctrl+\\)" aria-label="展开知识库目录">◧</button>` : ""}
-        <nav class="kb-breadcrumbs" aria-label="页面路径">
-          <button type="button" data-kb-go-home="${esc(pane.id)}">知识库</button>
-          ${breadcrumbs.map((item) => `<span>/</span><button type="button" data-kb-open="${esc(item.id)}">${esc(item.data?.emoji || "📄")} ${esc(item.title || "无标题页面")}</button>`).join("")}
-        </nav>
-      </div>
-      <div class="kb-topbar-right">
-        <span class="kb-sync-pill" title="已同步到本地与云端">已保存 · ${kbCtx.shortDate(page.updatedAt)}</span>
-        <button type="button" class="kb-read-mode-btn${isReadMode ? " is-reading" : ""}" data-kb-toggle-read-mode aria-pressed="${isReadMode ? "true" : "false"}" title="${isReadMode ? "点击或双击正文进入编辑模式" : "切换为阅读模式"}">${isReadMode ? "阅读中" : "阅读模式"}</button>
-        <button type="button" class="kb-top-btn${page.data?.favorite ? " is-starred" : ""}" data-kb-toggle-fav="${esc(page.id)}" title="收藏星标">${page.data?.favorite ? "★" : "☆"}</button>
-        <div class="kb-page-menu-wrap">
-          <button type="button" class="kb-top-btn" data-kb-page-menu-toggle aria-expanded="false" title="页面设置">···</button>
-          <div class="kb-popover-menu kb-page-menu" hidden>
-            <div class="kb-menu-label">字体风格</div>
-            <div class="kb-font-switch">
-              ${[["sans", "默认"], ["serif", "衬线"], ["mono", "等宽"]].map(([key, label]) => `<button type="button" class="${(page.data?.font || "sans") === key ? "active" : ""}" data-kb-set-font="${key}">${label}</button>`).join("")}
-            </div>
-            <button type="button" class="kb-menu-item" data-kb-toggle-width><span>全宽模式</span><small>${page.data?.fullWidth ? "开" : "关"}</small></button>
-            <button type="button" class="kb-menu-item" data-kb-split-pane="${esc(pane.id)}" data-dir="horizontal"><span>向右拆分 (左右分屏)</span></button>
-            <button type="button" class="kb-menu-item" data-kb-split-pane="${esc(pane.id)}" data-dir="vertical"><span>向下拆分 (上下分屏)</span></button>
-            <button type="button" class="kb-menu-item" data-kb-add-child="${esc(page.id)}"><span>新建子页面</span></button>
-            <button type="button" class="kb-menu-item" data-kb-duplicate-page="${esc(page.id)}"><span>复制页面</span></button>
-            <button type="button" class="kb-menu-item danger" data-kb-trash-page="${esc(page.id)}"><span>移入回收站</span></button>
-          </div>
-        </div>
-      </div>
-    </div>
-
     <div class="kb-canvas-scroll">
       ${renderCoverBannerMarkup(page)}
       <div class="kb-canvas-inner">
@@ -2689,13 +2679,15 @@ function renderSplitNode(node, totalPanes, isBottomRight = true, isFirstPane = t
   const isLinked = kbState.linkedScrollPanes.has(node.id);
   const page = node.activeTabId ? findPage(node.activeTabId) : null;
   const showDashboard = !page || (totalPanes === 1 && kbState.showHome);
-  const showMultiChrome = totalPanes > 1;
-  const isActive = showMultiChrome && !showDashboard && node.id === kbState.activePaneId;
+  const isActive = !showDashboard && node.id === kbState.activePaneId;
+  const isReadMode = Boolean(kbState.readMode);
+  const isStarred = Boolean(page?.data?.favorite);
   const tabsHtml = (node.tabs || []).map((tabId) => {
     const tabPage = findPage(tabId);
     if (!tabPage) return "";
     const activeTab = !showDashboard && tabId === node.activeTabId;
-    return `<div class="kb-tab${activeTab ? " active" : ""}" draggable="true" data-kb-tab="${esc(tabId)}" data-kb-pane-id="${esc(node.id)}" title="${esc(tabPage.title || "无标题页面")}">
+    const tooltipPath = getTabTooltipPath(tabPage);
+    return `<div class="kb-tab${activeTab ? " active" : ""}" draggable="true" data-kb-tab="${esc(tabId)}" data-kb-pane-id="${esc(node.id)}" data-kb-tab-tooltip="${esc(tooltipPath)}">
       ${renderPageIconHtml(tabPage, { size: 13, className: "kb-tab-emoji" })}
       <span class="kb-tab-title">${esc(tabPage.title || "无标题页面")}</span>
       <button type="button" class="kb-tab-close" data-kb-close-tab="${esc(tabId)}" data-kb-pane-id="${esc(node.id)}" aria-label="关闭标签">×</button>
@@ -2703,15 +2695,33 @@ function renderSplitNode(node, totalPanes, isBottomRight = true, isFirstPane = t
   }).join("");
 
   return `<section class="kb-pane${isActive ? " is-active-pane" : ""}${isBottomRight ? " is-bottom-right-pane" : ""}" data-kb-pane="${esc(node.id)}" data-kb-page-id="${esc(showDashboard ? "" : (page?.id || ""))}">
-    ${showMultiChrome ? `<div class="kb-tabbar" data-kb-tabbar="${esc(node.id)}">
+    ${!showDashboard ? `<div class="kb-tabbar" data-kb-tabbar="${esc(node.id)}">
       ${isFirstPane && kbState.sidebarCollapsed ? `<button type="button" class="kb-tab-act kb-expand-sidebar-btn" data-kb-expand-sidebar title="展开知识库目录 (Cmd/Ctrl+\\)" aria-label="展开知识库目录">◧</button>` : ""}
-      <div class="kb-tabs-scroll">${tabsHtml}</div>
+      <div class="kb-tabs-left">
+        <div class="kb-tabs-scroll">${tabsHtml}</div>
+        <button type="button" class="kb-tab-act kb-tab-add" data-kb-new-tab="${esc(node.id)}" title="新建标签页" aria-label="新建标签页">${KB_PLUS_SVG}</button>
+      </div>
       <div class="kb-tabbar-actions">
-        <button type="button" class="kb-tab-act" data-kb-new-tab="${esc(node.id)}" title="新建标签页">＋</button>
-        <button type="button" class="kb-tab-act" data-kb-tabbar-search="${esc(node.id)}" title="跨知识库搜索文档">⌕</button>
-        <button type="button" class="kb-tab-act" data-kb-split-pane="${esc(node.id)}" data-dir="horizontal" title="向右拆分 (左右分屏)">◫</button>
-        <button type="button" class="kb-tab-act" data-kb-split-pane="${esc(node.id)}" data-dir="vertical" title="向下拆分 (上下分屏)">⊟</button>
-        <button type="button" class="kb-tab-act${isLinked ? " active" : ""}" data-kb-toggle-link-scroll="${esc(node.id)}" title="与另一面板同步滚动">⇅</button>
+        <button type="button" class="kb-tab-act" data-kb-tabbar-search="${esc(node.id)}" title="搜文档入本屏" aria-label="搜文档入本屏">${KB_TAB_SEARCH_SVG}</button>
+        <button type="button" class="kb-tab-act${isReadMode ? " active" : ""}" data-kb-toggle-read-mode aria-pressed="${isReadMode ? "true" : "false"}" title="${isReadMode ? "退出阅读模式" : "阅读模式"}" aria-label="阅读模式">${KB_TAB_READ_SVG}</button>
+        <button type="button" class="kb-tab-act${isStarred ? " is-starred" : ""}" data-kb-toggle-fav="${esc(page.id)}" title="${isStarred ? "取消收藏" : "收藏"}" aria-label="收藏">${isStarred ? KB_TAB_STAR_FILLED_SVG : KB_TAB_STAR_SVG}</button>
+        <button type="button" class="kb-tab-act" data-kb-split-pane="${esc(node.id)}" data-dir="horizontal" title="分屏" aria-label="分屏">${KB_TAB_SPLIT_SVG}</button>
+        <div class="kb-page-menu-wrap">
+          <button type="button" class="kb-tab-act" data-kb-page-menu-toggle aria-expanded="false" title="更多" aria-label="更多">${KB_MORE_SVG}</button>
+          <div class="kb-popover-menu kb-page-menu" hidden>
+            <div class="kb-menu-label">字体风格</div>
+            <div class="kb-font-switch">
+              ${[["sans", "默认"], ["serif", "衬线"], ["mono", "等宽"]].map(([key, label]) => `<button type="button" class="${(page.data?.font || "sans") === key ? "active" : ""}" data-kb-set-font="${key}">${label}</button>`).join("")}
+            </div>
+            <button type="button" class="kb-menu-item" data-kb-toggle-width><span>全宽模式</span><small>${page.data?.fullWidth ? "开" : "关"}</small></button>
+            <button type="button" class="kb-menu-item" data-kb-split-pane="${esc(node.id)}" data-dir="horizontal"><span>向右拆分 (左右分屏)</span></button>
+            <button type="button" class="kb-menu-item" data-kb-split-pane="${esc(node.id)}" data-dir="vertical"><span>向下拆分 (上下分屏)</span></button>
+            ${totalPanes > 1 ? `<button type="button" class="kb-menu-item${isLinked ? " active" : ""}" data-kb-toggle-link-scroll="${esc(node.id)}"><span>联动滚动</span><small>${isLinked ? "开" : "关"}</small></button>` : ""}
+            <button type="button" class="kb-menu-item" data-kb-add-child="${esc(page.id)}"><span>新建子页面</span></button>
+            <button type="button" class="kb-menu-item" data-kb-duplicate-page="${esc(page.id)}"><span>复制页面</span></button>
+            <button type="button" class="kb-menu-item danger" data-kb-trash-page="${esc(page.id)}"><span>移入回收站</span></button>
+          </div>
+        </div>
       </div>
     </div>` : ""}
     <div class="kb-pane-body" data-kb-pane-drop="${esc(node.id)}">
@@ -2825,6 +2835,7 @@ export function renderKnowledgeWorkspace() {
     </div>
     <div class="kb-floating-menu" id="kb-node-menu" hidden></div>
     <div class="kb-picker-popover" id="kb-picker-popover" hidden></div>
+    <div class="kb-tab-tooltip" id="kb-tab-tooltip" role="tooltip" hidden></div>
   </div>`;
 }
 
@@ -6057,7 +6068,40 @@ export function bindKnowledgeWorkspace() {
     });
   });
 
+  const tabTooltip = workspace.querySelector("#kb-tab-tooltip");
+  let tabTooltipTimer = 0;
+  const hideTabTooltip = () => {
+    if (tabTooltipTimer) {
+      window.clearTimeout(tabTooltipTimer);
+      tabTooltipTimer = 0;
+    }
+    if (tabTooltip) tabTooltip.hidden = true;
+  };
+  workspace.querySelectorAll(".kb-tabs-scroll").forEach((scroller) => {
+    scroller.addEventListener("scroll", hideTabTooltip, { passive: true });
+  });
+
   workspace.querySelectorAll("[data-kb-tab]").forEach((tabEl) => {
+    tabEl.addEventListener("mouseenter", () => {
+      if (!tabTooltip) return;
+      const text = tabEl.dataset.kbTabTooltip || "";
+      if (!text) return;
+      if (tabTooltipTimer) window.clearTimeout(tabTooltipTimer);
+      tabTooltipTimer = window.setTimeout(() => {
+        tabTooltipTimer = 0;
+        if (!tabEl.isConnected) return;
+        tabTooltip.textContent = text;
+        tabTooltip.hidden = false;
+        const rect = tabEl.getBoundingClientRect();
+        const tipRect = tabTooltip.getBoundingClientRect();
+        const left = Math.max(12, Math.min(window.innerWidth - tipRect.width - 12, rect.left));
+        const top = Math.min(window.innerHeight - tipRect.height - 8, rect.bottom + 6);
+        tabTooltip.style.left = `${Math.round(left)}px`;
+        tabTooltip.style.top = `${Math.round(top)}px`;
+      }, 270);
+    });
+    tabEl.addEventListener("mouseleave", hideTabTooltip);
+    tabEl.addEventListener("mousedown", hideTabTooltip);
     tabEl.addEventListener("click", (e) => {
       if (e.target.closest("[data-kb-close-tab]")) return;
       openPageInPane(tabEl.dataset.kbTab, { paneId: tabEl.dataset.kbPaneId });
@@ -6088,6 +6132,7 @@ export function bindKnowledgeWorkspace() {
       });
     });
     tabEl.addEventListener("dragstart", (e) => {
+      hideTabTooltip();
       workspace.dataset.kbDragTabId = tabEl.dataset.kbTab;
       workspace.dataset.kbDragFromPane = tabEl.dataset.kbPaneId;
       e.dataTransfer.setData("text/plain", tabEl.dataset.kbTab);
@@ -6127,8 +6172,13 @@ export function bindKnowledgeWorkspace() {
     const pid = btn.dataset.kbToggleLinkScroll;
     if (kbState.linkedScrollPanes.has(pid)) kbState.linkedScrollPanes.delete(pid);
     else kbState.linkedScrollPanes.add(pid);
-    btn.classList.toggle("active", kbState.linkedScrollPanes.has(pid));
-    kbCtx.showToast(kbState.linkedScrollPanes.has(pid) ? "已开启当前面板联动滚动" : "已关闭联动滚动");
+    const active = kbState.linkedScrollPanes.has(pid);
+    btn.classList.toggle("active", active);
+    const small = btn.querySelector("small");
+    if (small) small.textContent = active ? "开" : "关";
+    const menu = btn.closest(".kb-page-menu");
+    if (menu) menu.hidden = true;
+    kbCtx.showToast(active ? "已开启当前面板联动滚动" : "已关闭联动滚动");
   }));
 
   // Two-tier WYSIWYG Tab Drag & Drop Docking (24px outer root split + 25% diagonal inner pane + single-tab collapse compensation)
@@ -6429,8 +6479,11 @@ export function bindKnowledgeWorkspace() {
       e.stopPropagation();
       const menu = paneEl.querySelector(".kb-page-menu");
       if (!menu) return;
-      menu.hidden = !menu.hidden;
-      e.currentTarget.setAttribute("aria-expanded", String(!menu.hidden));
+      const willOpen = menu.hidden;
+      workspace.querySelectorAll(".kb-page-menu").forEach((m) => { m.hidden = true; });
+      workspace.querySelectorAll("[data-kb-page-menu-toggle]").forEach((t) => t.setAttribute("aria-expanded", "false"));
+      menu.hidden = !willOpen;
+      e.currentTarget.setAttribute("aria-expanded", String(willOpen));
     });
     paneEl.querySelectorAll("[data-kb-set-font]").forEach((btn) => btn.addEventListener("click", () => {
       page.data = { ...(page.data || {}), font: btn.dataset.kbSetFont };
