@@ -52,6 +52,9 @@ const KB_GROUP_COLLAPSED_KEY = "tianzi.kb-group-collapsed.v1";
 const KB_SORT_MODE_KEY = "tianzi.kb-sort-mode.v1";
 const KB_VIEW_MODE_KEY = "tianzi.kb-view-mode.v1";
 const KB_RECENT_MODE_KEY = "tianzi.kb-recent-mode.v1";
+const KB_MIN_PANE_WIDTH = 300;
+const KB_MIN_PANE_HEIGHT = 180;
+const KB_SPLIT_RESIZER_SIZE = 6;
 
 const KB_SLASH_COMMANDS = [
   { type: "paragraph", icon: "T", label: "正文段落", keywords: "text paragraph zhengwen wenben p", compact: true },
@@ -183,6 +186,88 @@ function findSplit(splitId, node = kbState.layout) {
   return null;
 }
 
+function getSplitSubtreeMinWidth(node) {
+  if (!node) return KB_MIN_PANE_WIDTH;
+  if (node.type === "pane") return KB_MIN_PANE_WIDTH;
+  if (node.type === "split" && Array.isArray(node.children) && node.children.length === 2) {
+    const w0 = getSplitSubtreeMinWidth(node.children[0]);
+    const w1 = getSplitSubtreeMinWidth(node.children[1]);
+    return node.direction === "vertical"
+      ? Math.max(w0, w1)
+      : w0 + KB_SPLIT_RESIZER_SIZE + w1;
+  }
+  return KB_MIN_PANE_WIDTH;
+}
+
+function getSplitSubtreeMinHeight(node) {
+  if (!node) return KB_MIN_PANE_HEIGHT;
+  if (node.type === "pane") return KB_MIN_PANE_HEIGHT;
+  if (node.type === "split" && Array.isArray(node.children) && node.children.length === 2) {
+    const h0 = getSplitSubtreeMinHeight(node.children[0]);
+    const h1 = getSplitSubtreeMinHeight(node.children[1]);
+    return node.direction === "vertical"
+      ? h0 + KB_SPLIT_RESIZER_SIZE + h1
+      : Math.max(h0, h1);
+  }
+  return KB_MIN_PANE_HEIGHT;
+}
+
+function clampSplitRatioForNode(splitNode, rawRatio, containerSize) {
+  if (!splitNode || splitNode.type !== "split" || !Array.isArray(splitNode.children) || splitNode.children.length !== 2) {
+    return Math.min(0.92, Math.max(0.08, Number(rawRatio) || 0.5));
+  }
+  const dir = splitNode.direction === "vertical" ? "vertical" : "horizontal";
+  const availSize = Number(containerSize || 0) - KB_SPLIT_RESIZER_SIZE;
+  if (availSize <= 0) {
+    return Math.min(0.92, Math.max(0.08, Number(rawRatio) || 0.5));
+  }
+  const min0 = dir === "vertical"
+    ? getSplitSubtreeMinHeight(splitNode.children[0])
+    : getSplitSubtreeMinWidth(splitNode.children[0]);
+  const min1 = dir === "vertical"
+    ? getSplitSubtreeMinHeight(splitNode.children[1])
+    : getSplitSubtreeMinWidth(splitNode.children[1]);
+  if (min0 + min1 > availSize) {
+    return Math.min(0.92, Math.max(0.08, Number(splitNode.ratio) || (min0 / Math.max(1, min0 + min1))));
+  }
+  const minRatio = min0 / availSize;
+  const maxRatio = 1 - min1 / availSize;
+  const target = Number.isFinite(rawRatio) ? rawRatio : 0.5;
+  return Math.min(maxRatio, Math.max(minRatio, target));
+}
+
+function canSplitPaneHorizontally(paneId, { showToast = true } = {}) {
+  if (isKbMobileViewport()) return true;
+  const paneEl = paneId ? document.querySelector(`[data-kb-pane="${CSS.escape(paneId)}"]`) : getActivePaneEl();
+  const availWidth = paneEl
+    ? paneEl.getBoundingClientRect().width
+    : (document.querySelector("#kb-workspace .kb-main")?.getBoundingClientRect().width || 0);
+  if (availWidth > 0 && availWidth < KB_MIN_PANE_WIDTH * 2 + KB_SPLIT_RESIZER_SIZE) {
+    if (showToast) kbCtx?.showToast?.("当前分屏宽度不足，无法继续左右拆分（可改用上下分屏）");
+    return false;
+  }
+  return true;
+}
+
+function canRootSplitHorizontally(fromPaneId = "", { showToast = true } = {}) {
+  if (isKbMobileViewport()) return true;
+  const kbMain = document.querySelector("#kb-workspace .kb-main");
+  const mainRect = kbMain?.getBoundingClientRect();
+  const totalWidth = mainRect?.width || 0;
+  if (!totalWidth) return true;
+  const fromPane = fromPaneId ? findPane(fromPaneId) : null;
+  let remainingTree = kbState.layout;
+  if (fromPane && fromPane.tabs.length <= 1 && kbState.layout?.type !== "pane") {
+    remainingTree = removePaneFromTree(JSON.parse(JSON.stringify(kbState.layout)), fromPane.id);
+  }
+  const minRequired = KB_MIN_PANE_WIDTH + KB_SPLIT_RESIZER_SIZE + getSplitSubtreeMinWidth(remainingTree);
+  if (totalWidth < minRequired) {
+    if (showToast) kbCtx?.showToast?.("当前分屏宽度不足，无法继续左右拆分（可改用上下分屏）");
+    return false;
+  }
+  return true;
+}
+
 function sanitizeSplitNode(node, isRoot = true) {
   if (!node) return null;
   if (node.type === "pane") {
@@ -202,7 +287,7 @@ function sanitizeSplitNode(node, isRoot = true) {
     if (!left) return right;
     if (!right) return left;
     node.children = [left, right];
-    node.ratio = Math.min(0.82, Math.max(0.18, Number(node.ratio) || 0.5));
+    node.ratio = Math.min(0.92, Math.max(0.08, Number(node.ratio) || 0.5));
     return node;
   }
   return isRoot ? { type: "pane", id: "pane-1", tabs: [], activeTabId: "" } : null;
@@ -245,6 +330,9 @@ function splitPane(paneId, direction = "horizontal", { initialPageId = "", inser
   ensureSplitLayout();
   const target = findPane(paneId);
   if (!target) return null;
+  if (direction === "horizontal" && !canSplitPaneHorizontally(target.id, { showToast: true })) {
+    return null;
+  }
   const seedId = initialPageId || target.activeTabId || "";
   const newPane = makePaneNode(seedId ? [seedId] : [], seedId);
   const splitNode = {
@@ -308,6 +396,24 @@ function moveTabBetweenPanes(fromPaneId, pageId, toPaneId, { splitDir = "", inse
   if (fromPane.id === toPane.id && !splitDir) return;
   if (fromPane.id === toPane.id && splitDir && fromPane.tabs.length <= 1) return;
 
+  if (splitDir === "horizontal" && !isKbMobileViewport()) {
+    const kbMain = document.querySelector("#kb-workspace .kb-main");
+    const mainRect = kbMain?.getBoundingClientRect();
+    let targetWidth = 0;
+    if (mainRect && fromPane.tabs.length <= 1 && fromPane.id !== toPane.id && kbState.layout.type !== "pane") {
+      const postTree = removePaneFromTree(JSON.parse(JSON.stringify(kbState.layout)), fromPane.id);
+      const postRects = computeLayoutRects(postTree, { left: 0, top: 0, width: mainRect.width, height: mainRect.height });
+      targetWidth = postRects.get(toPane.id)?.width || 0;
+    } else {
+      const toPaneEl = document.querySelector(`[data-kb-pane="${CSS.escape(toPane.id)}"]`);
+      targetWidth = toPaneEl?.getBoundingClientRect().width || mainRect?.width || 0;
+    }
+    if (targetWidth > 0 && targetWidth < KB_MIN_PANE_WIDTH * 2 + KB_SPLIT_RESIZER_SIZE) {
+      kbCtx?.showToast?.("当前分屏宽度不足，无法继续左右拆分（可改用上下分屏）");
+      return;
+    }
+  }
+
   if (splitDir) {
     const newPane = makePaneNode([pageId], pageId);
     const splitNode = {
@@ -346,7 +452,9 @@ function moveTabToRootSplit(fromPaneId, pageId, splitDir, insertBefore = false) 
   const fromPane = findPane(fromPaneId);
   if (!fromPane || !pageId) return;
   if (kbState.layout.type === "pane" && fromPane.tabs.length <= 1) return;
+  if (splitDir === "horizontal" && !canRootSplitHorizontally(fromPaneId, { showToast: true })) return;
 
+  const kbMainWidth = document.querySelector("#kb-workspace .kb-main")?.getBoundingClientRect().width || 0;
   const newPane = makePaneNode([pageId], pageId);
   const idx = fromPane.tabs.indexOf(pageId);
   if (idx >= 0) {
@@ -358,13 +466,17 @@ function moveTabToRootSplit(fromPaneId, pageId, splitDir, insertBefore = false) 
       kbState.layout = removePaneFromTree(kbState.layout, fromPane.id);
     }
   }
-  kbState.layout = {
+  const splitNode = {
     type: "split",
     id: `split-${crypto.randomUUID().slice(0, 8)}`,
     direction: splitDir,
     ratio: 0.5,
     children: insertBefore ? [newPane, kbState.layout] : [kbState.layout, newPane]
   };
+  if (splitDir === "horizontal" && kbMainWidth > 0) {
+    splitNode.ratio = clampSplitRatioForNode(splitNode, 0.5, kbMainWidth);
+  }
+  kbState.layout = splitNode;
   kbState.activePaneId = newPane.id;
   kbState.activePageId = pageId;
   kbState.showHome = false;
@@ -379,8 +491,8 @@ function computeLayoutRects(node, rect, outMap = new Map()) {
     return outMap;
   }
   if (node.type === "split" && Array.isArray(node.children) && node.children.length === 2) {
-    const ratio = Math.min(0.82, Math.max(0.18, Number(node.ratio) || 0.5));
-    const gap = 6;
+    const ratio = Math.min(0.92, Math.max(0.08, Number(node.ratio) || 0.5));
+    const gap = KB_SPLIT_RESIZER_SIZE;
     if (node.direction === "vertical") {
       const h1 = Math.max(0, (rect.height - gap) * ratio);
       const h2 = Math.max(0, rect.height - gap - h1);
@@ -2523,12 +2635,12 @@ function renderBlockMarkup(block, index, blocks, hiddenCount = 0) {
           ${rows.map((row, rIdx) => `<tr>${row.map((cell, cIdx) => `<td contenteditable="${editableAttr}" class="${rIdx === 0 ? "is-header" : ""}" data-kb-cell="${esc(block.id)}" data-row="${rIdx}" data-col="${cIdx}">${esc(cell)}</td>`).join("")}</tr>`).join("")}
         </tbody>
       </table>
-      <div class="kb-table-controls" contenteditable="false">
-        <button type="button" data-kb-table-op="add-row" data-block-id="${esc(block.id)}">＋ 行</button>
-        <button type="button" data-kb-table-op="add-col" data-block-id="${esc(block.id)}">＋ 列</button>
-        <button type="button" data-kb-table-op="del-row" data-block-id="${esc(block.id)}">－ 行</button>
-        <button type="button" data-kb-table-op="del-col" data-block-id="${esc(block.id)}">－ 列</button>
-      </div>
+    </div>
+    <div class="kb-table-controls" contenteditable="false">
+      <button type="button" data-kb-table-op="add-row" data-block-id="${esc(block.id)}">＋ 行</button>
+      <button type="button" data-kb-table-op="add-col" data-block-id="${esc(block.id)}">＋ 列</button>
+      <button type="button" data-kb-table-op="del-row" data-block-id="${esc(block.id)}">－ 行</button>
+      <button type="button" data-kb-table-op="del-col" data-block-id="${esc(block.id)}">－ 列</button>
     </div>`;
   } else if (block.type === "image") {
     body = `<div class="kb-image-block">
@@ -2594,7 +2706,7 @@ function renderMiniToc(blocks, paneId = "") {
     .filter((b) => b.level >= 1 && b.level <= 6 && b.title);
   if (!headings.length) return "";
   const uniqueLevels = [...new Set(headings.map((h) => h.level))].sort((a, b) => a - b);
-  const barWidthForRank = (rank) => (rank === 0 ? 16 : rank === 1 ? 12 : rank === 2 ? 8 : 6);
+  const barWidthForRank = (rank) => (rank === 0 ? 14 : rank === 1 ? 10 : rank === 2 ? 7 : 5);
   const isPinned = Boolean(paneId && kbState.pinnedOutlinePanes.has(paneId));
   return `<aside class="kb-mini-toc pane-outline-slot${isPinned ? " is-open is-pinned" : ""}" data-kb-mini-toc="${esc(paneId)}" aria-label="页面大纲">
     <div class="kb-toc-bars" aria-hidden="true">${headings.map((h, i) => {
@@ -2873,7 +2985,7 @@ function renderSplitNode(node, totalPanes, isBottomRight = true, isFirstPane = t
   if (!node) return "";
   if (node.type === "split" && Array.isArray(node.children) && node.children.length === 2) {
     const dir = node.direction === "vertical" ? "vertical" : "horizontal";
-    const ratio = Math.min(0.82, Math.max(0.18, Number(node.ratio) || 0.5));
+    const ratio = Math.min(0.92, Math.max(0.08, Number(node.ratio) || 0.5));
     const pct1 = (ratio * 100).toFixed(2);
     const pct2 = ((1 - ratio) * 100).toFixed(2);
     const track = dir === "vertical"
@@ -2913,12 +3025,15 @@ function renderSplitNode(node, totalPanes, isBottomRight = true, isFirstPane = t
       </div>
       <div class="kb-tabbar-actions">
         <button type="button" class="kb-tab-act" data-kb-tabbar-search="${esc(node.id)}" data-kb-pane-id="${esc(node.id)}" data-kb-doc-id="${esc(page.id)}" title="搜文档入本屏" aria-label="搜文档入本屏">${KB_TAB_SEARCH_SVG}</button>
-        <button type="button" class="kb-tab-act${isReadMode ? " active" : ""}" data-kb-toggle-read-mode data-kb-pane-id="${esc(node.id)}" data-kb-doc-id="${esc(page.id)}" aria-pressed="${isReadMode ? "true" : "false"}" title="${isReadMode ? "退出阅读模式" : "阅读模式"}" aria-label="阅读模式">${KB_TAB_READ_SVG}</button>
-        <button type="button" class="kb-tab-act${isStarred ? " is-starred" : ""}" data-kb-toggle-fav="${esc(page.id)}" data-kb-pane-id="${esc(node.id)}" data-kb-doc-id="${esc(page.id)}" title="${isStarred ? "取消收藏" : "收藏"}" aria-label="收藏">${isStarred ? KB_TAB_STAR_FILLED_SVG : KB_TAB_STAR_SVG}</button>
+        <button type="button" class="kb-tab-act kb-tab-act-secondary${isReadMode ? " active" : ""}" data-kb-toggle-read-mode data-kb-pane-id="${esc(node.id)}" data-kb-doc-id="${esc(page.id)}" aria-pressed="${isReadMode ? "true" : "false"}" title="${isReadMode ? "退出阅读模式" : "阅读模式"}" aria-label="阅读模式">${KB_TAB_READ_SVG}</button>
+        <button type="button" class="kb-tab-act kb-tab-act-secondary${isStarred ? " is-starred" : ""}" data-kb-toggle-fav="${esc(page.id)}" data-kb-pane-id="${esc(node.id)}" data-kb-doc-id="${esc(page.id)}" title="${isStarred ? "取消收藏" : "收藏"}" aria-label="收藏">${isStarred ? KB_TAB_STAR_FILLED_SVG : KB_TAB_STAR_SVG}</button>
         <button type="button" class="kb-tab-act" data-kb-split-pane="${esc(node.id)}" data-kb-pane-id="${esc(node.id)}" data-kb-doc-id="${esc(page.id)}" data-dir="horizontal" title="分屏" aria-label="分屏">${KB_TAB_SPLIT_SVG}</button>
         <div class="kb-page-menu-wrap">
           <button type="button" class="kb-tab-act" data-kb-page-menu-toggle data-kb-pane-id="${esc(node.id)}" data-kb-doc-id="${esc(page.id)}" aria-expanded="false" title="更多" aria-label="更多">${KB_MORE_SVG}</button>
           <div class="kb-popover-menu kb-page-menu" hidden>
+            <button type="button" class="kb-menu-item kb-menu-item-compact-only${isReadMode ? " active" : ""}" data-kb-toggle-read-mode data-kb-pane-id="${esc(node.id)}" data-kb-doc-id="${esc(page.id)}"><span>阅读模式</span><small>${isReadMode ? "开" : "关"}</small></button>
+            <button type="button" class="kb-menu-item kb-menu-item-compact-only${isStarred ? " active" : ""}" data-kb-toggle-fav="${esc(page.id)}" data-kb-pane-id="${esc(node.id)}" data-kb-doc-id="${esc(page.id)}"><span>${isStarred ? "取消收藏" : "收藏页面"}</span><small>${isStarred ? "已收藏" : "未收藏"}</small></button>
+            <div class="kb-menu-divider kb-menu-item-compact-only"></div>
             <div class="kb-menu-label">字体风格</div>
             <div class="kb-font-switch">
               ${[["sans", "默认"], ["serif", "衬线"], ["mono", "等宽"]].map(([key, label]) => `<button type="button" class="${(page.data?.font || "sans") === key ? "active" : ""}" data-kb-set-font="${key}">${label}</button>`).join("")}
@@ -6475,11 +6590,13 @@ export function bindKnowledgeWorkspace() {
 
     if (dEdges.length && !(kbState.layout.type === "pane" && isSingleTab && !sidebarPageId)) {
       const z = dEdges[0].zone;
-      const rect = z === "left" ? { left: 0, top: 0, width: W * 0.5, height: H }
-        : z === "right" ? { left: W * 0.5, top: 0, width: W * 0.5, height: H }
-        : z === "top" ? { left: 0, top: 0, width: W, height: H * 0.5 }
-        : { left: 0, top: H * 0.5, width: W, height: H * 0.5 };
-      return { kind: "root", zone: z, rect };
+      if ((z !== "left" && z !== "right") || canRootSplitHorizontally(fromPaneId, { showToast: false })) {
+        const rect = z === "left" ? { left: 0, top: 0, width: W * 0.5, height: H }
+          : z === "right" ? { left: W * 0.5, top: 0, width: W * 0.5, height: H }
+          : z === "top" ? { left: 0, top: 0, width: W, height: H * 0.5 }
+          : { left: 0, top: H * 0.5, width: W, height: H * 0.5 };
+        return { kind: "root", zone: z, rect };
+      }
     }
 
     // Tier 2: Inner local pane zone (diagonal nearest-edge 25%)
@@ -6493,20 +6610,6 @@ export function bindKnowledgeWorkspace() {
     if (!sidebarPageId && toPaneId === fromPaneId && isSingleTab) return null;
 
     const pRect = paneEl.getBoundingClientRect();
-    let zone = sidebarPageId ? "right" : "center";
-    if (!e.target?.closest?.("[data-kb-tabbar]")) {
-      const rx = (e.clientX - pRect.left) / Math.max(1, pRect.width);
-      const ry = (e.clientY - pRect.top) / Math.max(1, pRect.height);
-      const nearest = [
-        { z: "left", d: rx },
-        { z: "right", d: 1 - rx },
-        { z: "top", d: ry },
-        { z: "bottom", d: 1 - ry }
-      ].sort((a, b) => a.d - b.d)[0];
-      if (nearest.d < 0.25) zone = nearest.z;
-    }
-
-    // Compute exact post-collapse target pane rect when dragging sole tab out of fromPane
     let baseRect = {
       left: pRect.left - mainRect.left,
       top: pRect.top - mainRect.top,
@@ -6518,6 +6621,24 @@ export function bindKnowledgeWorkspace() {
       const postRects = computeLayoutRects(postTree, { left: 0, top: 0, width: W, height: H });
       const compensated = postRects.get(toPaneId);
       if (compensated) baseRect = compensated;
+    }
+
+    const canSplitHorizHere = baseRect.width >= KB_MIN_PANE_WIDTH * 2 + KB_SPLIT_RESIZER_SIZE;
+    let zone = sidebarPageId ? (canSplitHorizHere ? "right" : "bottom") : "center";
+    if (!e.target?.closest?.("[data-kb-tabbar]")) {
+      const rx = (e.clientX - pRect.left) / Math.max(1, pRect.width);
+      const ry = (e.clientY - pRect.top) / Math.max(1, pRect.height);
+      const nearest = [
+        { z: "left", d: rx },
+        { z: "right", d: 1 - rx },
+        { z: "top", d: ry },
+        { z: "bottom", d: 1 - ry }
+      ].sort((a, b) => a.d - b.d)[0];
+      if (nearest.d < 0.25) {
+        if ((nearest.z !== "left" && nearest.z !== "right") || canSplitHorizHere || sidebarPageId) {
+          zone = nearest.z;
+        }
+      }
     }
 
     const rect = zone === "left" ? { left: baseRect.left, top: baseRect.top, width: baseRect.width * 0.5, height: baseRect.height }
@@ -6595,10 +6716,13 @@ export function bindKnowledgeWorkspace() {
     sRes.addEventListener("dblclick", () => {
       const splitNode = findSplit(splitId);
       if (!splitNode) return;
-      splitNode.ratio = 0.5;
       const splitEl = workspace.querySelector(`[data-kb-split="${CSS.escape(splitId)}"]`);
+      const containerSize = splitEl ? (dir === "vertical" ? splitEl.getBoundingClientRect().height : splitEl.getBoundingClientRect().width) : 0;
+      splitNode.ratio = clampSplitRatioForNode(splitNode, 0.5, containerSize);
       if (splitEl) {
-        splitEl.style[dir === "vertical" ? "gridTemplateRows" : "gridTemplateColumns"] = "minmax(0,50fr) 6px minmax(0,50fr)";
+        const p1 = (splitNode.ratio * 100).toFixed(2);
+        const p2 = ((1 - splitNode.ratio) * 100).toFixed(2);
+        splitEl.style[dir === "vertical" ? "gridTemplateRows" : "gridTemplateColumns"] = `minmax(0,${p1}fr) 6px minmax(0,${p2}fr)`;
       }
       saveSplitLayout();
     });
@@ -6608,11 +6732,13 @@ export function bindKnowledgeWorkspace() {
       const splitEl = workspace.querySelector(`[data-kb-split="${CSS.escape(splitId)}"]`);
       if (!splitNode || !splitEl) return;
       const rect = splitEl.getBoundingClientRect();
+      const containerSize = dir === "vertical" ? rect.height : rect.width;
+      const availSize = Math.max(1, containerSize - KB_SPLIT_RESIZER_SIZE);
       const onMove = (ev) => {
         const raw = dir === "vertical"
-          ? (ev.clientY - rect.top) / Math.max(1, rect.height)
-          : (ev.clientX - rect.left) / Math.max(1, rect.width);
-        splitNode.ratio = Math.min(0.82, Math.max(0.18, raw));
+          ? (ev.clientY - rect.top - KB_SPLIT_RESIZER_SIZE / 2) / availSize
+          : (ev.clientX - rect.left - KB_SPLIT_RESIZER_SIZE / 2) / availSize;
+        splitNode.ratio = clampSplitRatioForNode(splitNode, raw, containerSize);
         const p1 = (splitNode.ratio * 100).toFixed(2);
         const p2 = ((1 - splitNode.ratio) * 100).toFixed(2);
         splitEl.style[dir === "vertical" ? "gridTemplateRows" : "gridTemplateColumns"] = `minmax(0,${p1}fr) 6px minmax(0,${p2}fr)`;
@@ -6684,13 +6810,13 @@ export function bindKnowledgeWorkspace() {
       openCommandPalette({ global: true, paneId: targetPaneId });
     });
 
-    paneEl.querySelector("[data-kb-toggle-read-mode]")?.addEventListener("click", (e) => {
+    paneEl.querySelectorAll("[data-kb-toggle-read-mode]").forEach((btn) => btn.addEventListener("click", (e) => {
       e.stopPropagation();
       const targetPaneId = e.currentTarget.dataset.kbPaneId || paneId;
       if (targetPaneId && kbState.activePaneId !== targetPaneId) setActivePane(targetPaneId);
       kbState.readMode = !kbState.readMode;
       kbCtx.render();
-    });
+    }));
     const scrollerEl = paneEl.querySelector(".kb-canvas-scroll");
     if (kbState.readMode && scrollerEl) {
       const enterEditFromReadMode = (target) => {
@@ -6747,7 +6873,7 @@ export function bindKnowledgeWorkspace() {
         }
       });
     }
-    paneEl.querySelector("[data-kb-toggle-fav]")?.addEventListener("click", (e) => {
+    paneEl.querySelectorAll("[data-kb-toggle-fav]").forEach((btn) => btn.addEventListener("click", (e) => {
       e.stopPropagation();
       const targetPaneId = e.currentTarget.dataset.kbPaneId || paneId;
       const targetDocId = e.currentTarget.dataset.kbDocId || e.currentTarget.dataset.kbToggleFav || docId;
@@ -6756,11 +6882,16 @@ export function bindKnowledgeWorkspace() {
       targetPage.data = { ...(targetPage.data || {}), favorite: !targetPage.data?.favorite };
       savePage(targetPage, { immediate: true });
       kbCtx.render();
-    });
+    }));
     paneEl.querySelectorAll("[data-kb-split-pane]").forEach((btn) => btn.addEventListener("click", (e) => {
       e.stopPropagation();
       const targetPaneId = btn.dataset.kbPaneId || btn.dataset.kbSplitPane || paneId;
       const targetDocId = btn.dataset.kbDocId || docId;
+      const menu = btn.closest(".kb-page-menu");
+      if (menu) {
+        menu.hidden = true;
+        paneEl.querySelector("[data-kb-page-menu-toggle]")?.setAttribute("aria-expanded", "false");
+      }
       if (targetPaneId && kbState.activePaneId !== targetPaneId) setActivePane(targetPaneId);
       splitPane(targetPaneId, btn.dataset.dir || "horizontal", { initialPageId: targetDocId });
     }));

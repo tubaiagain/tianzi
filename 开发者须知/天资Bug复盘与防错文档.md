@@ -55,6 +55,7 @@
 | 28 | 启动时存在旧版知识库本地数据需迁移（`migrateKnowledgeEntries(entries)` 返回 `true`）时页面直接白屏报 `ReferenceError: Cannot access 'cloud' before initialization` | **调整 `app.js` 顶层变量声明顺序，将 `let cloud = null; let session = null;` 置于 `if (migrateKnowledgeEntries(entries)) persistLocal();` 之前，消除 TDZ 死区报错** |
 | 29 | 在单库聚焦模式下移向左上角点击「← 知识库」时易误触最左侧空间抽屉弹出遮挡或偶发卡死不收起 | **热区下移 `top: 38px` 避开顶栏、限宽 `7px` 并加 `200ms` 触发延迟；抽屉展开时绑定全局 `mousemove`（`clientX > 抽屉宽 + 24px` 立即收起）及 `window.blur` / `mouseleave` 强收兜底** |
 | 30 | 多开分屏（尤其跨知识库分屏）下点击非激活面板右上角功能按钮时，第 1 次仅激活分屏，第 2 次才响应功能 | **分离焦点切换与 DOM 重建：`setActivePane()` 严禁调用 `kbCtx.render()` 重建分屏/顶栏，跨库时仅局部刷新同级 `#kb-sidebar`；顶栏 5 按钮显式绑定所属 `paneId` 与 `docId`** |
+| 31 | 窄分屏下大纲刻度线贴靠宽表格右边框、分屏可被无限拖窄、极窄屏正文右半截消失及 Tab 栏左右按钮挤压/下拉菜单被大纲遮挡 | **统一 `KB_MIN_PANE_WIDTH = 300` 约束 + `.kb-canvas-scroll` 右侧安全走廊与刻度线 `right: 14px`（`14/10/7/5px`）+ 全链路 `min-width: 0` 与表格独立横向滚动 + `.kb-tabbar` 严格 Flex 隔离（`z-index: 15`）及 `@container kbpane (< 380px)` 折叠次要按钮** |
 
 ### 2. 根本原因分析与防错规范
 
@@ -183,8 +184,20 @@
   1. **零闪烁大纲布局与防回弹锁**：外层占位槽 `.kb-mini-toc.pane-outline-slot` 默认 `width: 0; border-left: 1px solid transparent`，固定态仅增量添加 `.is-pinned` 扩宽至 `196px` 并显色 `--border-color`；内层面板 `.kb-toc-card.pane-outline-panel` **在悬停与固定态始终保持 `position: absolute`**，严禁 `innerHTML` 重建、严禁切换 `position` 或挂载 `@keyframes`，仅通过纯数值过渡（`top/right/max-height/border-radius/box-shadow/border-color/opacity/transform`）平滑停靠；取消固定时置位 `suppressHoverUntilLeave = true` 与 `450ms` 冷却定时器（`!tocEl.matches(":hover")` 后复位），面板淡出同时 `.kb-toc-bars` 设 `150ms` 过渡延迟柔和淡入。
   2. **左上角静态库名**：`.kb-header-kb-link` 改为纯静态 `<div>`（移除 `data-kb-open`），样式设 `cursor: default` 且无 `:hover` 背景，仅保留 `← 知识库` 返回大厅。
   3. **自适应单/双行 Tooltip**：先以隐藏单行测量实际宽度，未超 `min(290px, window.innerWidth - 24)` 时保持单行（`font-weight: 400`）；超长时切换双行，首行父路径每段独立 `max-width: 120px` 省略（`11.5px` `#6B7280`），次行当前文档名保持 `12.5px` `#374151` 与 **`font-weight: 400`（不加粗）** 自动换行。
-  4. **相对标题层级刻度映射**：`renderMiniToc()` 覆盖 `H1`–`H6`，按去重升序 `uniqueLevels` 计算 `rank = uniqueLevels.indexOf(h.level)` 并统一映射 `16px / 12px / 8px / 6px`（同步套用 `.kb-toc-rank-0..3` 目录缩进）。
+  4. **相对标题层级刻度映射**：`renderMiniToc()` 覆盖 `H1`–`H6`，按去重升序 `uniqueLevels` 计算 `rank = uniqueLevels.indexOf(h.level)` 并统一映射 `14px / 10px / 7px / 5px`（同步套用 `.kb-toc-rank-0..3` 目录缩进）。
   5. **Tab 关闭按钮防挤出**：`.kb-tab` 设 `max-width: 180px; min-width: 72px; overflow: hidden`，`.kb-tab-emoji` 与 `.kb-tab-close`（`16px × 16px`）均锁定 `flex-shrink: 0`，`.kb-tab-title` 锁定 `flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap`。
+
+#### （16）窄分屏专项：大纲居中避让、300px 最小分屏下限、防右半截裁切与顶栏重合/折叠（问题 31）
+- **现象与原因**：
+  1. **窄分屏大纲刻度线贴靠宽表格**：`.kb-canvas-scroll` 缺少右侧安全留白，`.kb-toc-bars` 距右 `16px` 且 `16/12/8/6px` 偏宽，导致窄屏下刻度线紧贴表格右边框。
+  2. **分屏无像素下限与宽屏回弹**：分屏仅靠百分比 `0.18–0.82` 约束，不仅在窄窗口下可将单屏压至百余像素崩溃，在超宽屏下拖至 `300px`（`< 18%`）还会被 `sanitizeSplitNode()` 强制弹回 `18%`。
+  3. **极窄分屏正文右半截消失**：`.kb-todo-row` / `.kb-list-row` / `.kb-callout-block` / `.kb-toggle-head` 内的 `.kb-editable` 缺少 `flex: 1; min-width: 0;`（Flex 子项默认 `min-width: auto` 拒绝收缩）、`.kb-split-node.is-vertical` 缺少 `grid-template-columns: minmax(0, 1fr)`、全宽模式固定 `96px` 左右内边距在窄屏挤占正文、以及 `.kb-table-controls` 放在 `.kb-table-wrap` 内部随宽表格横向滚走。
+  4. **顶栏挤压与下拉菜单被大纲遮挡**：`.kb-tab` 设 `flex: none` 导致单条长页签超出 `.kb-tabs-left` 并将 `×` 推至可视区外；`.kb-tabbar`（`z-index: 7`）低于 `.kb-mini-toc`（`z-index: 12`），在 `.kb-pane-body` 无独立层叠上下文时导致 `⋯` 展开的 `.kb-page-menu` 被大纲面板遮挡；此外若 `.kb-pane` 开启 `container-type: inline-size` 时误将 `fixed` 浮层放入 `.kb-pane` 内部会导致其受 containment 定位偏移。
+- **预防与修复规范**：
+  1. **右侧安全走廊与刻度线居中**：`.kb-canvas-scroll` 设置 `padding-right: clamp(38px, 5%, 56px)`（移动端 `≤700px` 无大纲时重置 `padding-right: 0`），`.kb-canvas-inner` 右内边距收零由滚动容器统一承担留白；`.kb-toc-bars` 调至 `right: 14px; padding: 10px 4px;`，四档刻度收紧为 `14px / 10px / 7px / 5px`，稳居表格右边界与 `6px` 细滚动条之间。
+  2. **统一 `KB_MIN_PANE_WIDTH = 300` 约束链**：定义 `KB_MIN_PANE_WIDTH = 300`、`KB_MIN_PANE_HEIGHT = 180`、`KB_SPLIT_RESIZER_SIZE = 6`，通过 `getSplitSubtreeMinWidth()`、`clampSplitRatioForNode()`、`canSplitPaneHorizontally()` 与 `canRootSplitHorizontally()` 在按钮/右键菜单/快捷键/拖拽停靠拆分前校验可用宽度（不足 `606px` 拦截并轻提示），拖动分割线触及 `300px` 平稳锁死；`sanitizeSplitNode` / `renderSplitNode` 放宽至 `[0.08, 0.92]` 避免宽屏下 `300px` 回弹，窗口整体缩小时依托 `minmax(0, pctfr)` 按权重平滑收缩。
+  3. **完整收缩链与表格/代码块隔离**：补齐 `.content` / `.kb-workspace` / `.kb-split-node.is-vertical` / `.kb-editable` 及所有 Flex 块行内元素的 `min-width: 0; max-width: 100%;` 与 `overflow-wrap: anywhere; word-break: break-word;`；`.kb-table-wrap` 与 `pre` / `.kb-code-input` 各自独立 `max-width: 100%; overflow-x: auto;`，将 `.kb-table-controls` 移出 `.kb-table-wrap` 置于表格下方固定不动；全宽模式改用 `clamp(...)` 响应式内边距。
+  4. **顶栏 Flex 隔离、容器查询折叠与层叠层级**：`.kb-tabs-left` 设 `flex: 1 1 auto; min-width: 0; overflow: hidden;`，`.kb-tab` 改 `flex: 0 1 auto; min-width: 72px;`，`.kb-tabbar-actions` 设 `flex: 0 0 auto; flex-shrink: 0;`；`.kb-tabbar` 提升至 `z-index: 15`（高于 `.kb-mini-toc` `12`）确保 `⋯` 菜单始终完整置于最上层；`.kb-pane` 开启 `container-type: inline-size; container-name: kbpane;`（验证 `#kb-tab-tooltip`、`#kb-node-menu`、`#kb-picker-popover`、`#kb-bubble-bar` 均挂在 `.kb-pane` 之外，不受 containment 影响），在 `@container kbpane (max-width: 379.98px)` 自动隐藏 `📖`/`☆` 并显露 `.kb-page-menu` 内对应的「阅读模式 / 收藏页面」菜单项（JS 必须使用 `querySelectorAll` 同时绑定顶栏与菜单内两处按钮）。
 
 ---
 
