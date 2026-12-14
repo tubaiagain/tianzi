@@ -14,7 +14,7 @@ import {
   handleKnowledgeBack,
   migrateKnowledgeEntries,
   openCreateKnowledgeBaseModal
-} from "./knowledge.js?v=kb-lobby-2";
+} from "./knowledge.js?v=kb-lobby-3";
 import {
   extractPastedLinkData,
   needsLinkTitleHydration,

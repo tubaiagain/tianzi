@@ -50,6 +50,8 @@ const KB_RECENT_KEY = "tianzi.kb-recent.v1";
 const KB_SPLIT_LAYOUT_KEY = "tianzi.kb-split-layout.v1";
 const KB_GROUP_COLLAPSED_KEY = "tianzi.kb-group-collapsed.v1";
 const KB_SORT_MODE_KEY = "tianzi.kb-sort-mode.v1";
+const KB_VIEW_MODE_KEY = "tianzi.kb-view-mode.v1";
+const KB_RECENT_MODE_KEY = "tianzi.kb-recent-mode.v1";
 
 const KB_SLASH_COMMANDS = [
   { type: "paragraph", icon: "T", label: "正文段落", keywords: "text paragraph zhengwen wenben p", compact: true },
@@ -82,7 +84,12 @@ const kbState = {
   homeSearchQuery: "",
   selectedTag: "",
   sortMode: ["updated", "name", "custom"].includes(localStorage.getItem(KB_SORT_MODE_KEY)) ? localStorage.getItem(KB_SORT_MODE_KEY) : "updated",
-  viewMode: "grid",
+  viewMode: localStorage.getItem(KB_VIEW_MODE_KEY) === "list" ? "list" : "grid",
+  recentMode: localStorage.getItem(KB_RECENT_MODE_KEY) === "kb" ? "kb" : "time",
+  recentKbCollapsed: new Set(),
+  recentKbExpanded: new Set(),
+  homeMainScrollTop: 0,
+  homeAsideScrollTop: 0,
   mobileTab: "editor", // "tree" | "editor"
   readMode: false,
   collapsedNodes: new Set(),
@@ -832,25 +839,98 @@ function getBreadcrumbs(page) {
   return chain;
 }
 
-function recordRecentPage(id) {
-  if (!id) return;
-  let recent = [];
-  try { recent = JSON.parse(localStorage.getItem(KB_RECENT_KEY) || "[]"); } catch { recent = []; }
-  recent = [id, ...recent.filter((item) => item !== id)].slice(0, 12);
-  localStorage.setItem(KB_RECENT_KEY, JSON.stringify(recent));
+function readRecentAccessRaw() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(KB_RECENT_KEY) || "[]");
+    if (!Array.isArray(parsed)) return [];
+    const out = [];
+    const seen = new Set();
+    for (const item of parsed) {
+      if (typeof item === "string" && item && !seen.has(item)) {
+        seen.add(item);
+        out.push({ id: item, accessedAt: 0 });
+      } else if (item && typeof item === "object" && typeof item.id === "string" && item.id && !seen.has(item.id)) {
+        seen.add(item.id);
+        const ts = Number(item.accessedAt);
+        out.push({ id: item.id, accessedAt: Number.isFinite(ts) && ts > 0 ? ts : 0 });
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
 }
 
-function getRecentPages(limit = 6) {
-  let recentIds = [];
-  try { recentIds = JSON.parse(localStorage.getItem(KB_RECENT_KEY) || "[]"); } catch { recentIds = []; }
+function recordRecentPage(id) {
+  if (!id) return;
+  const page = findPage(id);
+  if (!page || isKnowledgeBaseEntry(page) || isKnowledgeGroupEntry(page)) return;
+  const prev = readRecentAccessRaw().filter((item) => item.id !== id);
+  const next = [{ id, accessedAt: Date.now() }, ...prev].slice(0, 30);
+  try {
+    localStorage.setItem(KB_RECENT_KEY, JSON.stringify(next));
+  } catch { /* ignore */ }
+}
+
+function getRecentAccessEntries(limit = 30) {
   const pages = knowledgeDocs();
   const byId = new Map(pages.map((p) => [p.id, p]));
-  const result = recentIds.map((id) => byId.get(id)).filter(Boolean);
-  for (const p of [...pages].sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt))) {
+  const raw = readRecentAccessRaw();
+  const result = [];
+  const usedIds = new Set();
+
+  for (const item of raw) {
+    const page = byId.get(item.id);
+    if (!page || usedIds.has(page.id)) continue;
+    usedIds.add(page.id);
+    const updatedMs = toTimestampMs(page.data?.updatedAt ?? page.updatedAt, 0);
+    const timeMs = item.accessedAt > 0 ? Math.max(item.accessedAt, updatedMs) : updatedMs;
+    result.push({ page, timeMs });
     if (result.length >= limit) break;
-    if (!result.some((item) => item.id === p.id)) result.push(p);
   }
+
+  if (result.length < limit) {
+    const fallbackDocs = [...pages].sort(
+      (a, b) => toTimestampMs(b.data?.updatedAt ?? b.updatedAt, 0) - toTimestampMs(a.data?.updatedAt ?? a.updatedAt, 0)
+    );
+    for (const p of fallbackDocs) {
+      if (result.length >= limit) break;
+      if (usedIds.has(p.id)) continue;
+      usedIds.add(p.id);
+      result.push({ page: p, timeMs: toTimestampMs(p.data?.updatedAt ?? p.updatedAt, 0) });
+    }
+  }
+
+  result.sort((a, b) => b.timeMs - a.timeMs);
   return result.slice(0, limit);
+}
+
+function getRecentPages(limit = 30) {
+  return getRecentAccessEntries(limit).map((item) => item.page);
+}
+
+function getDayBucket(tsMs, nowMs = Date.now()) {
+  const now = new Date(nowMs);
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const yesterdayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime();
+  if (tsMs >= todayStart) return "today";
+  if (tsMs >= yesterdayStart) return "yesterday";
+  return "earlier";
+}
+
+function formatRecentAccessTime(tsMs, nowMs = Date.now()) {
+  if (!Number.isFinite(tsMs) || tsMs <= 0) return "";
+  const now = new Date(nowMs);
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  if (tsMs >= todayStart) {
+    const diffMs = Math.max(0, nowMs - tsMs);
+    if (diffMs < 60 * 1000) return "刚刚";
+    if (diffMs < 60 * 60 * 1000) return `${Math.floor(diffMs / 60000)}分钟前`;
+    if (diffMs < 4 * 60 * 60 * 1000) return `${Math.floor(diffMs / 3600000)}小时前`;
+    const d = new Date(tsMs);
+    return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  }
+  return kbCtx.shortDate(tsMs);
 }
 
 function allKnowledgeTags() {
@@ -1592,6 +1672,150 @@ function toggleKnowledgeBasePin(kb) {
   kbCtx.showToast(nextPinned ? "已置顶知识库" : "已取消置顶");
 }
 
+function renderKbBaseCard(kb, docsByKb) {
+  const kbDocs = docsByKb.get(kb.id) || [];
+  const docCount = kbDocs.length;
+  const previewDocs = kbDocs.slice(0, 2);
+  const pinned = Boolean(kb.data?.isPinned ?? kb.data?.pinned);
+  const desc = (kb.data?.description || "").trim();
+  return `<div class="kb-base-card${pinned ? " is-pinned" : ""}" role="button" tabindex="0" draggable="true" data-kb-base-id="${esc(kb.id)}" data-kb-enter-kb="${esc(kb.id)}">
+    <div class="kb-base-card-actions">
+      <button type="button" class="kb-base-pin-btn${pinned ? " is-pinned" : ""}" data-kb-base-pin="${esc(kb.id)}" title="${pinned ? "取消置顶" : "置顶知识库"}" aria-label="${pinned ? "取消置顶" : "置顶知识库"}">${pinned ? KB_PIN_SVG_FILLED : KB_PIN_SVG_OUTLINE}</button>
+      <button type="button" class="kb-base-more-btn" data-kb-base-menu="${esc(kb.id)}" title="知识库操作" aria-label="知识库操作">${KB_MORE_SVG}</button>
+    </div>
+    <div class="kb-base-card-top">
+      ${renderPageIconHtml(kb, { size: 22, fallback: "▤", className: "kb-base-icon" })}
+      <span class="kb-base-title">${esc(kb.title || "未命名知识库")}</span>
+    </div>
+    ${desc ? `<p class="kb-base-desc">${esc(desc)}</p>` : ""}
+    ${previewDocs.length ? `<div class="kb-base-docs">${previewDocs.map((doc) => `<button type="button" class="kb-base-doc-row" data-kb-open="${esc(doc.id)}">
+      <span class="kb-base-doc-left">${KB_DOC_ICON_SVG}<span class="kb-base-doc-title">${esc(doc.title || "无标题页面")}</span></span>
+      <span class="kb-base-doc-date">${esc(kbCtx.shortDate(doc.data?.updatedAt ?? doc.updatedAt))}</span>
+    </button>`).join("")}</div>` : ""}
+    <div class="kb-base-meta"><span>共 ${docCount} 篇文档</span></div>
+  </div>`;
+}
+
+function renderKbBaseListHeader() {
+  return `<div class="kb-base-list-head" role="row">
+    <div class="kb-base-list-th kb-col-name">知识库名称</div>
+    <div class="kb-base-list-th kb-col-doc">最近更新文档</div>
+    <div class="kb-base-list-th kb-col-count">文档数</div>
+    <div class="kb-base-list-th kb-col-date">更新时间</div>
+    <div class="kb-base-list-th kb-col-actions" aria-hidden="true"></div>
+  </div>`;
+}
+
+function renderKbBaseListRow(kb, docsByKb) {
+  const kbDocs = docsByKb.get(kb.id) || [];
+  const docCount = kbDocs.length;
+  const latestDoc = kbDocs[0] || null;
+  const pinned = Boolean(kb.data?.isPinned ?? kb.data?.pinned);
+  const desc = (kb.data?.description || "").trim();
+  const updatedVal = kb.data?.updatedAt ?? kb.updatedAt;
+  return `<div class="kb-base-row${pinned ? " is-pinned" : ""}" role="button" tabindex="0" draggable="true" data-kb-base-id="${esc(kb.id)}" data-kb-enter-kb="${esc(kb.id)}">
+    <div class="kb-col-name">
+      <span class="kb-base-row-title-wrap"${desc ? ` data-kb-desc="${esc(desc)}"` : ""}>
+        ${renderPageIconHtml(kb, { size: 18, fallback: "▤", className: "kb-base-row-icon" })}
+        <span class="kb-base-row-name">${esc(kb.title || "未命名知识库")}</span>
+      </span>
+    </div>
+    <div class="kb-col-doc">
+      ${latestDoc
+        ? `<button type="button" class="kb-base-row-doc" data-kb-open="${esc(latestDoc.id)}">${KB_DOC_ICON_SVG}<span class="kb-base-row-doc-title">${esc(latestDoc.title || "无标题页面")}</span></button>`
+        : `<span class="kb-base-row-empty">—</span>`}
+    </div>
+    <div class="kb-col-count">${docCount} 篇</div>
+    <div class="kb-col-date">${esc(kbCtx.shortDate(updatedVal))}</div>
+    <div class="kb-col-actions">
+      <button type="button" class="kb-base-pin-btn${pinned ? " is-pinned" : ""}" data-kb-base-pin="${esc(kb.id)}" title="${pinned ? "取消置顶" : "置顶知识库"}" aria-label="${pinned ? "取消置顶" : "置顶知识库"}">${pinned ? KB_PIN_SVG_FILLED : KB_PIN_SVG_OUTLINE}</button>
+      <button type="button" class="kb-base-more-btn kb-row-more-btn" data-kb-base-menu="${esc(kb.id)}" title="知识库操作" aria-label="知识库操作">${KB_MORE_SVG}</button>
+    </div>
+  </div>`;
+}
+
+function renderRecentDocIcon(page) {
+  const icon = page?.data?.icon;
+  const emoji = page?.data?.emoji;
+  if ((icon?.type === "lucide" && icon.name) || (icon?.type === "image" && icon.src) || (emoji && emoji !== "📄")) {
+    return renderPageIconHtml(page, { size: 13, className: "kb-recent-doc-icon" });
+  }
+  return `<span class="kb-recent-doc-icon is-svg">${KB_DOC_ICON_SVG}</span>`;
+}
+
+function renderRecentByTime(recentEntries, nowMs) {
+  const buckets = [
+    { key: "today", label: "今天", items: [] },
+    { key: "yesterday", label: "昨天", items: [] },
+    { key: "earlier", label: "更早", items: [] }
+  ];
+  for (const entry of recentEntries) {
+    const bKey = getDayBucket(entry.timeMs, nowMs);
+    const bucket = buckets.find((b) => b.key === bKey) || buckets[2];
+    bucket.items.push(entry);
+  }
+  return `<div class="kb-recent-time-groups">${buckets.filter((b) => b.items.length).map((bucket) => `<section class="kb-recent-time-section">
+    <div class="kb-recent-section-title">${bucket.label}</div>
+    <div class="kb-recent-list">${bucket.items.map(({ page, timeMs }) => {
+      const rootKbId = getRootKbId(page.id);
+      const rootKb = rootKbId ? findPage(rootKbId) : null;
+      const kbName = rootKb?.title || "未归类知识库";
+      return `<button type="button" class="kb-recent-item" data-kb-open="${esc(page.id)}">
+        <div class="kb-recent-row-top">
+          <span class="kb-recent-title">${renderRecentDocIcon(page)}<strong>${esc(page.title || "无标题页面")}</strong></span>
+          <span class="kb-recent-date">${esc(formatRecentAccessTime(timeMs, nowMs))}</span>
+        </div>
+        <div class="kb-recent-crumb">${esc(kbName)}</div>
+      </button>`;
+    }).join("")}</div>
+  </section>`).join("")}</div>`;
+}
+
+function renderRecentByKb(recentEntries, nowMs) {
+  const groupMap = new Map();
+  for (const { page, timeMs } of recentEntries) {
+    const rootKbId = getRootKbId(page.id);
+    const rootKb = rootKbId ? findPage(rootKbId) : null;
+    const key = rootKb ? rootKb.id : "__orphan__";
+    let grp = groupMap.get(key);
+    if (!grp) {
+      grp = { key, kb: rootKb, latestTimeMs: timeMs, docs: [] };
+      groupMap.set(key, grp);
+    }
+    if (timeMs > grp.latestTimeMs) grp.latestTimeMs = timeMs;
+    grp.docs.push({ page, timeMs });
+  }
+  const groups = [...groupMap.values()].sort((a, b) => b.latestTimeMs - a.latestTimeMs);
+  const maxVisible = 4;
+
+  return `<div class="kb-recent-kb-groups">${groups.map((grp) => {
+    const isCollapsed = kbState.recentKbCollapsed.has(grp.key);
+    const isExpanded = kbState.recentKbExpanded.has(grp.key);
+    const hasOverflow = grp.docs.length > maxVisible;
+    const visibleDocs = hasOverflow && !isExpanded ? grp.docs.slice(0, maxVisible) : grp.docs;
+    const hiddenCount = grp.docs.length - maxVisible;
+    return `<section class="kb-recent-kb-group${isCollapsed ? " is-collapsed" : ""}">
+      <div class="kb-recent-kb-head">
+        <button type="button" class="kb-recent-kb-toggle" data-kb-recent-group-toggle="${esc(grp.key)}" aria-expanded="${isCollapsed ? "false" : "true"}" title="${isCollapsed ? "展开" : "收起"}">${isCollapsed ? "▸" : "▾"}</button>
+        ${grp.kb
+          ? `<button type="button" class="kb-recent-kb-link" data-kb-enter-kb="${esc(grp.kb.id)}" title="${esc(grp.kb.title || "未命名知识库")}">
+              ${renderPageIconHtml(grp.kb, { size: 15, fallback: "▤", className: "kb-recent-kb-icon" })}
+              <span class="kb-recent-kb-name">${esc(grp.kb.title || "未命名知识库")}</span>
+            </button>`
+          : `<span class="kb-recent-kb-link is-static"><span class="kb-recent-kb-name">未归类</span></span>`}
+        <span class="kb-recent-date">${esc(formatRecentAccessTime(grp.latestTimeMs, nowMs))}</span>
+      </div>
+      ${isCollapsed ? "" : `<div class="kb-recent-kb-body">
+        ${visibleDocs.map(({ page, timeMs }) => `<button type="button" class="kb-recent-kb-doc" data-kb-open="${esc(page.id)}">
+          <span class="kb-recent-kb-doc-left">${renderRecentDocIcon(page)}<span class="kb-recent-kb-doc-title">${esc(page.title || "无标题页面")}</span></span>
+          <span class="kb-recent-date">${esc(formatRecentAccessTime(timeMs, nowMs))}</span>
+        </button>`).join("")}
+        ${hasOverflow ? `<button type="button" class="kb-recent-kb-more" data-kb-recent-kb-more="${esc(grp.key)}">${isExpanded ? "收起 ▴" : `展开其余 ${hiddenCount} 篇 ▾`}</button>` : ""}
+      </div>`}
+    </section>`;
+  }).join("")}</div>`;
+}
+
 function renderDashboard() {
   const q = (kbCtx.getSearchQuery?.() ?? kbState.homeSearchQuery ?? "").trim().toLowerCase();
   const allBases = knowledgeBases();
@@ -1615,13 +1839,23 @@ function renderDashboard() {
   }
 
   const recentPool = q
-    ? knowledgeDocs().filter((p) => `${p.title} ${p.content} ${(p.tags || []).join(" ")}`.toLowerCase().includes(q)).slice(0, 12)
-    : getRecentPages(12);
+    ? knowledgeDocs()
+      .filter((p) => `${p.title} ${p.content} ${(p.tags || []).join(" ")}`.toLowerCase().includes(q))
+      .sort((a, b) => toTimestampMs(b.data?.updatedAt ?? b.updatedAt, 0) - toTimestampMs(a.data?.updatedAt ?? a.updatedAt, 0))
+      .slice(0, 30)
+      .map((page) => ({ page, timeMs: toTimestampMs(page.data?.updatedAt ?? page.updatedAt, 0) }))
+    : getRecentAccessEntries(30);
   const tagFiltered = kbState.selectedTag
-    ? knowledgeDocs().filter((p) => (p.tags || []).includes(kbState.selectedTag))
+    ? knowledgeDocs()
+      .filter((p) => (p.tags || []).includes(kbState.selectedTag))
+      .sort((a, b) => toTimestampMs(b.data?.updatedAt ?? b.updatedAt, 0) - toTimestampMs(a.data?.updatedAt ?? a.updatedAt, 0))
+      .slice(0, 30)
+      .map((page) => ({ page, timeMs: toTimestampMs(page.data?.updatedAt ?? page.updatedAt, 0) }))
     : null;
-  const recentList = tagFiltered || recentPool;
+  const recentEntries = tagFiltered || recentPool;
   const trashCount = trashedKnowledgePages().length;
+  const isListView = kbState.viewMode === "list";
+  const nowMs = Date.now();
 
   return `<div class="kb-home-shell">
     <section class="kb-home-main">
@@ -1638,8 +1872,8 @@ function renderDashboard() {
               <option value="custom"${kbState.sortMode === "custom" ? " selected" : ""}>自定义排序</option>
             </select>
             <div class="kb-view-switch" role="group" aria-label="视图切换">
-              <button type="button" class="kb-view-btn${kbState.viewMode !== "list" ? " active" : ""}" data-kb-view-mode="grid" aria-pressed="${kbState.viewMode !== "list" ? "true" : "false"}" title="卡片视图">${KB_GRID_SVG}</button>
-              <button type="button" class="kb-view-btn${kbState.viewMode === "list" ? " active" : ""}" data-kb-view-mode="list" aria-pressed="${kbState.viewMode === "list" ? "true" : "false"}" title="列表视图">${KB_LIST_SVG}</button>
+              <button type="button" class="kb-view-btn${!isListView ? " active" : ""}" data-kb-view-mode="grid" aria-pressed="${!isListView ? "true" : "false"}" title="卡片视图">${KB_GRID_SVG}</button>
+              <button type="button" class="kb-view-btn${isListView ? " active" : ""}" data-kb-view-mode="list" aria-pressed="${isListView ? "true" : "false"}" title="列表视图">${KB_LIST_SVG}</button>
             </div>
             <button type="button" class="button kb-btn-secondary" data-kb-new-group>＋ 新建分组</button>
             <button type="button" class="button kb-btn-outline" data-kb-open-trash>${KB_TRASH_SVG}<span>回收站 (${trashCount})</span></button>
@@ -1647,29 +1881,14 @@ function renderDashboard() {
           </div>
         </div>
 
-        ${bases.length ? `<div class="kb-bases-grid">${bases.map((kb) => {
-          const kbDocs = docsByKb.get(kb.id) || [];
-          const docCount = kbDocs.length;
-          const previewDocs = kbDocs.slice(0, 2);
-          const pinned = Boolean(kb.data?.isPinned ?? kb.data?.pinned);
-          const desc = (kb.data?.description || "").trim();
-          return `<div class="kb-base-card${pinned ? " is-pinned" : ""}" role="button" tabindex="0" draggable="true" data-kb-base-id="${esc(kb.id)}" data-kb-enter-kb="${esc(kb.id)}">
-            <div class="kb-base-card-actions">
-              <button type="button" class="kb-base-pin-btn${pinned ? " is-pinned" : ""}" data-kb-base-pin="${esc(kb.id)}" title="${pinned ? "取消置顶" : "置顶知识库"}" aria-label="${pinned ? "取消置顶" : "置顶知识库"}">${pinned ? KB_PIN_SVG_FILLED : KB_PIN_SVG_OUTLINE}</button>
-              <button type="button" class="kb-base-more-btn" data-kb-base-menu="${esc(kb.id)}" title="知识库操作" aria-label="知识库操作">${KB_MORE_SVG}</button>
-            </div>
-            <div class="kb-base-card-top">
-              ${renderPageIconHtml(kb, { size: 22, fallback: "▤", className: "kb-base-icon" })}
-              <span class="kb-base-title">${esc(kb.title || "未命名知识库")}</span>
-            </div>
-            ${desc ? `<p class="kb-base-desc">${esc(desc)}</p>` : ""}
-            ${previewDocs.length ? `<div class="kb-base-docs">${previewDocs.map((doc) => `<button type="button" class="kb-base-doc-row" data-kb-open="${esc(doc.id)}">
-              <span class="kb-base-doc-left">${KB_DOC_ICON_SVG}<span class="kb-base-doc-title">${esc(doc.title || "无标题页面")}</span></span>
-              <span class="kb-base-doc-date">${esc(kbCtx.shortDate(doc.data?.updatedAt ?? doc.updatedAt))}</span>
-            </button>`).join("")}</div>` : ""}
-            <div class="kb-base-meta"><span>共 ${docCount} 篇文档</span></div>
-          </div>`;
-        }).join("")}</div>` : `<div class="empty-state"><div class="empty-illustration">▤</div><h3>${q ? "没有找到匹配的知识库" : "还没有知识库"}</h3><p>${q ? "试试更换搜索关键词，或按 ⌘K 搜索全部文档。" : "点击右上角「＋ 新建知识库」创建你的第一个知识库。"}</p>${q ? "" : `<button type="button" class="button primary" data-kb-new-base>＋ 新建知识库</button>`}</div>`}
+        ${bases.length
+          ? (isListView
+            ? `<div class="kb-bases-list-wrap">
+                ${renderKbBaseListHeader()}
+                <div class="kb-bases-list">${bases.map((kb) => renderKbBaseListRow(kb, docsByKb)).join("")}</div>
+              </div>`
+            : `<div class="kb-bases-grid">${bases.map((kb) => renderKbBaseCard(kb, docsByKb)).join("")}</div>`)
+          : `<div class="empty-state"><div class="empty-illustration">▤</div><h3>${q ? "没有找到匹配的知识库" : "还没有知识库"}</h3><p>${q ? "试试更换搜索关键词，或按 ⌘K 搜索全部文档。" : "点击右上角「＋ 新建知识库」创建你的第一个知识库。"}</p>${q ? "" : `<button type="button" class="button primary" data-kb-new-base>＋ 新建知识库</button>`}</div>`}
       </div>
     </section>
 
@@ -1679,16 +1898,15 @@ function renderDashboard() {
           <h3>${tagFiltered ? `标签：${esc(kbState.selectedTag)}` : (q ? "匹配的文档" : "最近访问")}</h3>
           <div class="kb-home-aside-meta">
             ${tagFiltered ? `<button type="button" class="kb-aside-clear" data-kb-clear-tag>清除</button>` : ""}
-            <small>${recentList.length}</small>
           </div>
         </div>
-        ${recentList.length ? `<div class="kb-recent-list">${recentList.map((page) => `<button type="button" class="kb-recent-item" data-kb-open="${esc(page.id)}">
-          <div class="kb-recent-row-top">
-            <span class="kb-recent-title">${renderPageIconHtml(page, { size: 14 })}<strong>${esc(page.title || "无标题页面")}</strong></span>
-            <span class="kb-recent-date">${esc(kbCtx.shortDate(page.data?.updatedAt ?? page.updatedAt))}</span>
-          </div>
-          <div class="kb-recent-crumb">${esc(formatCommandBreadcrumb(page, null))}</div>
-        </button>`).join("")}</div>` : `<div class="kb-tree-empty">暂无最近访问记录</div>`}
+        <div class="kb-recent-mode-switch" role="tablist" aria-label="最近访问模式">
+          <button type="button" role="tab" class="kb-recent-mode-btn${kbState.recentMode !== "kb" ? " active" : ""}" data-kb-recent-mode="time" aria-selected="${kbState.recentMode !== "kb" ? "true" : "false"}">按时间</button>
+          <button type="button" role="tab" class="kb-recent-mode-btn${kbState.recentMode === "kb" ? " active" : ""}" data-kb-recent-mode="kb" aria-selected="${kbState.recentMode === "kb" ? "true" : "false"}">按库</button>
+        </div>
+        ${recentEntries.length
+          ? (kbState.recentMode === "kb" ? renderRecentByKb(recentEntries, nowMs) : renderRecentByTime(recentEntries, nowMs))
+          : `<div class="kb-tree-empty">暂无最近访问记录</div>`}
       </div>
     </aside>
   </div>`;
@@ -2150,6 +2368,7 @@ export function renderKnowledgeWorkspace() {
     return `<div class="kb-workspace is-kb-home" id="kb-workspace" data-kb-mobile-tab="editor">
       ${renderDashboard()}
       <div class="kb-floating-menu" id="kb-node-menu" hidden></div>
+      <div class="kb-hover-tooltip" id="kb-hover-tooltip" role="tooltip" hidden></div>
     </div>`;
   }
 
@@ -2794,7 +3013,7 @@ export function bindKnowledgeWorkspace() {
       if (!event.target.closest("#kb-node-menu") && !event.target.closest("[data-kb-node-menu]") && !event.target.closest("[data-kb-base-menu]")) {
         const m = document.querySelector("#kb-node-menu");
         if (m) m.hidden = true;
-        document.querySelectorAll(".kb-base-card.is-menu-open").forEach((el) => el.classList.remove("is-menu-open"));
+        document.querySelectorAll(".kb-base-card.is-menu-open, .kb-base-row.is-menu-open").forEach((el) => el.classList.remove("is-menu-open"));
       }
       if (!event.target.closest("#kb-picker-popover") && !event.target.closest("[data-kb-cycle-emoji]") && !event.target.closest("[data-kb-cycle-cover]") && !event.target.closest("[data-kb-card-edit-btn]") && !event.target.closest("[data-kb-info-icon-pick]") && !event.target.closest("[data-kb-info-media]")) { const p = document.querySelector("#kb-picker-popover"); if (p) p.hidden = true; }
       if (!event.target.closest(".kb-card-unit") && !event.target.closest("#kb-picker-popover") && !event.target.closest("#kb-node-menu") && !event.target.closest("#kb-bubble-bar")) {
@@ -3517,6 +3736,8 @@ export function bindKnowledgeWorkspace() {
     kbState.selectedTag = "";
     kbState.mobileTab = "editor";
     kbState.readMode = false;
+    kbState.homeMainScrollTop = 0;
+    kbState.homeAsideScrollTop = 0;
     kbCtx.render();
   }));
   workspace.querySelectorAll("[data-kb-enter-kb]").forEach((btn) => {
@@ -3530,6 +3751,78 @@ export function bindKnowledgeWorkspace() {
         e.preventDefault();
         enterKnowledgeBase(btn.dataset.kbEnterKb);
       }
+    });
+  });
+
+  const homeMainScroller = workspace.querySelector(".kb-home-main-scroll");
+  const homeAsideScroller = workspace.querySelector(".kb-home-aside-scroll");
+  if (homeMainScroller) {
+    if (kbState.homeMainScrollTop > 0) homeMainScroller.scrollTop = kbState.homeMainScrollTop;
+    homeMainScroller.addEventListener("scroll", () => {
+      kbState.homeMainScrollTop = homeMainScroller.scrollTop;
+      const tip = workspace.querySelector("#kb-hover-tooltip");
+      if (tip) tip.hidden = true;
+    }, { passive: true });
+  }
+  if (homeAsideScroller) {
+    if (kbState.homeAsideScrollTop > 0) homeAsideScroller.scrollTop = kbState.homeAsideScrollTop;
+    homeAsideScroller.addEventListener("scroll", () => {
+      kbState.homeAsideScrollTop = homeAsideScroller.scrollTop;
+    }, { passive: true });
+  }
+
+  const hoverTooltip = workspace.querySelector("#kb-hover-tooltip");
+  if (hoverTooltip) {
+    const hideHoverTip = () => { hoverTooltip.hidden = true; };
+    workspace.querySelectorAll("[data-kb-desc]").forEach((target) => {
+      const showHoverTip = () => {
+        const desc = target.dataset.kbDesc || "";
+        if (!desc) return;
+        hoverTooltip.textContent = desc;
+        hoverTooltip.hidden = false;
+        const rect = target.getBoundingClientRect();
+        const tipRect = hoverTooltip.getBoundingClientRect();
+        const left = Math.max(12, Math.min(window.innerWidth - tipRect.width - 12, rect.left));
+        const top = rect.top - tipRect.height - 8 >= 12 ? rect.top - tipRect.height - 8 : rect.bottom + 8;
+        hoverTooltip.style.left = `${Math.round(left)}px`;
+        hoverTooltip.style.top = `${Math.round(top)}px`;
+      };
+      target.addEventListener("mouseenter", showHoverTip);
+      target.addEventListener("mouseleave", hideHoverTip);
+      target.addEventListener("mousedown", hideHoverTip);
+    });
+  }
+
+  workspace.querySelectorAll("[data-kb-recent-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mode = btn.dataset.kbRecentMode === "kb" ? "kb" : "time";
+      if (kbState.recentMode === mode) return;
+      kbState.recentMode = mode;
+      kbState.homeAsideScrollTop = 0;
+      try { localStorage.setItem(KB_RECENT_MODE_KEY, mode); } catch {}
+      kbCtx.render();
+    });
+  });
+
+  workspace.querySelectorAll("[data-kb-recent-group-toggle]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const key = btn.dataset.kbRecentGroupToggle;
+      if (!key) return;
+      if (kbState.recentKbCollapsed.has(key)) kbState.recentKbCollapsed.delete(key);
+      else kbState.recentKbCollapsed.add(key);
+      kbCtx.render();
+    });
+  });
+
+  workspace.querySelectorAll("[data-kb-recent-kb-more]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const key = btn.dataset.kbRecentKbMore;
+      if (!key) return;
+      if (kbState.recentKbExpanded.has(key)) kbState.recentKbExpanded.delete(key);
+      else kbState.recentKbExpanded.add(key);
+      kbCtx.render();
     });
   });
 
@@ -3550,12 +3843,10 @@ export function bindKnowledgeWorkspace() {
 
   workspace.querySelectorAll("[data-kb-view-mode]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const mode = btn.dataset.kbViewMode;
-      if (mode === "list") {
-        kbCtx.showToast("列表视图将在后续阶段接入");
-        return;
-      }
-      kbState.viewMode = "grid";
+      const mode = btn.dataset.kbViewMode === "list" ? "list" : "grid";
+      if (kbState.viewMode === mode) return;
+      kbState.viewMode = mode;
+      try { localStorage.setItem(KB_VIEW_MODE_KEY, mode); } catch {}
       kbCtx.render();
     });
   });
@@ -3564,9 +3855,9 @@ export function bindKnowledgeWorkspace() {
     btn.addEventListener("click", () => openCreateGroupModal());
   });
 
-  // 知识库首页卡片拖拽排序（置顶组与普通组各自独立排序）
+  // 知识库首页卡片/列表行拖拽排序（置顶组与普通组各自独立排序）
   let draggedBaseId = "";
-  workspace.querySelectorAll(".kb-base-card[data-kb-base-id]").forEach((card) => {
+  workspace.querySelectorAll(".kb-base-card[data-kb-base-id], .kb-base-row[data-kb-base-id]").forEach((card) => {
     card.addEventListener("dragstart", (e) => {
       draggedBaseId = card.dataset.kbBaseId;
       e.dataTransfer?.setData("text/plain", draggedBaseId);
@@ -3611,15 +3902,15 @@ export function bindKnowledgeWorkspace() {
     e.stopPropagation();
     const kb = findPage(btn.dataset.kbBaseMenu);
     const menu = document.querySelector("#kb-node-menu");
-    const cardEl = btn.closest(".kb-base-card");
+    const cardEl = btn.closest(".kb-base-card, .kb-base-row");
     if (!kb || !menu) return;
 
     const closeBaseMenu = () => {
       menu.hidden = true;
-      document.querySelectorAll(".kb-base-card.is-menu-open").forEach((el) => el.classList.remove("is-menu-open"));
+      document.querySelectorAll(".kb-base-card.is-menu-open, .kb-base-row.is-menu-open").forEach((el) => el.classList.remove("is-menu-open"));
     };
 
-    document.querySelectorAll(".kb-base-card.is-menu-open").forEach((el) => el.classList.remove("is-menu-open"));
+    document.querySelectorAll(".kb-base-card.is-menu-open, .kb-base-row.is-menu-open").forEach((el) => el.classList.remove("is-menu-open"));
     cardEl?.classList.add("is-menu-open");
 
     const rect = btn.getBoundingClientRect();
@@ -3793,7 +4084,7 @@ export function bindKnowledgeWorkspace() {
 
   // Tree nodes: Cmd/Ctrl+Click toggles selection, Shift+Click selects contiguous range
   workspace.querySelectorAll("[data-kb-open]").forEach((btn) => btn.addEventListener("click", (e) => {
-    if (btn.closest(".kb-base-card")) {
+    if (btn.closest(".kb-base-card, .kb-base-row")) {
       e.stopPropagation();
       openKnowledgePage(btn.dataset.kbOpen);
       return;
