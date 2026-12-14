@@ -112,6 +112,7 @@ const kbState = {
   layout: null, // recursive split tree
   activePaneId: "pane-1",
   linkedScrollPanes: new Set(),
+  pinnedOutlinePanes: new Set(),
   paneScrollTops: new Map(), // paneId -> { pageId, scrollTop }
   undoStacks: new Map(), // pageId -> { past: [], future: [] }
   selectedPages: new Set(),
@@ -286,6 +287,7 @@ function closeTabInPane(paneId, pageId) {
     kbState.showHome = true;
   } else {
     kbState.linkedScrollPanes.delete(pane.id);
+    kbState.pinnedOutlinePanes.delete(pane.id);
     kbState.layout = removePaneFromTree(kbState.layout, pane.id);
     const nextPane = collectPanes(kbState.layout)[0];
     if (nextPane) {
@@ -2575,18 +2577,139 @@ function renderBlockMarkup(block, index, blocks, hiddenCount = 0) {
   </div>`;
 }
 
-function renderMiniToc(blocks) {
+function renderMiniToc(blocks, paneId = "") {
   const headings = blocks
-    .map((b) => ({ id: b.id, type: b.type, title: stripHtmlText(b.html || b.text || "") }))
-    .filter((b) => HEADING_LEVEL[b.type] && b.title);
+    .map((b) => ({ id: b.id, type: b.type, level: HEADING_LEVEL[b.type] || 0, title: stripHtmlText(b.html || b.text || "") }))
+    .filter((b) => b.level >= 1 && b.level <= 3 && b.title);
   if (!headings.length) return "";
-  return `<aside class="kb-mini-toc" aria-label="页面大纲">
-    <div class="kb-toc-bars">${headings.map((h) => `<span class="kb-toc-bar kb-toc-${h.type}"></span>`).join("")}</div>
+  const isPinned = Boolean(paneId && kbState.pinnedOutlinePanes.has(paneId));
+  return `<aside class="kb-mini-toc${isPinned ? " is-open is-pinned" : ""}" data-kb-mini-toc="${esc(paneId)}" aria-label="页面大纲">
+    <div class="kb-toc-bars" aria-hidden="true">${headings.map((h, i) => `<span class="kb-toc-bar kb-toc-${h.type}${i === 0 ? " is-active" : ""}" data-kb-toc-bar="${esc(h.id)}"></span>`).join("")}</div>
     <div class="kb-toc-card">
-      <div class="kb-toc-title">目录</div>
-      ${headings.map((h) => `<button type="button" class="kb-toc-link kb-toc-${h.type}" data-kb-toc-jump="${esc(h.id)}">${esc(h.title)}</button>`).join("")}
+      <div class="kb-toc-header">
+        <span class="kb-toc-title">大纲</span>
+        <button type="button" class="kb-toc-pin-btn${isPinned ? " is-pinned" : ""}" data-kb-toc-pin="${esc(paneId)}" title="${isPinned ? "取消固定大纲" : "固定大纲"}" aria-label="${isPinned ? "取消固定大纲" : "固定大纲"}" aria-pressed="${isPinned ? "true" : "false"}">${isPinned ? KB_PIN_SVG_FILLED : KB_PIN_SVG_OUTLINE}</button>
+      </div>
+      <div class="kb-toc-list">
+        ${headings.map((h, i) => `<button type="button" class="kb-toc-link kb-toc-${h.type}${i === 0 ? " is-active" : ""}" data-kb-toc-jump="${esc(h.id)}" title="${esc(h.title)}"><span class="kb-toc-dot" aria-hidden="true"></span><span class="kb-toc-text">${esc(h.title)}</span></button>`).join("")}
+      </div>
     </div>
   </aside>`;
+}
+
+/**
+ * Bind hover/pin state machine, jump navigation, and scroll-spy highlighting for a pane's outline.
+ */
+function attachPaneMiniToc(paneEl) {
+  const tocEl = paneEl.querySelector("[data-kb-mini-toc]");
+  const scroller = paneEl.querySelector(".kb-canvas-scroll");
+  if (!tocEl || !scroller) return;
+
+  const paneId = paneEl.dataset.kbPane || tocEl.dataset.kbMiniToc || "";
+  const pinBtn = tocEl.querySelector("[data-kb-toc-pin]");
+  const jumpBtns = Array.from(tocEl.querySelectorAll("[data-kb-toc-jump]"));
+  const barEls = Array.from(tocEl.querySelectorAll("[data-kb-toc-bar]"));
+  const headingIds = jumpBtns.map((btn) => btn.dataset.kbTocJump).filter(Boolean);
+  if (!headingIds.length) return;
+
+  let openTimer = 0;
+  let closeTimer = 0;
+  let scrollRaf = 0;
+  let activeId = headingIds[0];
+
+  const isPinned = () => Boolean(paneId && kbState.pinnedOutlinePanes.has(paneId));
+
+  const setActiveId = (nextId) => {
+    if (!nextId) return;
+    activeId = nextId;
+    barEls.forEach((bar) => bar.classList.toggle("is-active", bar.dataset.kbTocBar === nextId));
+    jumpBtns.forEach((btn) => btn.classList.toggle("is-active", btn.dataset.kbTocJump === nextId));
+  };
+
+  const updateActiveHeading = () => {
+    const scrollerRect = scroller.getBoundingClientRect();
+    const threshold = scrollerRect.top + 96;
+    let matchedId = "";
+    let lastVisibleId = "";
+
+    for (const id of headingIds) {
+      const target = paneEl.querySelector(`[data-kb-block="${CSS.escape(id)}"]`);
+      if (!target || target.offsetParent === null) continue;
+      lastVisibleId = id;
+      if (target.getBoundingClientRect().top <= threshold) {
+        matchedId = id;
+      }
+    }
+
+    if (
+      scroller.scrollTop > 0 &&
+      scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 4 &&
+      lastVisibleId
+    ) {
+      matchedId = lastVisibleId;
+    }
+
+    setActiveId(matchedId || lastVisibleId || headingIds[0]);
+  };
+
+  tocEl.addEventListener("mouseenter", () => {
+    clearTimeout(closeTimer);
+    if (tocEl.classList.contains("is-open")) return;
+    openTimer = window.setTimeout(() => {
+      tocEl.classList.add("is-open");
+    }, 100);
+  });
+
+  tocEl.addEventListener("mouseleave", () => {
+    clearTimeout(openTimer);
+    if (isPinned()) return;
+    closeTimer = window.setTimeout(() => {
+      if (!isPinned()) tocEl.classList.remove("is-open");
+    }, 150);
+  });
+
+  pinBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (!paneId) return;
+    const nextPinned = !isPinned();
+    if (nextPinned) {
+      kbState.pinnedOutlinePanes.add(paneId);
+      clearTimeout(closeTimer);
+      tocEl.classList.add("is-open");
+    } else {
+      kbState.pinnedOutlinePanes.delete(paneId);
+    }
+    tocEl.classList.toggle("is-pinned", nextPinned);
+    pinBtn.classList.toggle("is-pinned", nextPinned);
+    pinBtn.setAttribute("aria-pressed", nextPinned ? "true" : "false");
+    const label = nextPinned ? "取消固定大纲" : "固定大纲";
+    pinBtn.title = label;
+    pinBtn.setAttribute("aria-label", label);
+    pinBtn.innerHTML = nextPinned ? KB_PIN_SVG_FILLED : KB_PIN_SVG_OUTLINE;
+  });
+
+  jumpBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.kbTocJump;
+      const target = id ? paneEl.querySelector(`[data-kb-block="${CSS.escape(id)}"]`) : null;
+      if (!target) return;
+      const scrollerRect = scroller.getBoundingClientRect();
+      const targetRect = target.getBoundingClientRect();
+      const top = Math.max(0, scroller.scrollTop + (targetRect.top - scrollerRect.top) - 24);
+      scroller.scrollTo({ top, behavior: "smooth" });
+      setActiveId(id);
+    });
+  });
+
+  scroller.addEventListener("scroll", () => {
+    if (scrollRaf) return;
+    scrollRaf = requestAnimationFrame(() => {
+      scrollRaf = 0;
+      updateActiveHeading();
+    });
+  }, { passive: true });
+
+  requestAnimationFrame(() => updateActiveHeading());
 }
 
 function renderCoverBannerMarkup(page) {
@@ -2651,11 +2774,11 @@ function renderEditor(page, pane, totalPanes = 1) {
           ${kbState.backlinksOpen ? `<div class="kb-backlinks-list">${backlinks.map((item) => `<button type="button" data-kb-open="${esc(item.id)}">${esc(item.data?.emoji || "📄")} ${esc(item.title || "无标题页面")}</button>`).join("")}</div>` : ""}
         </section>` : ""}
       </div>
-      ${renderMiniToc(blocks)}
       <div class="kb-floating-menu kb-slash-menu" hidden></div>
       <div class="kb-floating-menu kb-link-menu" hidden></div>
       <div class="kb-floating-menu kb-block-menu" hidden></div>
     </div>
+    ${renderMiniToc(blocks, pane?.id || "")}
   </div>`;
 }
 
@@ -6776,11 +6899,7 @@ function openCoverPicker(page, anchorEl) {
     }));
 
     attachBlocksRuntime(paneEl, page, blocks);
-
-    paneEl.querySelectorAll("[data-kb-toc-jump]").forEach((btn) => btn.addEventListener("click", () => {
-      const target = paneEl.querySelector(`[data-kb-block="${CSS.escape(btn.dataset.kbTocJump)}"]`);
-      target?.scrollIntoView({ behavior: "smooth", block: "center" });
-    }));
+    attachPaneMiniToc(paneEl);
   });
 
   bindLinkHoverScope(workspace, (linkEl) => {
