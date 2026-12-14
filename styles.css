@@ -748,3 +748,15 @@ body.novel-fullscreen .main-area:has(#novel-workspace) .footer{max-width:none}
 .kb-info-web-favicon{width:18px;height:18px;border-radius:4px;object-fit:cover;display:block}
 .kb-info-web-desc{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:13px;line-height:1.55;opacity:.82;cursor:inherit}
 .kb-info-web-domain{margin-top:2px;font-size:11.5px;opacity:.66}
+
+.kb-create-dialog{width:min(480px,100%);overflow:visible}
+.kb-create-form{display:grid;gap:12px}
+.kb-create-top-row{display:flex;align-items:flex-end;gap:12px}
+.kb-create-icon-field{flex:none;width:64px}
+.kb-create-icon-btn{width:46px;height:42px;border:1px solid #e7e7df;border-radius:10px;background:#fff;display:grid;place-items:center;cursor:pointer;font-size:22px;transition:border-color .15s,background .15s}
+.kb-create-icon-btn:hover{border-color:#9eaf9d;background:var(--sage)}
+.kb-create-name-field{flex:1;min-width:0}
+.kb-create-error{margin:-6px 0 0;min-height:14px}
+.kb-create-group-quick{display:flex;gap:8px;margin-top:4px}
+.kb-create-group-quick input{flex:1;min-width:0;padding:8px 10px;font-size:12px}
+.kb-create-group-quick .button{flex:none;padding:0 12px;height:36px;font-size:11px;white-space:nowrap}

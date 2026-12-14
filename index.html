@@ -13,7 +13,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./styles.css?v=ux-polish-4" />
+    <link rel="stylesheet" href="./styles.css?v=kb-data-model-1" />
   </head>
   <body>
     <div class="app-shell">
@@ -222,6 +222,48 @@
         </div>
       </section>
     </div>
+    <div class="modal-backdrop" id="kb-create-modal" hidden>
+      <section class="modal kb-create-dialog" role="dialog" aria-modal="true" aria-labelledby="kb-create-title">
+        <header class="modal-header">
+          <div><span class="eyebrow">知识库</span><h2 id="kb-create-title">新建知识库</h2></div>
+          <button type="button" class="close-button" data-close="kb-create-modal" aria-label="关闭">×</button>
+        </header>
+        <form id="kb-create-form" class="kb-create-form" novalidate>
+          <div class="kb-create-top-row">
+            <div class="field kb-create-icon-field">
+              <span>图标</span>
+              <button type="button" class="kb-create-icon-btn" id="kb-create-icon-btn" title="选择图标">
+                <span id="kb-create-icon-preview">📚</span>
+              </button>
+            </div>
+            <label class="field kb-create-name-field">
+              <span>知识库名称 <small>必填</small></span>
+              <input id="kb-create-name" type="text" maxlength="80" placeholder="例如：产品设计、读书笔记、项目资料" autocomplete="off" required />
+            </label>
+          </div>
+          <p class="auth-error kb-create-error" id="kb-create-error" role="alert"></p>
+          <div class="field">
+            <span>所属分组</span>
+            <select id="kb-create-group">
+              <option value="">不分组</option>
+            </select>
+            <div class="kb-create-group-quick">
+              <input id="kb-create-new-group-input" type="text" maxlength="40" placeholder="或输入新分组名称，快速新建…" autocomplete="off" />
+              <button type="button" class="button quiet" id="kb-create-new-group-btn">新建分组</button>
+            </div>
+          </div>
+          <label class="field">
+            <span>简介 <small>选填</small></span>
+            <textarea id="kb-create-desc" rows="2" maxlength="200" placeholder="一句话说明这个知识库的用途"></textarea>
+          </label>
+          <div class="modal-actions">
+            <button type="button" class="button quiet" data-close="kb-create-modal">取消</button>
+            <button type="submit" class="button primary" id="kb-create-submit">创建知识库</button>
+          </div>
+        </form>
+        <div class="kb-picker-popover" id="kb-create-icon-popover" hidden></div>
+      </section>
+    </div>
     <div class="modal-backdrop" id="kb-trash-modal" hidden>
       <section class="modal note-history-modal" role="dialog" aria-modal="true" aria-labelledby="kb-trash-title">
         <header class="modal-header"><div><span class="eyebrow" id="kb-trash-subtitle">知识库回收站</span><h2 id="kb-trash-title">已删除页面</h2></div><div class="note-trash-head-actions"><button type="button" class="button quiet danger-text" id="kb-trash-empty-btn" hidden>清空回收站</button><button class="close-button" data-close="kb-trash-modal" aria-label="关闭">×</button></div></header>
@@ -235,6 +277,6 @@
       </section>
     </div>
     <div class="toast" id="toast" role="status"></div>
-    <script type="module" src="./app.js?v=ux-polish-5"></script>
+    <script type="module" src="./app.js?v=kb-data-model-1"></script>
   </body>
 </html>

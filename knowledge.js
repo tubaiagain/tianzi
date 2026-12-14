@@ -48,6 +48,7 @@ const KB_SIDEBAR_WIDTH_KEY = "tianzi.kb-sidebar-width.v1";
 const KB_SIDEBAR_COLLAPSED_KEY = "tianzi.kb-sidebar-collapsed.v1";
 const KB_RECENT_KEY = "tianzi.kb-recent.v1";
 const KB_SPLIT_LAYOUT_KEY = "tianzi.kb-split-layout.v1";
+const KB_GROUP_COLLAPSED_KEY = "tianzi.kb-group-collapsed.v1";
 
 const KB_SLASH_COMMANDS = [
   { type: "paragraph", icon: "T", label: "正文段落", keywords: "text paragraph zhengwen wenben p", compact: true },
@@ -630,24 +631,171 @@ function sanitizeInlineHtml(html = "") {
   return root.innerHTML;
 }
 
-function knowledgePages({ includeTrashed = false } = {}) {
+function toTimestampMs(value, fallback = Date.now()) {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return fallback;
+}
+
+function readGroupCollapsedMap() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(KB_GROUP_COLLAPSED_KEY) || "{}");
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeGroupCollapsedMap(map) {
+  try { localStorage.setItem(KB_GROUP_COLLAPSED_KEY, JSON.stringify(map || {})); } catch {}
+}
+
+export function isKnowledgeGroupCollapsed(groupId) {
+  return Boolean(readGroupCollapsedMap()[groupId]);
+}
+
+export function setKnowledgeGroupCollapsed(groupId, collapsed) {
+  if (!groupId) return;
+  const map = readGroupCollapsedMap();
+  map[groupId] = Boolean(collapsed);
+  writeGroupCollapsedMap(map);
+}
+
+function isKnowledgeGroupEntry(entry) {
+  return entry?.kind === "knowledge" && entry?.data?.entityType === "kb_group";
+}
+
+function isKnowledgeBaseEntry(entry) {
+  return entry?.kind === "knowledge" && entry?.data?.entityType === "kb";
+}
+
+function isKnowledgeDocEntry(entry) {
+  return entry?.kind === "knowledge" && !isKnowledgeGroupEntry(entry) && !isKnowledgeBaseEntry(entry);
+}
+
+function isKnowledgeTrashed(entry) {
+  return Boolean(entry?.data?.trashedAt || entry?.data?.deletedAt != null);
+}
+
+export function migrateKnowledgeEntries(list = []) {
+  if (!Array.isArray(list)) return false;
+  let changed = false;
+  const parentIdsWithChildren = new Set();
+  for (const entry of list) {
+    if (entry?.kind === "knowledge" && entry?.data?.parentId) {
+      parentIdsWithChildren.add(entry.data.parentId);
+    }
+  }
+
+  for (const entry of list) {
+    if (entry?.kind !== "knowledge") continue;
+    if (!entry.data || typeof entry.data !== "object") {
+      entry.data = {};
+      changed = true;
+    }
+    const data = entry.data;
+
+    if (data.entityType === "kb_group") {
+      const name = String(data.name || entry.title || "").trim() || "未命名分组";
+      if (entry.title !== name.slice(0, 120)) { entry.title = name.slice(0, 120); changed = true; }
+      if (data.name !== name) { data.name = name; changed = true; }
+      const sortOrder = Number.isFinite(Number(data.sortOrder)) ? Number(data.sortOrder) : 0;
+      if (data.sortOrder !== sortOrder) { data.sortOrder = sortOrder; changed = true; }
+      const deletedAt = data.deletedAt != null ? toTimestampMs(data.deletedAt) : null;
+      if (data.deletedAt !== deletedAt) { data.deletedAt = deletedAt; changed = true; }
+      continue;
+    }
+
+    const shouldBeKb = data.entityType === "kb" || (
+      !data.entityType
+      && !data.parentId
+      && !data.fromNoteId
+      && (parentIdsWithChildren.has(entry.id) || Boolean((entry.content || "").trim()) || (entry.title || "").trim() !== "无标题页面")
+    );
+
+    if (shouldBeKb) {
+      const name = String(data.name || entry.title || "").trim() || "未命名知识库";
+      const emoji = String(data.emoji || (typeof data.icon === "string" ? data.icon : "") || "▤").trim() || "▤";
+      const description = typeof data.description === "string" ? data.description : "";
+      const groupId = data.groupId ? String(data.groupId) : null;
+      const isPinned = Boolean(data.isPinned ?? data.pinned ?? false);
+      const sortOrder = Number.isFinite(Number(data.sortOrder)) ? Number(data.sortOrder) : 0;
+      const updatedAtMs = toTimestampMs(data.updatedAt ?? entry.updatedAt);
+      const deletedAt = data.deletedAt != null
+        ? toTimestampMs(data.deletedAt)
+        : (data.trashedAt ? toTimestampMs(data.trashedAt) : null);
+
+      if (data.entityType !== "kb") { data.entityType = "kb"; changed = true; }
+      if (entry.title !== name.slice(0, 120)) { entry.title = name.slice(0, 120); changed = true; }
+      if (data.name !== name) { data.name = name; changed = true; }
+      if (data.emoji !== emoji) { data.emoji = emoji; changed = true; }
+      if (data.description !== description) { data.description = description; changed = true; }
+      if (data.groupId !== groupId) { data.groupId = groupId; changed = true; }
+      if (data.isPinned !== isPinned) { data.isPinned = isPinned; changed = true; }
+      if (data.pinned !== isPinned) { data.pinned = isPinned; changed = true; }
+      if (data.sortOrder !== sortOrder) { data.sortOrder = sortOrder; changed = true; }
+      if (data.updatedAt !== updatedAtMs) { data.updatedAt = updatedAtMs; changed = true; }
+      if (data.deletedAt !== deletedAt) { data.deletedAt = deletedAt; changed = true; }
+      if (deletedAt != null && !data.trashedAt) {
+        data.trashedAt = new Date(deletedAt).toISOString();
+        changed = true;
+      }
+      continue;
+    }
+
+    if (data.entityType !== "doc") {
+      data.entityType = "doc";
+      changed = true;
+    }
+    const docDeletedAt = data.deletedAt != null
+      ? toTimestampMs(data.deletedAt)
+      : (data.trashedAt ? toTimestampMs(data.trashedAt) : null);
+    if (data.deletedAt !== docDeletedAt) { data.deletedAt = docDeletedAt; changed = true; }
+    if (docDeletedAt != null) {
+      if (!data.trashedAt) { data.trashedAt = new Date(docDeletedAt).toISOString(); changed = true; }
+      if (data.deleteType !== "deleted_alone" && data.deleteType !== "deleted_with_kb") {
+        data.deleteType = "deleted_alone";
+        changed = true;
+      }
+    } else if (data.deleteType !== null) {
+      data.deleteType = null;
+      changed = true;
+    }
+  }
+
+  return changed;
+}
+
+function knowledgePages({ includeTrashed = false, includeBases = true } = {}) {
   return kbCtx.getEntries()
-    .filter((entry) => entry.kind === "knowledge" && (includeTrashed || !entry.data?.trashedAt));
+    .filter((entry) => (
+      entry.kind === "knowledge"
+      && !isKnowledgeGroupEntry(entry)
+      && (includeBases || !isKnowledgeBaseEntry(entry))
+      && (includeTrashed || !isKnowledgeTrashed(entry))
+    ));
+}
+
+function knowledgeDocs({ includeTrashed = false } = {}) {
+  return knowledgePages({ includeTrashed, includeBases: false });
 }
 
 function trashedKnowledgePages() {
   return kbCtx.getEntries()
-    .filter((entry) => entry.kind === "knowledge" && Boolean(entry.data?.trashedAt))
-    .sort((a, b) => new Date(b.data.trashedAt) - new Date(a.data.trashedAt));
+    .filter((entry) => entry.kind === "knowledge" && !isKnowledgeGroupEntry(entry) && isKnowledgeTrashed(entry))
+    .sort((a, b) => toTimestampMs(b.data?.deletedAt ?? b.data?.trashedAt, 0) - toTimestampMs(a.data?.deletedAt ?? a.data?.trashedAt, 0));
 }
 
 function findPage(id) {
-  return knowledgePages({ includeTrashed: true }).find((entry) => entry.id === id) || null;
+  return knowledgePages({ includeTrashed: true, includeBases: true }).find((entry) => entry.id === id) || null;
 }
 
 function childrenOf(parentId = "") {
-  const all = knowledgePages();
-  const validIds = new Set(all.map((p) => p.id));
+  const all = knowledgeDocs();
+  const validIds = new Set(knowledgePages().map((p) => p.id));
   return all
     .filter((p) => {
       const pid = p.data?.parentId || "";
@@ -692,7 +840,7 @@ function recordRecentPage(id) {
 function getRecentPages(limit = 6) {
   let recentIds = [];
   try { recentIds = JSON.parse(localStorage.getItem(KB_RECENT_KEY) || "[]"); } catch { recentIds = []; }
-  const pages = knowledgePages();
+  const pages = knowledgeDocs();
   const byId = new Map(pages.map((p) => [p.id, p]));
   const result = recentIds.map((id) => byId.get(id)).filter(Boolean);
   for (const p of [...pages].sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt))) {
@@ -704,7 +852,7 @@ function getRecentPages(limit = 6) {
 
 function allKnowledgeTags() {
   const counts = new Map();
-  for (const page of knowledgePages()) {
+  for (const page of knowledgeDocs()) {
     for (const tag of page.tags || []) {
       counts.set(tag, (counts.get(tag) || 0) + 1);
     }
@@ -809,13 +957,35 @@ function applyUndoRedo(page, direction = "undo", paneEl = null) {
   return true;
 }
 
+function touchParentKnowledgeBase(entry, nowIso = entry?.updatedAt || new Date().toISOString()) {
+  if (!entry || isKnowledgeBaseEntry(entry) || isKnowledgeGroupEntry(entry)) return;
+  const rootKbId = getRootKbId(entry.id);
+  if (!rootKbId || rootKbId === entry.id) return;
+  const kb = findPage(rootKbId);
+  if (!kb || !isKnowledgeBaseEntry(kb) || isKnowledgeTrashed(kb)) return;
+  const nowMs = toTimestampMs(nowIso);
+  kb.updatedAt = nowIso;
+  kb.data = { ...(kb.data || {}), updatedAt: nowMs };
+  kbCtx.markPendingSync?.(kb.id);
+  const kbSnapshot = JSON.parse(JSON.stringify(kb));
+  kbSaveQueue = kbSaveQueue.then(() => kbCtx.saveRemote(kbSnapshot)).catch(() => false);
+}
+
 function savePage(entry, { immediate = false } = {}) {
-  entry.updatedAt = new Date().toISOString();
+  const nowIso = new Date().toISOString();
+  const nowMs = toTimestampMs(nowIso);
+  entry.updatedAt = nowIso;
   entry.content = blocksToPlainText(ensureKnowledgeBlocks(entry));
+  if (isKnowledgeBaseEntry(entry)) {
+    const cleanName = String(entry.title || entry.data?.name || "").trim() || "未命名知识库";
+    entry.title = cleanName.slice(0, 120);
+    entry.data = { ...(entry.data || {}), name: cleanName, updatedAt: nowMs };
+  }
   const list = kbCtx.getEntries();
   const idx = list.findIndex((item) => item.id === entry.id);
   if (idx >= 0 && list[idx] !== entry) list[idx] = entry;
   kbCtx.markPendingSync?.(entry.id);
+  touchParentKnowledgeBase(entry, nowIso);
   kbCtx.persistLocal();
   const enqueueSave = () => {
     const snapshot = JSON.parse(JSON.stringify(entry));
@@ -864,15 +1034,114 @@ export function handleKnowledgeBack() {
   return true;
 }
 
+export function knowledgeGroups() {
+  const collapsedMap = readGroupCollapsedMap();
+  return kbCtx.getEntries()
+    .filter((entry) => isKnowledgeGroupEntry(entry) && entry.data?.deletedAt == null && !entry.data?.trashedAt)
+    .map((entry) => ({
+      id: entry.id,
+      name: String(entry.data?.name || entry.title || "").trim() || "未命名分组",
+      sortOrder: Number.isFinite(Number(entry.data?.sortOrder)) ? Number(entry.data.sortOrder) : 0,
+      isCollapsed: Boolean(collapsedMap[entry.id]),
+      entry
+    }))
+    .sort((a, b) => a.sortOrder - b.sortOrder || new Date(a.entry.createdAt) - new Date(b.entry.createdAt));
+}
+
+export function createKnowledgeGroup(name) {
+  const cleanName = String(name || "").trim();
+  if (!cleanName) return null;
+  const existing = knowledgeGroups().find((g) => g.name.toLowerCase() === cleanName.toLowerCase());
+  if (existing) return existing;
+  const nowIso = new Date().toISOString();
+  const groups = knowledgeGroups();
+  const sortOrder = groups.length ? Math.max(...groups.map((g) => g.sortOrder)) + 1 : 0;
+  const entry = {
+    id: crypto.randomUUID(),
+    kind: "knowledge",
+    title: cleanName.slice(0, 120),
+    content: "",
+    tags: [],
+    data: {
+      entityType: "kb_group",
+      name: cleanName,
+      sortOrder,
+      deletedAt: null
+    },
+    createdAt: nowIso,
+    updatedAt: nowIso
+  };
+  kbCtx.getEntries().unshift(entry);
+  kbCtx.markPendingSync?.(entry.id);
+  kbCtx.persistLocal();
+  const snapshot = JSON.parse(JSON.stringify(entry));
+  kbSaveQueue = kbSaveQueue.then(() => kbCtx.saveRemote(snapshot)).catch(() => false);
+  return {
+    id: entry.id,
+    name: cleanName,
+    sortOrder,
+    isCollapsed: isKnowledgeGroupCollapsed(entry.id),
+    entry
+  };
+}
+
 function knowledgeBases() {
-  return knowledgePages()
-    .filter((p) => !p.data?.parentId)
+  return knowledgePages({ includeBases: true })
+    .filter((p) => isKnowledgeBaseEntry(p))
     .sort((a, b) => {
-      const pa = a.data?.pinned ? 1 : 0;
-      const pb = b.data?.pinned ? 1 : 0;
+      const pa = (a.data?.isPinned ?? a.data?.pinned) ? 1 : 0;
+      const pb = (b.data?.isPinned ?? b.data?.pinned) ? 1 : 0;
       if (pa !== pb) return pb - pa;
       return Number(a.data?.sortOrder ?? 0) - Number(b.data?.sortOrder ?? 0);
     });
+}
+
+export function createKnowledgeBase({ name, emoji = "📚", icon = null, groupId = null, description = "" } = {}) {
+  const cleanName = String(name || "").trim();
+  if (!cleanName) return null;
+  const nowIso = new Date().toISOString();
+  const nowMs = toTimestampMs(nowIso);
+  const cleanEmoji = String(emoji || "📚").trim() || "📚";
+  const cleanDesc = String(description || "").trim();
+  const cleanGroupId = groupId ? String(groupId) : null;
+  const unpinnedCount = knowledgeBases().filter((b) => !(b.data?.isPinned ?? b.data?.pinned)).length;
+  const blocks = [createBlock("paragraph")];
+  const entry = {
+    id: crypto.randomUUID(),
+    kind: "knowledge",
+    title: cleanName.slice(0, 120),
+    content: cleanDesc,
+    tags: [],
+    data: {
+      entityType: "kb",
+      name: cleanName,
+      parentId: "",
+      emoji: cleanEmoji,
+      icon: icon || null,
+      description: cleanDesc,
+      groupId: cleanGroupId,
+      isPinned: false,
+      pinned: false,
+      sortOrder: unpinnedCount,
+      updatedAt: nowMs,
+      deletedAt: null,
+      cover: "",
+      favorite: false,
+      font: "sans",
+      fullWidth: false,
+      blocks
+    },
+    createdAt: nowIso,
+    updatedAt: nowIso
+  };
+  kbCtx.getEntries().unshift(entry);
+  kbCtx.markPendingSync?.(entry.id);
+  kbCtx.persistLocal();
+  const snapshot = JSON.parse(JSON.stringify(entry));
+  kbSaveQueue = kbSaveQueue.then(() => kbCtx.saveRemote(snapshot)).catch(() => false);
+  enterKnowledgeBase(entry.id);
+  kbCtx.render();
+  return entry;
 }
 
 function getRootKbId(pageId) {
@@ -911,7 +1180,15 @@ function enterKnowledgeBase(kbId, targetPageId = "") {
 }
 
 export async function createKnowledgePage({ parentId = "", title = "无标题页面", emoji = "📄", blocks = null, focusTitle = true, newTab = false, enterKb = false } = {}) {
-  const effectiveParentId = enterKb ? "" : (parentId || kbState.activeKbId || "");
+  if (enterKb) {
+    openCreateKnowledgeBaseModal();
+    return null;
+  }
+  const effectiveParentId = parentId || kbState.activeKbId || "";
+  if (!effectiveParentId) {
+    openCreateKnowledgeBaseModal();
+    return null;
+  }
   const now = new Date().toISOString();
   const siblings = childrenOf(effectiveParentId);
   const entry = {
@@ -921,6 +1198,7 @@ export async function createKnowledgePage({ parentId = "", title = "无标题页
     content: "",
     tags: [],
     data: {
+      entityType: "doc",
       parentId: effectiveParentId,
       sortOrder: siblings.length,
       emoji,
@@ -928,6 +1206,8 @@ export async function createKnowledgePage({ parentId = "", title = "无标题页
       favorite: false,
       font: "sans",
       fullWidth: false,
+      deletedAt: null,
+      deleteType: null,
       blocks: blocks || [createBlock("paragraph")]
     },
     createdAt: now,
@@ -936,11 +1216,12 @@ export async function createKnowledgePage({ parentId = "", title = "无标题页
   entry.content = blocksToPlainText(entry.data.blocks);
   kbCtx.getEntries().unshift(entry);
   if (effectiveParentId) kbState.collapsedNodes.delete(effectiveParentId);
-  if (enterKb || !kbState.activeKbId) {
-    kbState.activeKbId = getRootKbId(entry.id) || entry.id;
+  if (!kbState.activeKbId) {
+    kbState.activeKbId = getRootKbId(entry.id) || effectiveParentId;
   }
   kbState.showHome = false;
   kbCtx.markPendingSync?.(entry.id);
+  touchParentKnowledgeBase(entry, now);
   kbCtx.persistLocal();
   openPageInPane(entry.id, { newTab, enterEditMode: Boolean(focusTitle) });
   const snapshot = JSON.parse(JSON.stringify(entry));
@@ -963,6 +1244,237 @@ export function openKnowledgePage(id, options = {}) {
 export function openKnowledgeTrash() {
   renderKnowledgeTrashModal();
   kbCtx.showModal("kb-trash-modal");
+}
+
+function mountIconPickerPopover(pop, anchorEl, initialData, onApply, { allowRemove = true, onColorChange = null } = {}) {
+  if (!pop || !anchorEl) return;
+  const rect = anchorEl.getBoundingClientRect();
+  pop.style.left = `${Math.max(12, Math.min(window.innerWidth - 360, rect.left))}px`;
+  pop.style.top = `${Math.max(12, Math.min(window.innerHeight - 380, rect.bottom + 6))}px`;
+
+  let activeTab = initialData?.icon?.type === "lucide" ? "lucide" : (initialData?.icon?.type === "image" ? "upload" : "emoji");
+  let query = "";
+  let selectedColor = initialData?.icon?.color || ICON_THEME_COLORS[0].hex;
+
+  const renderBody = () => {
+    const q = query.trim().toLowerCase();
+    let bodyHtml = "";
+    if (activeTab === "emoji") {
+      const items = q ? EMOJI_CATALOG.filter(([e, kw]) => e.includes(q) || kw.toLowerCase().includes(q)) : EMOJI_CATALOG;
+      bodyHtml = `
+        <input class="kb-picker-search" type="search" value="${esc(query)}" placeholder="搜索 Emoji（如：书、火箭、book）…" data-kb-ip-search />
+        <div class="kb-emoji-grid">
+          ${items.map(([e]) => `<button type="button" class="kb-emoji-cell" data-kb-pick-emoji="${esc(e)}">${e}</button>`).join("") || `<div class="kb-tree-empty">未找到匹配 Emoji</div>`}
+        </div>`;
+    } else if (activeTab === "lucide") {
+      const names = getLucideIconNames();
+      const filtered = (q ? names.filter((n) => n.includes(q)) : names).slice(0, 120);
+      bodyHtml = `
+        <input class="kb-picker-search" type="search" value="${esc(query)}" placeholder="搜索 1000+ 矢量图标（英文关键词，如 book, star, code）…" data-kb-ip-search />
+        <div class="kb-color-swatches">
+          ${ICON_THEME_COLORS.map((c) => `<button type="button" class="kb-color-dot${selectedColor === c.hex ? " active" : ""}" style="background:${c.hex}" data-kb-ip-color="${c.hex}" title="${c.label}"></button>`).join("")}
+        </div>
+        <div class="kb-lucide-grid">
+          ${filtered.map((n) => `<button type="button" class="kb-lucide-cell" data-kb-pick-lucide="${esc(n)}" title="${esc(n)}">${renderLucideSvg(n, selectedColor, 18)}</button>`).join("") || `<div class="kb-tree-empty">未找到匹配图标</div>`}
+        </div>`;
+    } else {
+      bodyHtml = `
+        <div class="kb-upload-pane">
+          <p>上传本地图片，自动居中裁剪并压缩为 64×64 图标</p>
+          <label class="button primary kb-upload-btn">选择图片文件<input type="file" accept="image/*" hidden data-kb-ip-file /></label>
+        </div>`;
+    }
+
+    pop.innerHTML = `
+      <div class="kb-picker-head">
+        <div class="kb-picker-tabs">
+          <button type="button" class="${activeTab === "emoji" ? "active" : ""}" data-kb-ip-tab="emoji">Emoji</button>
+          <button type="button" class="${activeTab === "lucide" ? "active" : ""}" data-kb-ip-tab="lucide">矢量图标</button>
+          <button type="button" class="${activeTab === "upload" ? "active" : ""}" data-kb-ip-tab="upload">自定义上传</button>
+        </div>
+        ${allowRemove ? `<button type="button" class="kb-picker-clear" data-kb-ip-remove>移除</button>` : ""}
+      </div>
+      <div class="kb-picker-body">${bodyHtml}</div>`;
+    pop.hidden = false;
+
+    pop.querySelectorAll("[data-kb-ip-tab]").forEach((b) => b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      activeTab = b.dataset.kbIpTab;
+      query = "";
+      renderBody();
+      if (activeTab === "lucide") void ensureAllLucideIcons().then(() => { if (!pop.hidden && activeTab === "lucide") renderBody(); });
+    }));
+    pop.querySelector("[data-kb-ip-remove]")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      onApply({ emoji: "", icon: null });
+      pop.hidden = true;
+    });
+    const searchEl = pop.querySelector("[data-kb-ip-search]");
+    searchEl?.addEventListener("input", () => {
+      query = searchEl.value;
+      const pos = searchEl.selectionStart ?? query.length;
+      renderBody();
+      const next = pop.querySelector("[data-kb-ip-search]");
+      if (next) { next.focus(); next.setSelectionRange(pos, pos); }
+    });
+    pop.querySelectorAll("[data-kb-pick-emoji]").forEach((b) => b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      onApply({ emoji: b.dataset.kbPickEmoji, icon: null });
+      pop.hidden = true;
+    }));
+    pop.querySelectorAll("[data-kb-ip-color]").forEach((b) => b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      selectedColor = b.dataset.kbIpColor;
+      onColorChange?.(selectedColor);
+      renderBody();
+    }));
+    pop.querySelectorAll("[data-kb-pick-lucide]").forEach((b) => b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      onApply({ icon: { type: "lucide", name: b.dataset.kbPickLucide, color: selectedColor } });
+      pop.hidden = true;
+    }));
+    pop.querySelector("[data-kb-ip-file]")?.addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      try {
+        const src = await compressFileTo64Icon(file);
+        onApply({ icon: { type: "image", src } });
+        pop.hidden = true;
+      } catch {
+        kbCtx.showToast("图片处理失败，请更换图片");
+      }
+    });
+  };
+  renderBody();
+}
+
+const kbCreateDraft = {
+  emoji: "📚",
+  icon: null,
+  bound: false
+};
+
+function renderKbCreateGroupOptions(selectedGroupId = "") {
+  const select = document.querySelector("#kb-create-group");
+  if (!select) return;
+  const groups = knowledgeGroups();
+  select.innerHTML = `<option value="">不分组</option>${groups.map((g) => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join("")}`;
+  select.value = groups.some((g) => g.id === selectedGroupId) ? selectedGroupId : "";
+}
+
+function renderKbCreateIconPreview() {
+  const preview = document.querySelector("#kb-create-icon-preview");
+  if (!preview) return;
+  preview.innerHTML = renderPageIconHtml({ data: { emoji: kbCreateDraft.emoji, icon: kbCreateDraft.icon } }, { size: 22, fallback: "📚" });
+}
+
+function bindCreateKnowledgeBaseModal() {
+  if (kbCreateDraft.bound) return;
+  const modal = document.querySelector("#kb-create-modal");
+  const form = document.querySelector("#kb-create-form");
+  const nameInput = document.querySelector("#kb-create-name");
+  const errorEl = document.querySelector("#kb-create-error");
+  const iconBtn = document.querySelector("#kb-create-icon-btn");
+  const iconPop = document.querySelector("#kb-create-icon-popover");
+  const groupSelect = document.querySelector("#kb-create-group");
+  const newGroupInput = document.querySelector("#kb-create-new-group-input");
+  const newGroupBtn = document.querySelector("#kb-create-new-group-btn");
+  const descInput = document.querySelector("#kb-create-desc");
+  if (!modal || !form || !nameInput) return;
+  kbCreateDraft.bound = true;
+
+  const handleQuickCreateGroup = () => {
+    const groupName = (newGroupInput?.value || "").trim();
+    if (!groupName) {
+      newGroupInput?.focus();
+      return;
+    }
+    const group = createKnowledgeGroup(groupName);
+    if (!group) return;
+    newGroupInput.value = "";
+    renderKbCreateGroupOptions(group.id);
+    kbCtx.showToast(`已创建分组「${group.name}」`);
+  };
+
+  newGroupBtn?.addEventListener("click", handleQuickCreateGroup);
+  newGroupInput?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      handleQuickCreateGroup();
+    }
+  });
+
+  iconBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (!iconPop) return;
+    if (!iconPop.hidden) {
+      iconPop.hidden = true;
+      return;
+    }
+    mountIconPickerPopover(
+      iconPop,
+      iconBtn,
+      { emoji: kbCreateDraft.emoji, icon: kbCreateDraft.icon },
+      (nextData) => {
+        if ("emoji" in nextData) kbCreateDraft.emoji = nextData.emoji || "📚";
+        if ("icon" in nextData) kbCreateDraft.icon = nextData.icon || null;
+        renderKbCreateIconPreview();
+      },
+      { allowRemove: false }
+    );
+  });
+
+  modal.addEventListener("click", (e) => {
+    if (iconPop && !iconPop.hidden && !e.target.closest("#kb-create-icon-popover, #kb-create-icon-btn")) {
+      iconPop.hidden = true;
+    }
+  });
+
+  nameInput.addEventListener("input", () => {
+    if (errorEl) errorEl.textContent = "";
+  });
+
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const cleanName = nameInput.value.trim();
+    if (!cleanName) {
+      if (errorEl) errorEl.textContent = "请输入知识库名称";
+      nameInput.focus();
+      return;
+    }
+    if (iconPop) iconPop.hidden = true;
+    const groupId = groupSelect?.value || null;
+    const description = (descInput?.value || "").trim();
+    const emoji = kbCreateDraft.emoji || "📚";
+    const icon = kbCreateDraft.icon || null;
+    kbCtx.closeModal("kb-create-modal");
+    createKnowledgeBase({ name: cleanName, emoji, icon, groupId, description });
+  });
+}
+
+export function openCreateKnowledgeBaseModal() {
+  const modal = document.querySelector("#kb-create-modal");
+  if (!modal) return;
+  bindCreateKnowledgeBaseModal();
+  kbCreateDraft.emoji = "📚";
+  kbCreateDraft.icon = null;
+  const nameInput = document.querySelector("#kb-create-name");
+  const errorEl = document.querySelector("#kb-create-error");
+  const newGroupInput = document.querySelector("#kb-create-new-group-input");
+  const descInput = document.querySelector("#kb-create-desc");
+  const iconPop = document.querySelector("#kb-create-icon-popover");
+  if (nameInput) nameInput.value = "";
+  if (errorEl) errorEl.textContent = "";
+  if (newGroupInput) newGroupInput.value = "";
+  if (descInput) descInput.value = "";
+  if (iconPop) iconPop.hidden = true;
+  renderKbCreateIconPreview();
+  renderKbCreateGroupOptions("");
+  kbCtx.showModal("kb-create-modal");
+  requestAnimationFrame(() => {
+    nameInput?.focus();
+  });
 }
 
 function renderTreeNodes(parentId = "", depth = 0) {
@@ -1011,13 +1523,13 @@ function renderDashboard() {
   const q = kbState.homeSearchQuery.trim().toLowerCase();
   const allBases = knowledgeBases();
   const bases = q
-    ? allBases.filter((kb) => `${kb.title} ${kb.content}`.toLowerCase().includes(q))
+    ? allBases.filter((kb) => `${kb.title} ${kb.data?.description || ""} ${kb.content}`.toLowerCase().includes(q))
     : allBases;
   const recentPool = q
-    ? knowledgePages().filter((p) => `${p.title} ${p.content} ${(p.tags || []).join(" ")}`.toLowerCase().includes(q)).slice(0, 6)
+    ? knowledgeDocs().filter((p) => `${p.title} ${p.content} ${(p.tags || []).join(" ")}`.toLowerCase().includes(q)).slice(0, 6)
     : getRecentPages(6);
   const tagFiltered = kbState.selectedTag
-    ? knowledgePages().filter((p) => (p.tags || []).includes(kbState.selectedTag))
+    ? knowledgeDocs().filter((p) => (p.tags || []).includes(kbState.selectedTag))
     : null;
   const recentList = tagFiltered || recentPool;
   const trashCount = trashedKnowledgePages().length;
@@ -1059,8 +1571,8 @@ function renderDashboard() {
         <small>${bases.length} 个</small>
       </div>
       ${bases.length ? `<div class="kb-bases-grid">${bases.map((kb) => {
-        const docCount = countKbDescendants(kb.id) + 1;
-        const pinned = Boolean(kb.data?.pinned);
+        const docCount = countKbDescendants(kb.id);
+        const pinned = Boolean(kb.data?.isPinned ?? kb.data?.pinned);
         const desc = (kb.data?.description || "").trim();
         return `<div class="kb-base-card${pinned ? " is-pinned" : ""}" role="button" tabindex="0" draggable="true" data-kb-base-id="${esc(kb.id)}" data-kb-enter-kb="${esc(kb.id)}">
           ${pinned ? `<span class="kb-base-pin-badge">📌 置顶</span>` : ""}
@@ -1661,8 +2173,9 @@ function renderKnowledgeTrashModal() {
     btn.addEventListener("click", () => {
       const page = findPage(btn.dataset.kbTrashRestore);
       if (!page) return;
-      const nextData = { ...(page.data || {}) };
+      const nextData = { ...(page.data || {}), deletedAt: null };
       delete nextData.trashedAt;
+      if (!isKnowledgeBaseEntry(page)) nextData.deleteType = null;
       page.data = nextData;
       savePage(page, { immediate: true });
       renderKnowledgeTrashModal();
@@ -1687,11 +2200,17 @@ function renderKnowledgeTrashModal() {
 function trashKnowledgePage(id) {
   const page = findPage(id);
   if (!page) return;
-  const now = new Date().toISOString();
+  const nowIso = new Date().toISOString();
+  const nowMs = toTimestampMs(nowIso);
+  const rootIsKb = isKnowledgeBaseEntry(page);
   const markTree = (pid) => {
     const p = findPage(pid);
-    if (!p || p.data?.trashedAt) return;
-    p.data = { ...(p.data || {}), trashedAt: now };
+    if (!p || isKnowledgeTrashed(p)) return;
+    const nextData = { ...(p.data || {}), trashedAt: nowIso, deletedAt: nowMs };
+    if (!isKnowledgeBaseEntry(p)) {
+      nextData.deleteType = rootIsKb ? "deleted_with_kb" : "deleted_alone";
+    }
+    p.data = nextData;
     savePage(p, { immediate: true });
     childrenOf(pid).forEach((child) => markTree(child.id));
   };
@@ -2917,7 +3436,7 @@ export function bindKnowledgeWorkspace() {
       if (!draggedBaseId || draggedBaseId === card.dataset.kbBaseId) return;
       const src = findPage(draggedBaseId);
       const dst = findPage(card.dataset.kbBaseId);
-      if (!src || !dst || Boolean(src.data?.pinned) !== Boolean(dst.data?.pinned)) return;
+      if (!src || !dst || Boolean(src.data?.isPinned ?? src.data?.pinned) !== Boolean(dst.data?.isPinned ?? dst.data?.pinned)) return;
       e.preventDefault();
       card.classList.add("kb-base-drop");
     });
@@ -2929,8 +3448,8 @@ export function bindKnowledgeWorkspace() {
       const src = findPage(draggedBaseId);
       const dst = findPage(card.dataset.kbBaseId);
       draggedBaseId = "";
-      if (!src || !dst || Boolean(src.data?.pinned) !== Boolean(dst.data?.pinned)) return;
-      const sameGroup = knowledgeBases().filter((b) => Boolean(b.data?.pinned) === Boolean(src.data?.pinned));
+      if (!src || !dst || Boolean(src.data?.isPinned ?? src.data?.pinned) !== Boolean(dst.data?.isPinned ?? dst.data?.pinned)) return;
+      const sameGroup = knowledgeBases().filter((b) => Boolean(b.data?.isPinned ?? b.data?.pinned) === Boolean(src.data?.isPinned ?? src.data?.pinned));
       const fromIdx = sameGroup.findIndex((b) => b.id === src.id);
       const toIdx = sameGroup.findIndex((b) => b.id === dst.id);
       if (fromIdx < 0 || toIdx < 0) return;
@@ -2953,7 +3472,7 @@ export function bindKnowledgeWorkspace() {
     const rect = btn.getBoundingClientRect();
     menu.style.left = `${Math.max(12, Math.min(window.innerWidth - 210, rect.right - 190))}px`;
     menu.style.top = `${Math.min(window.innerHeight - 220, rect.bottom + 6)}px`;
-    const pinned = Boolean(kb.data?.pinned);
+    const pinned = Boolean(kb.data?.isPinned ?? kb.data?.pinned);
     menu.innerHTML = `
       <button type="button" class="kb-menu-item" data-kb-bm="pin">${pinned ? "取消置顶" : "📌 置顶知识库"}</button>
       <button type="button" class="kb-menu-item" data-kb-bm="edit">✎ 编辑信息（名称/图标/简介）</button>
@@ -2968,8 +3487,8 @@ export function bindKnowledgeWorkspace() {
         if (act === "pin") {
           menu.hidden = true;
           const nextPinned = !pinned;
-          const groupLen = knowledgeBases().filter((b) => Boolean(b.data?.pinned) === nextPinned).length;
-          kb.data = { ...(kb.data || {}), pinned: nextPinned, sortOrder: nextPinned ? 0 : groupLen };
+          const groupLen = knowledgeBases().filter((b) => Boolean(b.data?.isPinned ?? b.data?.pinned) === nextPinned).length;
+          kb.data = { ...(kb.data || {}), isPinned: nextPinned, pinned: nextPinned, sortOrder: nextPinned ? 0 : groupLen };
           savePage(kb, { immediate: true });
           kbCtx.render();
           kbCtx.showToast(nextPinned ? "已置顶知识库" : "已取消置顶");
@@ -2986,11 +3505,16 @@ export function bindKnowledgeWorkspace() {
           menu.querySelector("[data-kb-bedit-form]")?.addEventListener("submit", (fe) => {
             fe.preventDefault();
             fe.stopPropagation();
-            const nextTitle = (menu.querySelector("[data-kb-be-title]")?.value || "").trim() || "未命名知识库";
+            const nextTitle = (menu.querySelector("[data-kb-be-title]")?.value || "").trim();
+            if (!nextTitle) {
+              kbCtx.showToast("知识库名称不能为空");
+              menu.querySelector("[data-kb-be-title]")?.focus();
+              return;
+            }
             const nextEmoji = (menu.querySelector("[data-kb-be-emoji]")?.value || "").trim() || "▤";
             const nextDesc = (menu.querySelector("[data-kb-be-desc]")?.value || "").trim();
-            kb.title = nextTitle;
-            kb.data = { ...(kb.data || {}), emoji: nextEmoji, description: nextDesc };
+            kb.title = nextTitle.slice(0, 120);
+            kb.data = { ...(kb.data || {}), name: nextTitle, emoji: nextEmoji, description: nextDesc };
             savePage(kb, { immediate: true });
             menu.hidden = true;
             kbCtx.render();
@@ -2998,7 +3522,7 @@ export function bindKnowledgeWorkspace() {
           });
         } else if (act === "export") {
           menu.hidden = true;
-          const allDocs = knowledgePages().filter((p) => p.id === kb.id || getRootKbId(p.id) === kb.id);
+          const allDocs = knowledgePages({ includeBases: true }).filter((p) => p.id === kb.id || getRootKbId(p.id) === kb.id);
           const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), kbId: kb.id, title: kb.title, pages: allDocs }, null, 2)], { type: "application/json" });
           const url = URL.createObjectURL(blob);
           const a = document.createElement("a");
@@ -3008,8 +3532,8 @@ export function bindKnowledgeWorkspace() {
           URL.revokeObjectURL(url);
           kbCtx.showToast(`已导出「${kb.title || "知识库"}」（${allDocs.length} 篇）`);
         } else if (act === "delete") {
-          const docCount = countKbDescendants(kb.id) + 1;
-          menu.innerHTML = `<div class="kb-menu-label">确认删除「${esc(kb.title || "知识库")}」（含 ${docCount} 篇）？</div>
+          const docCount = countKbDescendants(kb.id);
+          menu.innerHTML = `<div class="kb-menu-label">确认删除「${esc(kb.title || "知识库")}」${docCount ? `（含 ${docCount} 篇文档）` : ""}？</div>
             <button type="button" class="kb-menu-item danger" data-kb-bm-confirm>确认移入回收站</button>
             <button type="button" class="kb-menu-item" data-kb-bm-cancel>取消</button>`;
           menu.querySelector("[data-kb-bm-cancel]")?.addEventListener("click", (ce) => { ce.stopPropagation(); menu.hidden = true; });
@@ -3053,7 +3577,7 @@ export function bindKnowledgeWorkspace() {
     });
   });
   workspace.querySelectorAll("[data-kb-new-base]").forEach((btn) => btn.addEventListener("click", () => {
-    void createKnowledgePage({ parentId: "", title: "新建知识库", emoji: "📚", enterKb: true });
+    openCreateKnowledgeBaseModal();
   }));
   const switcherBtn = workspace.querySelector("[data-kb-switcher]");
   const switcherMenu = workspace.querySelector(".kb-switcher-menu");
@@ -3196,14 +3720,17 @@ export function bindKnowledgeWorkspace() {
   workspace.querySelector("[data-kb-multi-trash]")?.addEventListener("click", () => {
     const ids = [...kbState.selectedPages].filter((id) => findPage(id));
     if (!ids.length) return;
-    const now = new Date().toISOString();
+    const nowIso = new Date().toISOString();
+    const nowMs = toTimestampMs(nowIso);
     const trashedSet = new Set();
     const markTreeTrash = (pid) => {
       if (trashedSet.has(pid)) return;
       const p = findPage(pid);
       if (!p) return;
       trashedSet.add(pid);
-      p.data = { ...(p.data || {}), trashedAt: now };
+      const nextData = { ...(p.data || {}), trashedAt: nowIso, deletedAt: nowMs };
+      if (!isKnowledgeBaseEntry(p)) nextData.deleteType = "deleted_alone";
+      p.data = nextData;
       savePage(p, { immediate: true });
       childrenOf(pid).forEach((child) => markTreeTrash(child.id));
     };
@@ -3866,111 +4393,26 @@ export function bindKnowledgeWorkspace() {
 function openIconPicker(page, anchorEl) {
   const pop = document.querySelector("#kb-picker-popover");
   if (!pop || !page) return;
-  const rect = anchorEl.getBoundingClientRect();
-  pop.style.left = `${Math.max(12, Math.min(window.innerWidth - 360, rect.left))}px`;
-  pop.style.top = `${Math.max(12, Math.min(window.innerHeight - 380, rect.bottom + 6))}px`;
-
-  let activeTab = page.data?.icon?.type === "lucide" ? "lucide" : (page.data?.icon?.type === "image" ? "upload" : "emoji");
-  let query = "";
-  let selectedColor = page.data?.icon?.color || ICON_THEME_COLORS[0].hex;
-
-  const applyIcon = (nextData) => {
-    page.data = { ...(page.data || {}), ...nextData };
-    syncLinkedPageTitle(page);
-    savePage(page, { immediate: true });
-    pop.hidden = true;
-    kbCtx.render();
-  };
-
-  const renderBody = () => {
-    const q = query.trim().toLowerCase();
-    let bodyHtml = "";
-    if (activeTab === "emoji") {
-      const items = q ? EMOJI_CATALOG.filter(([e, kw]) => e.includes(q) || kw.toLowerCase().includes(q)) : EMOJI_CATALOG;
-      bodyHtml = `
-        <input class="kb-picker-search" type="search" value="${esc(query)}" placeholder="搜索 Emoji（如：书、火箭、book）…" data-kb-ip-search />
-        <div class="kb-emoji-grid">
-          ${items.map(([e]) => `<button type="button" class="kb-emoji-cell" data-kb-pick-emoji="${esc(e)}">${e}</button>`).join("") || `<div class="kb-tree-empty">未找到匹配 Emoji</div>`}
-        </div>`;
-    } else if (activeTab === "lucide") {
-      const names = getLucideIconNames();
-      const filtered = (q ? names.filter((n) => n.includes(q)) : names).slice(0, 120);
-      bodyHtml = `
-        <input class="kb-picker-search" type="search" value="${esc(query)}" placeholder="搜索 1000+ 矢量图标（英文关键词，如 book, star, code）…" data-kb-ip-search />
-        <div class="kb-color-swatches">
-          ${ICON_THEME_COLORS.map((c) => `<button type="button" class="kb-color-dot${selectedColor === c.hex ? " active" : ""}" style="background:${c.hex}" data-kb-ip-color="${c.hex}" title="${c.label}"></button>`).join("")}
-        </div>
-        <div class="kb-lucide-grid">
-          ${filtered.map((n) => `<button type="button" class="kb-lucide-cell" data-kb-pick-lucide="${esc(n)}" title="${esc(n)}">${renderLucideSvg(n, selectedColor, 18)}</button>`).join("") || `<div class="kb-tree-empty">未找到匹配图标</div>`}
-        </div>`;
-    } else {
-      bodyHtml = `
-        <div class="kb-upload-pane">
-          <p>上传本地图片，自动居中裁剪并压缩为 64×64 图标</p>
-          <label class="button primary kb-upload-btn">选择图片文件<input type="file" accept="image/*" hidden data-kb-ip-file /></label>
-        </div>`;
+  mountIconPickerPopover(
+    pop,
+    anchorEl,
+    page.data,
+    (nextData) => {
+      page.data = { ...(page.data || {}), ...nextData };
+      syncLinkedPageTitle(page);
+      savePage(page, { immediate: true });
+      kbCtx.render();
+    },
+    {
+      allowRemove: true,
+      onColorChange: (selectedColor) => {
+        if (page.data?.icon?.type === "lucide") {
+          page.data.icon.color = selectedColor;
+          savePage(page, { immediate: true });
+        }
+      }
     }
-
-    pop.innerHTML = `
-      <div class="kb-picker-head">
-        <div class="kb-picker-tabs">
-          <button type="button" class="${activeTab === "emoji" ? "active" : ""}" data-kb-ip-tab="emoji">Emoji</button>
-          <button type="button" class="${activeTab === "lucide" ? "active" : ""}" data-kb-ip-tab="lucide">矢量图标</button>
-          <button type="button" class="${activeTab === "upload" ? "active" : ""}" data-kb-ip-tab="upload">自定义上传</button>
-        </div>
-        <button type="button" class="kb-picker-clear" data-kb-ip-remove>移除</button>
-      </div>
-      <div class="kb-picker-body">${bodyHtml}</div>`;
-    pop.hidden = false;
-
-    pop.querySelectorAll("[data-kb-ip-tab]").forEach((b) => b.addEventListener("click", (e) => {
-      e.stopPropagation();
-      activeTab = b.dataset.kbIpTab;
-      query = "";
-      renderBody();
-      if (activeTab === "lucide") void ensureAllLucideIcons().then(() => { if (!pop.hidden && activeTab === "lucide") renderBody(); });
-    }));
-    pop.querySelector("[data-kb-ip-remove]")?.addEventListener("click", (e) => {
-      e.stopPropagation();
-      applyIcon({ emoji: "", icon: null });
-    });
-    const searchEl = pop.querySelector("[data-kb-ip-search]");
-    searchEl?.addEventListener("input", () => {
-      query = searchEl.value;
-      const pos = searchEl.selectionStart ?? query.length;
-      renderBody();
-      const next = pop.querySelector("[data-kb-ip-search]");
-      if (next) { next.focus(); next.setSelectionRange(pos, pos); }
-    });
-    pop.querySelectorAll("[data-kb-pick-emoji]").forEach((b) => b.addEventListener("click", (e) => {
-      e.stopPropagation();
-      applyIcon({ emoji: b.dataset.kbPickEmoji, icon: null });
-    }));
-    pop.querySelectorAll("[data-kb-ip-color]").forEach((b) => b.addEventListener("click", (e) => {
-      e.stopPropagation();
-      selectedColor = b.dataset.kbIpColor;
-      if (page.data?.icon?.type === "lucide") {
-        page.data.icon.color = selectedColor;
-        savePage(page, { immediate: true });
-      }
-      renderBody();
-    }));
-    pop.querySelectorAll("[data-kb-pick-lucide]").forEach((b) => b.addEventListener("click", (e) => {
-      e.stopPropagation();
-      applyIcon({ icon: { type: "lucide", name: b.dataset.kbPickLucide, color: selectedColor } });
-    }));
-    pop.querySelector("[data-kb-ip-file]")?.addEventListener("change", async (e) => {
-      const file = e.target.files?.[0];
-      if (!file) return;
-      try {
-        const src = await compressFileTo64Icon(file);
-        applyIcon({ icon: { type: "image", src } });
-      } catch {
-        kbCtx.showToast("图片处理失败，请更换图片");
-      }
-    });
-  };
-  renderBody();
+  );
 }
 
 function openCoverPicker(page, anchorEl) {

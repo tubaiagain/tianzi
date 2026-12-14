@@ -11,8 +11,10 @@ import {
   htmlToKnowledgeBlocks,
   getActiveKbId,
   setActiveKbId,
-  handleKnowledgeBack
-} from "./knowledge.js?v=kb-read-mode-1";
+  handleKnowledgeBack,
+  migrateKnowledgeEntries,
+  openCreateKnowledgeBaseModal
+} from "./knowledge.js?v=kb-data-model-1";
 import {
   extractPastedLinkData,
   needsLinkTitleHydration,
@@ -55,6 +57,7 @@ const form = document.querySelector("#entry-form");
 const content = document.querySelector("#content");
 const toastElement = document.querySelector("#toast");
 let entries = readLocal();
+if (migrateKnowledgeEntries(entries)) persistLocal();
 let noteTags = readNoteTags();
 let currentView = names[localStorage.getItem(DEFAULT_VIEW_KEY)] ? localStorage.getItem(DEFAULT_VIEW_KEY) : "home";
 let searchQuery = "";
@@ -558,7 +561,7 @@ function sanitizeNovelHtml(html) {
 function shortDate(value) { return new Intl.DateTimeFormat("zh-CN", { month: "short", day: "numeric" }).format(new Date(value)); }
 function showToast(message) { toastElement.textContent = message; toastElement.classList.add("visible"); clearTimeout(toastTimer); toastTimer = setTimeout(() => toastElement.classList.remove("visible"), 2400); }
 function setSyncLabel(text, state = "ok") { document.querySelector("#sync-label").textContent = text; document.querySelector(".sync-state i").style.background = state === "busy" ? "#d39b56" : state === "error" ? "#c56f62" : "#7a9a79"; }
-function countForKind(kind) { return kind === "novels" ? novelBooks().length : kind === "todos" ? todoTasks().filter((task) => !task.data?.trashedAt && task.data?.status !== "completed").length : kind === "notes" ? entries.filter((entry) => entry.kind === "notes" && !entry.data?.trashedAt).length : kind === "knowledge" ? entries.filter((entry) => entry.kind === "knowledge" && !entry.data?.trashedAt).length : entries.filter((entry) => entry.kind === kind).length; }
+function countForKind(kind) { return kind === "novels" ? novelBooks().length : kind === "todos" ? todoTasks().filter((task) => !task.data?.trashedAt && task.data?.status !== "completed").length : kind === "notes" ? entries.filter((entry) => entry.kind === "notes" && !entry.data?.trashedAt).length : kind === "knowledge" ? entries.filter((entry) => entry.kind === "knowledge" && !entry.data?.trashedAt && entry.data?.deletedAt == null && entry.data?.entityType !== "kb" && entry.data?.entityType !== "kb_group").length : entries.filter((entry) => entry.kind === kind).length; }
 function updateCounts() { for (const [kind] of Object.entries(names)) { if (kind === "home") continue; const el = document.querySelector(`[data-count="${kind}"]`); if (el) el.textContent = countForKind(kind); } }
 function setView(view) {
   const nextView = names[view] ? view : "home";
@@ -1396,7 +1399,7 @@ function renderTodayTodoReminder() {
   return `<section class="todo-today-card"><div class="todo-today-heading"><div><span class="module-symbol">${symbols.todos}</span><div><h3>今日待办</h3><small>${tasks.length ? `${tasks.length} 项待完成` : "按截止日期汇总"}</small></div></div><a class="text-link" href="#todos" data-view-link="todos">打开待办 →</a></div>${items}</section>`;
 }
 function renderHome() {
-  const recent = entries.filter((entry) => entry.kind !== "todos" && !(entry.kind === "notes" && entry.data?.trashedAt) && !(entry.kind === "knowledge" && entry.data?.trashedAt) && searchable(entry)).sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt)).slice(0, 4);
+  const recent = entries.filter((entry) => entry.kind !== "todos" && !(entry.kind === "notes" && entry.data?.trashedAt) && !(entry.kind === "knowledge" && (entry.data?.trashedAt || entry.data?.deletedAt != null || entry.data?.entityType === "kb" || entry.data?.entityType === "kb_group")) && searchable(entry)).sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt)).slice(0, 4);
   const assets = entries.filter((e) => e.kind === "assets");
   const note = entries.filter((e) => e.kind === "notes" && !e.data?.trashedAt).sort((a, b) => new Date(b.createdAt || b.updatedAt) - new Date(a.createdAt || a.updatedAt))[0];
   return `${pageHeading("你好，欢迎回来。", "这是你的私人空间，把知识、生活与创作慢慢安放在这里。")}
@@ -2008,6 +2011,10 @@ function closeMobileSidebar() {
 function showModal(id) { document.getElementById(id).hidden = false; }
 function closeModal(id) {
   closeLinkFloatingUi();
+  if (id === "kb-create-modal") {
+    const iconPop = document.querySelector("#kb-create-icon-popover");
+    if (iconPop) iconPop.hidden = true;
+  }
   if (id === "entry-modal" && activeModalNoteState && !document.getElementById(id).hidden) {
     void exitEntryModal();
     return;
@@ -2566,7 +2573,7 @@ async function convertNoteToKnowledge(id, { deleteOriginal = false } = {}) {
     title: makeNoteTitle(entry.content, entry.createdAt || now),
     content: blocksToPlainText(blocks),
     tags: [...(entry.tags || [])],
-    data: { fromNoteId: entry.id, parentId: "", sortOrder: 0, emoji: "📝", font: "sans", blocks },
+    data: { entityType: "doc", fromNoteId: entry.id, parentId: "", sortOrder: 0, emoji: "📝", font: "sans", deletedAt: null, deleteType: null, blocks },
     createdAt: now,
     updatedAt: now
   };
@@ -2632,7 +2639,7 @@ document.querySelector("#note-to-knowledge-button").addEventListener("click", (e
 document.querySelector("#mobile-note-add").addEventListener("click", () => {
   if (currentView === "todos") openTodoDialog("task");
   else if (currentView === "novels") void handleNovelAction("new-book");
-  else if (currentView === "knowledge") void createKnowledgePage();
+  else if (currentView === "knowledge") { if (getActiveKbId()) void createKnowledgePage(); else openCreateKnowledgeBaseModal(); }
   else if (["skills", "assets"].includes(currentView)) openEntry(null, currentView);
   else openEntry(null, "notes");
 });
@@ -2775,7 +2782,7 @@ function renderMobileTopbarMenu() {
       : [{ label: "＋ 新建作品", action: () => { void handleNovelAction("new-book"); } }];
   } else if (currentView === "knowledge") {
     items = [
-      { label: "＋ 新建页面", action: () => { void createKnowledgePage(); } },
+      { label: getActiveKbId() ? "＋ 新建页面" : "＋ 新建知识库", action: () => { if (getActiveKbId()) void createKnowledgePage(); else openCreateKnowledgeBaseModal(); } },
       { label: "回收箱", action: () => openKnowledgeTrash() },
       { label: "快速搜索", action: () => openCommandPalette() }
     ];
@@ -2973,6 +2980,7 @@ async function syncCloudEntries({ silent = false, includeTags = false } = {}) {
       }
     }
     mergePendingLocalEntries(previousEntries);
+    migrateKnowledgeEntries(entries);
     lastCloudSyncAt = Date.now();
     syncStoredTodoListScopeAfterLoad();
     persistLocal();
