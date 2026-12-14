@@ -158,6 +158,10 @@
   3. 全局 `{ passive: false }` 的 `touchmove` 拦截只做边界阻断：忽略 `±2px` 内微抖动，优先放行横向可滚容器与滑块控件，切勿无条件拦截未越界的触摸滑动；
   4. 修改样式或脚本后务必同步递增 `index.html` 的 `?v=...` 版本号并用移动端视口 + 真实触摸事件（`Input.dispatchTouchEvent`）覆盖卡片表面区域验证。
 
+#### （13）收起单库左侧边栏后右侧主内容区宽度塌陷为 `0`（整页空白）
+- **问题与原因**：`.kb-workspace.is-collapsed` 原先设置 `grid-template-columns: 0 0 minmax(0, 1fr)`，但同时将 `.kb-sidebar` 设为 `position: fixed`（脱离 Grid 文档流）、将 `.kb-resizer` 设为 `display: none`（脱离 Grid 文档流），导致唯一仍在流内的网格子项 `.kb-main` 被 CSS Grid 自动放置到第 1 列（宽 `0px`），进而使右侧所有正文内容及展开按钮 `[◧]` 一并被压扁消失。
+- **预防与修复规范**：将 `.kb-workspace.is-collapsed` 改为单列 `grid-template-columns: minmax(0, 1fr)`，使脱离流后的唯一在流子项 `.kb-main` 占满 `100%` 宽度；同时保留 `Cmd/Ctrl + \` 快捷键与首个分屏顶栏左侧 `[◧]` 展开按钮，确保侧边栏收起态下右侧内容正常铺满且随时可一键展开。
+
 ---
 
 ## 三、小记
