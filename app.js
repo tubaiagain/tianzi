@@ -14,7 +14,7 @@ import {
   handleKnowledgeBack,
   migrateKnowledgeEntries,
   openCreateKnowledgeBaseModal
-} from "./knowledge.js?v=kb-data-model-1";
+} from "./knowledge.js?v=kb-lobby-2";
 import {
   extractPastedLinkData,
   needsLinkTitleHydration,
@@ -1432,6 +1432,10 @@ function render() {
   document.body.classList.toggle("kb-focus-mode", currentView === "knowledge" && Boolean(getActiveKbId()));
   document.body.classList.toggle("novel-fullscreen", Boolean(activeNovelBookId && novelFullscreen));
   document.body.classList.toggle("mobile-fab-view", ["notes", "knowledge", "skills", "assets", "todos"].includes(currentView) || (currentView === "novels" && !activeNovelBookId));
+  const globalSearchInput = document.querySelector("#global-search");
+  if (globalSearchInput) {
+    globalSearchInput.placeholder = currentView === "knowledge" ? "搜索知识库或文档..." : "搜索内容…";
+  }
   updateCounts();
   renderMobileTopbarMenu();
   content.innerHTML = currentView === "home" ? renderHome() : renderCollection(currentView);
@@ -3252,6 +3256,12 @@ document.querySelector("#settings-clear-cache").addEventListener("click", async 
 setKnowledgeContext({
   getEntries: () => entries,
   setEntries: (next) => { entries = next; },
+  getSearchQuery: () => searchQuery,
+  clearSearchQuery: () => {
+    searchQuery = "";
+    const globalSearchInput = document.querySelector("#global-search");
+    if (globalSearchInput) globalSearchInput.value = "";
+  },
   persistLocal,
   saveRemote,
   deleteRemote,

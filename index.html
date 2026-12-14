@@ -13,7 +13,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./styles.css?v=kb-data-model-1" />
+    <link rel="stylesheet" href="./styles.css?v=kb-lobby-2" />
   </head>
   <body>
     <div class="app-shell">
@@ -264,6 +264,25 @@
         <div class="kb-picker-popover" id="kb-create-icon-popover" hidden></div>
       </section>
     </div>
+    <div class="modal-backdrop" id="kb-group-modal" hidden>
+      <section class="modal kb-group-modal" role="dialog" aria-modal="true" aria-labelledby="kb-group-modal-title">
+        <header class="modal-header">
+          <div><span class="eyebrow">知识库分组</span><h2 id="kb-group-modal-title">新建分组</h2></div>
+          <button class="close-button" data-close="kb-group-modal" aria-label="关闭">×</button>
+        </header>
+        <form id="kb-group-form">
+          <label class="field">
+            <span>分组名称 <small>必填</small></span>
+            <input id="kb-group-name-input" type="text" maxlength="40" placeholder="例如：工作与项目、个人成长、生活记录" autocomplete="off" required />
+          </label>
+          <p class="auth-error" id="kb-group-error" role="alert"></p>
+          <div class="modal-actions">
+            <button type="button" class="button quiet" data-close="kb-group-modal">取消</button>
+            <button type="submit" class="button primary">创建分组</button>
+          </div>
+        </form>
+      </section>
+    </div>
     <div class="modal-backdrop" id="kb-trash-modal" hidden>
       <section class="modal note-history-modal" role="dialog" aria-modal="true" aria-labelledby="kb-trash-title">
         <header class="modal-header"><div><span class="eyebrow" id="kb-trash-subtitle">知识库回收站</span><h2 id="kb-trash-title">已删除页面</h2></div><div class="note-trash-head-actions"><button type="button" class="button quiet danger-text" id="kb-trash-empty-btn" hidden>清空回收站</button><button class="close-button" data-close="kb-trash-modal" aria-label="关闭">×</button></div></header>
@@ -277,6 +296,6 @@
       </section>
     </div>
     <div class="toast" id="toast" role="status"></div>
-    <script type="module" src="./app.js?v=kb-data-model-1"></script>
+    <script type="module" src="./app.js?v=kb-lobby-2"></script>
   </body>
 </html>
