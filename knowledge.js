@@ -90,6 +90,8 @@ const kbState = {
   recentKbExpanded: new Set(),
   homeMainScrollTop: 0,
   homeAsideScrollTop: 0,
+  creatingGroupInline: false,
+  renamingGroupId: "",
   mobileTab: "editor", // "tree" | "editor"
   readMode: false,
   collapsedNodes: new Set(),
@@ -674,6 +676,15 @@ export function setKnowledgeGroupCollapsed(groupId, collapsed) {
   writeGroupCollapsedMap(map);
 }
 
+function removeKnowledgeGroupCollapsed(groupId) {
+  if (!groupId) return;
+  const map = readGroupCollapsedMap();
+  if (Object.prototype.hasOwnProperty.call(map, groupId)) {
+    delete map[groupId];
+    writeGroupCollapsedMap(map);
+  }
+}
+
 function isKnowledgeGroupEntry(entry) {
   return entry?.kind === "knowledge" && entry?.data?.entityType === "kb_group";
 }
@@ -1054,6 +1065,37 @@ function touchParentKnowledgeBase(entry, nowIso = entry?.updatedAt || new Date()
   kbSaveQueue = kbSaveQueue.then(() => kbCtx.saveRemote(kbSnapshot)).catch(() => false);
 }
 
+function saveKnowledgeMetaChanges(entriesToSave = []) {
+  const list = entriesToSave.filter(Boolean);
+  if (!list.length) return;
+  const nowIso = new Date().toISOString();
+  const allEntries = kbCtx.getEntries();
+  const snapshots = [];
+  for (const entry of list) {
+    entry.updatedAt = nowIso;
+    if (isKnowledgeBaseEntry(entry)) {
+      const cleanName = String(entry.title || entry.data?.name || "").trim() || "未命名知识库";
+      entry.title = cleanName.slice(0, 120);
+      const updatedAtMs = Number.isFinite(Number(entry.data?.updatedAt))
+        ? Number(entry.data.updatedAt)
+        : toTimestampMs(nowIso);
+      entry.data = { ...(entry.data || {}), name: cleanName, updatedAt: updatedAtMs };
+    } else if (isKnowledgeGroupEntry(entry)) {
+      const cleanName = String(entry.data?.name || entry.title || "").trim() || "未命名分组";
+      entry.title = cleanName.slice(0, 120);
+      entry.data = { ...(entry.data || {}), name: cleanName };
+    }
+    const idx = allEntries.findIndex((item) => item.id === entry.id);
+    if (idx >= 0 && allEntries[idx] !== entry) allEntries[idx] = entry;
+    kbCtx.markPendingSync?.(entry.id);
+    snapshots.push(JSON.parse(JSON.stringify(entry)));
+  }
+  kbCtx.persistLocal();
+  for (const snapshot of snapshots) {
+    kbSaveQueue = kbSaveQueue.then(() => kbCtx.saveRemote(snapshot)).catch(() => false);
+  }
+}
+
 function savePage(entry, { immediate = false } = {}) {
   const nowIso = new Date().toISOString();
   const nowMs = toTimestampMs(nowIso);
@@ -1088,6 +1130,8 @@ export function getActiveKbId() {
 
 export function setActiveKbId(kbId) {
   kbState.activeKbId = kbId || null;
+  kbState.creatingGroupInline = false;
+  kbState.renamingGroupId = "";
   if (!kbState.activeKbId) kbState.selectedPages.clear();
 }
 
@@ -1166,6 +1210,52 @@ export function createKnowledgeGroup(name) {
     isCollapsed: isKnowledgeGroupCollapsed(entry.id),
     entry
   };
+}
+
+function renameKnowledgeGroup(groupId, nextName) {
+  const cleanName = String(nextName || "").trim();
+  const group = knowledgeGroups().find((g) => g.id === groupId);
+  if (!group) return { ok: false, reason: "missing" };
+  if (!cleanName || cleanName === group.name) return { ok: false, reason: "unchanged" };
+  if (knowledgeGroups().some((g) => g.id !== groupId && g.name.toLowerCase() === cleanName.toLowerCase())) {
+    return { ok: false, reason: "duplicate" };
+  }
+  group.entry.title = cleanName.slice(0, 120);
+  group.entry.data = { ...(group.entry.data || {}), name: cleanName };
+  saveKnowledgeMetaChanges([group.entry]);
+  return { ok: true, name: cleanName };
+}
+
+function dissolveKnowledgeGroup(groupId) {
+  const groupEntry = kbCtx.getEntries().find((e) => e.id === groupId && isKnowledgeGroupEntry(e));
+  if (!groupEntry) return false;
+  const affectedBases = kbCtx.getEntries().filter((e) => isKnowledgeBaseEntry(e) && e.data?.groupId === groupId);
+  if (affectedBases.length) {
+    for (const kb of affectedBases) {
+      kb.data = { ...(kb.data || {}), groupId: null };
+    }
+    saveKnowledgeMetaChanges(affectedBases);
+  }
+  removeKnowledgeGroupCollapsed(groupId);
+  kbCtx.markPendingDelete?.(groupId);
+  kbCtx.setEntries(kbCtx.getEntries().filter((e) => e.id !== groupId));
+  kbCtx.persistLocal();
+  kbSaveQueue = kbSaveQueue.then(() => kbCtx.deleteRemote(groupId)).catch(() => false);
+  return true;
+}
+
+function reorderKnowledgeGroups(orderedIds = []) {
+  const byId = new Map(knowledgeGroups().map((g) => [g.id, g.entry]));
+  const changed = [];
+  orderedIds.forEach((id, idx) => {
+    const entry = byId.get(id);
+    if (!entry) return;
+    if (Number(entry.data?.sortOrder ?? 0) !== idx) {
+      entry.data = { ...(entry.data || {}), sortOrder: idx };
+      changed.push(entry);
+    }
+  });
+  if (changed.length) saveKnowledgeMetaChanges(changed);
 }
 
 function knowledgeBases(sortMode = kbState.sortMode) {
@@ -1543,56 +1633,13 @@ function bindCreateKnowledgeBaseModal() {
   });
 }
 
-const kbGroupDraft = {
-  bound: false
-};
-
-function bindCreateGroupModal() {
-  if (kbGroupDraft.bound) return;
-  const modal = document.querySelector("#kb-group-modal");
-  const form = document.querySelector("#kb-group-form");
-  const input = document.querySelector("#kb-group-name-input");
-  const errorEl = document.querySelector("#kb-group-error");
-  if (!modal || !form || !input) return;
-  kbGroupDraft.bound = true;
-
-  input.addEventListener("input", () => {
-    if (errorEl) errorEl.textContent = "";
-  });
-
-  form.addEventListener("submit", (e) => {
-    e.preventDefault();
-    const cleanName = input.value.trim();
-    if (!cleanName) {
-      if (errorEl) errorEl.textContent = "请输入分组名称";
-      input.focus();
-      return;
-    }
-    const group = createKnowledgeGroup(cleanName);
-    kbCtx.closeModal("kb-group-modal");
-    kbCtx.render();
-    if (group) kbCtx.showToast(`已创建分组「${group.name}」`);
-  });
-}
-
-function openCreateGroupModal() {
-  const modal = document.querySelector("#kb-group-modal");
-  if (!modal) return;
-  bindCreateGroupModal();
-  const input = document.querySelector("#kb-group-name-input");
-  const errorEl = document.querySelector("#kb-group-error");
-  if (input) input.value = "";
-  if (errorEl) errorEl.textContent = "";
-  kbCtx.showModal("kb-group-modal");
-  requestAnimationFrame(() => input?.focus());
-}
-
-export function openCreateKnowledgeBaseModal() {
+export function openCreateKnowledgeBaseModal(defaultGroupId = "") {
   const modal = document.querySelector("#kb-create-modal");
   if (!modal) return;
   bindCreateKnowledgeBaseModal();
   kbCreateDraft.emoji = "📚";
   kbCreateDraft.icon = null;
+  const preselectedGroupId = typeof defaultGroupId === "string" ? defaultGroupId : "";
   const nameInput = document.querySelector("#kb-create-name");
   const errorEl = document.querySelector("#kb-create-error");
   const newGroupInput = document.querySelector("#kb-create-new-group-input");
@@ -1604,7 +1651,7 @@ export function openCreateKnowledgeBaseModal() {
   if (descInput) descInput.value = "";
   if (iconPop) iconPop.hidden = true;
   renderKbCreateIconPreview();
-  renderKbCreateGroupOptions("");
+  renderKbCreateGroupOptions(preselectedGroupId);
   kbCtx.showModal("kb-create-modal");
   requestAnimationFrame(() => {
     nameInput?.focus();
@@ -1660,14 +1707,17 @@ const KB_MORE_SVG = `<svg width="15" height="15" viewBox="0 0 24 24" fill="curre
 const KB_GRID_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>`;
 const KB_LIST_SVG = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>`;
 const KB_TRASH_SVG = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>`;
+const KB_GRIP_SVG = `<svg width="12" height="14" viewBox="0 0 12 16" fill="currentColor" aria-hidden="true"><circle cx="3.5" cy="3" r="1.2"/><circle cx="8.5" cy="3" r="1.2"/><circle cx="3.5" cy="8" r="1.2"/><circle cx="8.5" cy="8" r="1.2"/><circle cx="3.5" cy="13" r="1.2"/><circle cx="8.5" cy="13" r="1.2"/></svg>`;
+const KB_PLUS_SVG = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
+const KB_EDIT_SVG = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
 
 function toggleKnowledgeBasePin(kb) {
   if (!kb) return;
   const pinned = Boolean(kb.data?.isPinned ?? kb.data?.pinned);
   const nextPinned = !pinned;
-  const groupLen = knowledgeBases().filter((b) => Boolean(b.data?.isPinned ?? b.data?.pinned) === nextPinned).length;
-  kb.data = { ...(kb.data || {}), isPinned: nextPinned, pinned: nextPinned, sortOrder: nextPinned ? 0 : groupLen };
-  savePage(kb, { immediate: true });
+  // 严格解耦：置顶状态与 groupId 互不覆盖，且保留 sortOrder 以便取消置顶后自动归位
+  kb.data = { ...(kb.data || {}), isPinned: nextPinned, pinned: nextPinned };
+  saveKnowledgeMetaChanges([kb]);
   kbCtx.render();
   kbCtx.showToast(nextPinned ? "已置顶知识库" : "已取消置顶");
 }
@@ -1678,7 +1728,7 @@ function renderKbBaseCard(kb, docsByKb) {
   const previewDocs = kbDocs.slice(0, 2);
   const pinned = Boolean(kb.data?.isPinned ?? kb.data?.pinned);
   const desc = (kb.data?.description || "").trim();
-  return `<div class="kb-base-card${pinned ? " is-pinned" : ""}" role="button" tabindex="0" draggable="true" data-kb-base-id="${esc(kb.id)}" data-kb-enter-kb="${esc(kb.id)}">
+  return `<div class="kb-base-card${pinned ? " is-pinned" : ""}" role="button" tabindex="0" data-kb-base-id="${esc(kb.id)}" data-kb-enter-kb="${esc(kb.id)}">
     <div class="kb-base-card-actions">
       <button type="button" class="kb-base-pin-btn${pinned ? " is-pinned" : ""}" data-kb-base-pin="${esc(kb.id)}" title="${pinned ? "取消置顶" : "置顶知识库"}" aria-label="${pinned ? "取消置顶" : "置顶知识库"}">${pinned ? KB_PIN_SVG_FILLED : KB_PIN_SVG_OUTLINE}</button>
       <button type="button" class="kb-base-more-btn" data-kb-base-menu="${esc(kb.id)}" title="知识库操作" aria-label="知识库操作">${KB_MORE_SVG}</button>
@@ -1713,7 +1763,7 @@ function renderKbBaseListRow(kb, docsByKb) {
   const pinned = Boolean(kb.data?.isPinned ?? kb.data?.pinned);
   const desc = (kb.data?.description || "").trim();
   const updatedVal = kb.data?.updatedAt ?? kb.updatedAt;
-  return `<div class="kb-base-row${pinned ? " is-pinned" : ""}" role="button" tabindex="0" draggable="true" data-kb-base-id="${esc(kb.id)}" data-kb-enter-kb="${esc(kb.id)}">
+  return `<div class="kb-base-row${pinned ? " is-pinned" : ""}" role="button" tabindex="0" data-kb-base-id="${esc(kb.id)}" data-kb-enter-kb="${esc(kb.id)}">
     <div class="kb-col-name">
       <span class="kb-base-row-title-wrap"${desc ? ` data-kb-desc="${esc(desc)}"` : ""}>
         ${renderPageIconHtml(kb, { size: 18, fallback: "▤", className: "kb-base-row-icon" })}
@@ -1816,8 +1866,145 @@ function renderRecentByKb(recentEntries, nowMs) {
   }).join("")}</div>`;
 }
 
+function partitionDashboardBases(bases, groups) {
+  const validGroupIds = new Set(groups.map((g) => g.id));
+  const pinned = [];
+  const ungrouped = [];
+  const byGroup = new Map(groups.map((g) => [g.id, []]));
+  for (const kb of bases) {
+    if (kb.data?.isPinned ?? kb.data?.pinned) {
+      pinned.push(kb);
+    } else if (kb.data?.groupId && validGroupIds.has(kb.data.groupId)) {
+      byGroup.get(kb.data.groupId).push(kb);
+    } else {
+      ungrouped.push(kb);
+    }
+  }
+  return { pinned, byGroup, ungrouped };
+}
+
+function getDashboardBucketKbs(bucketKey, sortMode = kbState.sortMode) {
+  const groups = knowledgeGroups();
+  const bases = knowledgeBases(sortMode);
+  const { pinned, byGroup, ungrouped } = partitionDashboardBases(bases, groups);
+  if (bucketKey === "__pinned__") return pinned;
+  if (bucketKey === "__ungrouped__") return ungrouped;
+  return byGroup.get(bucketKey) || [];
+}
+
+function renderLobbyItemsContainer(items, docsByKb, isListView, emptyText = "") {
+  if (!items.length) {
+    return emptyText ? `<div class="kb-group-empty">${esc(emptyText)}</div>` : "";
+  }
+  return isListView
+    ? `<div class="kb-bases-list">${items.map((kb) => renderKbBaseListRow(kb, docsByKb)).join("")}</div>`
+    : `<div class="kb-bases-grid">${items.map((kb) => renderKbBaseCard(kb, docsByKb)).join("")}</div>`;
+}
+
+function renderInlineGroupCreateRow() {
+  if (!kbState.creatingGroupInline) return "";
+  return `<div class="kb-group-inline-create" id="kb-group-inline-create">
+    <span class="kb-group-inline-caret" aria-hidden="true">▾</span>
+    <input type="text" id="kb-inline-group-input" class="kb-group-inline-input" maxlength="40" placeholder="输入分组名称，回车创建，Esc 取消…" autocomplete="off" />
+    <div class="kb-group-inline-btns">
+      <button type="button" class="kb-group-inline-ok" data-kb-inline-group-confirm>创建</button>
+      <button type="button" class="kb-group-inline-cancel" data-kb-inline-group-cancel>取消</button>
+    </div>
+  </div>`;
+}
+
+function renderDashboardBody(bases, allGroups, docsByKb, isListView, q) {
+  const hasGroups = allGroups.length > 0;
+  const isSearching = Boolean(q);
+  const { pinned, byGroup, ungrouped } = partitionDashboardBases(bases, allGroups);
+
+  if (!hasGroups) {
+    const inlineRow = renderInlineGroupCreateRow();
+    if (!bases.length) {
+      return `${inlineRow}<div class="empty-state"><div class="empty-illustration">▤</div><h3>${isSearching ? "没有找到匹配的知识库" : "还没有知识库"}</h3><p>${isSearching ? "试试更换搜索关键词，或按 ⌘K 搜索全部文档。" : "点击右上角「＋ 新建知识库」创建你的第一个知识库。"}</p>${isSearching ? "" : `<button type="button" class="button primary" data-kb-new-base>＋ 新建知识库</button>`}</div>`;
+    }
+    const listHead = isListView ? renderKbBaseListHeader() : "";
+    const pinnedBlock = pinned.length
+      ? `<section class="kb-group-section is-pinned-lite" data-kb-group-key="__pinned__">
+          <div class="kb-pinned-lite-head" data-kb-group-header="__pinned__">置顶 <span class="kb-group-count">(${pinned.length})</span></div>
+          <div class="kb-group-body">${renderLobbyItemsContainer(pinned, docsByKb, isListView)}</div>
+        </section>`
+      : "";
+    const unpinnedBlock = ungrouped.length
+      ? `<section class="kb-group-section is-flat-ungrouped" data-kb-group-key="__ungrouped__">
+          <div class="kb-group-body">${renderLobbyItemsContainer(ungrouped, docsByKb, isListView)}</div>
+        </section>`
+      : "";
+    return `${inlineRow}<div class="kb-lobby-sections${isListView ? " is-list-view" : " is-grid-view"}">${listHead}${pinnedBlock}${unpinnedBlock}</div>`;
+  }
+
+  if (isSearching && !bases.length) {
+    return `<div class="empty-state"><div class="empty-illustration">▤</div><h3>没有找到匹配的知识库</h3><p>试试更换搜索关键词，或按 ⌘K 搜索全部文档。</p></div>`;
+  }
+
+  const listHead = isListView && (bases.length > 0 || allGroups.length > 0) ? renderKbBaseListHeader() : "";
+  const pinnedCollapsed = !isSearching && isKnowledgeGroupCollapsed("__pinned__");
+  const pinnedSection = pinned.length
+    ? `<section class="kb-group-section is-pinned-section${pinnedCollapsed ? " is-collapsed" : ""}" data-kb-group-key="__pinned__">
+        <div class="kb-group-header" data-kb-group-header="__pinned__">
+          <div class="kb-group-header-left">
+            <button type="button" class="kb-group-toggle" data-kb-group-toggle="__pinned__" aria-expanded="${pinnedCollapsed ? "false" : "true"}" title="${pinnedCollapsed ? "展开分组" : "折叠分组"}">${pinnedCollapsed ? "▸" : "▾"}</button>
+            <button type="button" class="kb-group-title-btn" data-kb-group-toggle="__pinned__"><span class="kb-group-name">置顶与常用</span><span class="kb-group-count">(${pinned.length})</span></button>
+          </div>
+        </div>
+        <div class="kb-group-body">${renderLobbyItemsContainer(pinned, docsByKb, isListView)}</div>
+      </section>`
+    : "";
+
+  const customGroupSections = allGroups.map((group) => {
+    const items = byGroup.get(group.id) || [];
+    if (isSearching && !items.length) return "";
+    const isCollapsed = !isSearching && group.isCollapsed;
+    const isRenaming = kbState.renamingGroupId === group.id;
+    return `<section class="kb-group-section is-custom-group${isCollapsed ? " is-collapsed" : ""}${isRenaming ? " is-renaming" : ""}" data-kb-group-key="${esc(group.id)}" data-kb-group-id="${esc(group.id)}">
+      <div class="kb-group-header" data-kb-group-header="${esc(group.id)}">
+        <div class="kb-group-header-left">
+          <button type="button" class="kb-group-drag-handle" data-kb-group-drag="${esc(group.id)}" title="拖拽调整分组顺序" aria-label="拖拽调整分组顺序">${KB_GRIP_SVG}</button>
+          <button type="button" class="kb-group-toggle" data-kb-group-toggle="${esc(group.id)}" aria-expanded="${isCollapsed ? "false" : "true"}" title="${isCollapsed ? "展开分组" : "折叠分组"}">${isCollapsed ? "▸" : "▾"}</button>
+          ${isRenaming
+            ? `<input type="text" id="kb-group-rename-input" class="kb-group-rename-input" maxlength="40" value="${esc(group.name)}" data-kb-group-rename-input="${esc(group.id)}" autocomplete="off" />`
+            : `<button type="button" class="kb-group-title-btn" data-kb-group-toggle="${esc(group.id)}"><span class="kb-group-name">${esc(group.name)}</span><span class="kb-group-count">(${items.length})</span></button>`}
+        </div>
+        <div class="kb-group-actions">
+          <button type="button" class="kb-group-act-btn" data-kb-grp-add="${esc(group.id)}" title="在此分组新建知识库" aria-label="在此分组新建知识库">${KB_PLUS_SVG}</button>
+          <button type="button" class="kb-group-act-btn" data-kb-grp-rename="${esc(group.id)}" title="重命名分组" aria-label="重命名分组">${KB_EDIT_SVG}</button>
+          <button type="button" class="kb-group-act-btn danger" data-kb-grp-delete="${esc(group.id)}" title="解散分组" aria-label="解散分组">${KB_TRASH_SVG}</button>
+        </div>
+      </div>
+      <div class="kb-group-body">${renderLobbyItemsContainer(items, docsByKb, isListView, "暂无知识库，可拖拽知识库至此或点击右侧 ＋ 新建")}</div>
+    </section>`;
+  }).join("");
+
+  const ungroupedCollapsed = !isSearching && isKnowledgeGroupCollapsed("__ungrouped__");
+  const ungroupedSection = ungrouped.length
+    ? `<section class="kb-group-section is-ungrouped-section${ungroupedCollapsed ? " is-collapsed" : ""}" data-kb-group-key="__ungrouped__">
+        <div class="kb-group-header" data-kb-group-header="__ungrouped__">
+          <div class="kb-group-header-left">
+            <button type="button" class="kb-group-toggle" data-kb-group-toggle="__ungrouped__" aria-expanded="${ungroupedCollapsed ? "false" : "true"}" title="${ungroupedCollapsed ? "展开分组" : "折叠分组"}">${ungroupedCollapsed ? "▸" : "▾"}</button>
+            <button type="button" class="kb-group-title-btn" data-kb-group-toggle="__ungrouped__"><span class="kb-group-name">未分组</span><span class="kb-group-count">(${ungrouped.length})</span></button>
+          </div>
+        </div>
+        <div class="kb-group-body">${renderLobbyItemsContainer(ungrouped, docsByKb, isListView)}</div>
+      </section>`
+    : "";
+
+  return `<div class="kb-lobby-sections${isListView ? " is-list-view" : " is-grid-view"}">
+    ${listHead}
+    ${pinnedSection}
+    ${renderInlineGroupCreateRow()}
+    <div class="kb-groups-list">${customGroupSections}</div>
+    ${ungroupedSection}
+  </div>`;
+}
+
 function renderDashboard() {
   const q = (kbCtx.getSearchQuery?.() ?? kbState.homeSearchQuery ?? "").trim().toLowerCase();
+  const allGroups = knowledgeGroups();
   const allBases = knowledgeBases();
   const bases = q
     ? allBases.filter((kb) => `${kb.title} ${kb.data?.description || ""} ${kb.content}`.toLowerCase().includes(q))
@@ -1863,7 +2050,7 @@ function renderDashboard() {
         <div class="kb-dashboard-head">
           <div class="kb-dashboard-title-group">
             <h2>全部知识库</h2>
-            <p class="kb-dashboard-sub">知识库 ${allBases.length}</p>
+            <p class="kb-dashboard-sub">知识库 ${allBases.length}${allGroups.length ? ` · ${allGroups.length} 个分组` : ""}</p>
           </div>
           <div class="kb-dashboard-actions">
             <select id="kb-sort-select" class="kb-sort-select" aria-label="知识库排序方式">
@@ -1881,14 +2068,7 @@ function renderDashboard() {
           </div>
         </div>
 
-        ${bases.length
-          ? (isListView
-            ? `<div class="kb-bases-list-wrap">
-                ${renderKbBaseListHeader()}
-                <div class="kb-bases-list">${bases.map((kb) => renderKbBaseListRow(kb, docsByKb)).join("")}</div>
-              </div>`
-            : `<div class="kb-bases-grid">${bases.map((kb) => renderKbBaseCard(kb, docsByKb)).join("")}</div>`)
-          : `<div class="empty-state"><div class="empty-illustration">▤</div><h3>${q ? "没有找到匹配的知识库" : "还没有知识库"}</h3><p>${q ? "试试更换搜索关键词，或按 ⌘K 搜索全部文档。" : "点击右上角「＋ 新建知识库」创建你的第一个知识库。"}</p>${q ? "" : `<button type="button" class="button primary" data-kb-new-base>＋ 新建知识库</button>`}</div>`}
+        ${renderDashboardBody(bases, allGroups, docsByKb, isListView, q)}
       </div>
     </section>
 
@@ -2980,6 +3160,355 @@ function renderCommandPaletteList() {
 }
 
 let globalKbBound = false;
+let suppressNextLobbyClick = false;
+const kbLobbyDrag = {
+  type: "",
+  active: false,
+  id: "",
+  sourceGroupKey: "",
+  startX: 0,
+  startY: 0,
+  lastX: 0,
+  lastY: 0,
+  pointerId: null,
+  pointerType: "mouse",
+  longPressTimer: 0,
+  sourceEl: null,
+  ghostEl: null,
+  hoverCollapsedKey: "",
+  hoverExpandTimer: 0,
+  targetGroupKey: "",
+  targetBaseId: "",
+  targetCustomGroupId: "",
+  insertPos: "",
+  scrollRaf: 0
+};
+
+function clearLobbyDragIndicators(workspace = document.querySelector("#kb-workspace")) {
+  if (!workspace) return;
+  workspace.querySelectorAll(".kb-group-section.is-drop-target").forEach((el) => el.classList.remove("is-drop-target"));
+  workspace.querySelectorAll(".kb-base-drop-before, .kb-base-drop-after").forEach((el) => {
+    el.classList.remove("kb-base-drop-before", "kb-base-drop-after");
+  });
+  workspace.querySelectorAll(".kb-group-drop-before, .kb-group-drop-after").forEach((el) => {
+    el.classList.remove("kb-group-drop-before", "kb-group-drop-after");
+  });
+}
+
+function getLobbyDragScroller(workspace) {
+  const mainScroll = workspace?.querySelector(".kb-home-main-scroll");
+  if (mainScroll && mainScroll.scrollHeight > mainScroll.clientHeight + 2) return mainScroll;
+  const shell = workspace?.querySelector(".kb-home-shell");
+  if (shell && shell.scrollHeight > shell.clientHeight + 2) return shell;
+  return null;
+}
+
+function stopLobbyAutoScroll() {
+  if (kbLobbyDrag.scrollRaf) {
+    cancelAnimationFrame(kbLobbyDrag.scrollRaf);
+    kbLobbyDrag.scrollRaf = 0;
+  }
+}
+
+function updateLobbyAutoScroll() {
+  if (!kbLobbyDrag.active) { stopLobbyAutoScroll(); return; }
+  const workspace = document.querySelector("#kb-workspace");
+  const scroller = getLobbyDragScroller(workspace);
+  if (!scroller) { stopLobbyAutoScroll(); return; }
+  const rect = scroller.getBoundingClientRect();
+  const edge = 46;
+  let delta = 0;
+  if (kbLobbyDrag.lastY < rect.top + edge) {
+    delta = -Math.ceil(((rect.top + edge - kbLobbyDrag.lastY) / edge) * 10);
+  } else if (kbLobbyDrag.lastY > rect.bottom - edge) {
+    delta = Math.ceil(((kbLobbyDrag.lastY - (rect.bottom - edge)) / edge) * 10);
+  }
+  if (delta !== 0) {
+    scroller.scrollTop += delta;
+    updateLobbyDragTarget(kbLobbyDrag.lastX, kbLobbyDrag.lastY);
+    kbLobbyDrag.scrollRaf = requestAnimationFrame(updateLobbyAutoScroll);
+  } else {
+    kbLobbyDrag.scrollRaf = 0;
+  }
+}
+
+function activateLobbyDrag() {
+  if (kbLobbyDrag.active || !kbLobbyDrag.type || !kbLobbyDrag.sourceEl) return;
+  const workspace = document.querySelector("#kb-workspace");
+  if (!workspace) return;
+  kbLobbyDrag.active = true;
+  suppressNextLobbyClick = true;
+  window.getSelection?.()?.removeAllRanges?.();
+  const tip = workspace.querySelector("#kb-hover-tooltip");
+  if (tip) tip.hidden = true;
+  const menu = document.querySelector("#kb-node-menu");
+  if (menu) menu.hidden = true;
+  document.body.classList.add("kb-lobby-dragging");
+  kbLobbyDrag.sourceEl.classList.add("is-kb-dragging");
+
+  const ghost = document.createElement("div");
+  ghost.className = "kb-drag-ghost kb-lobby-drag-ghost";
+  if (kbLobbyDrag.type === "base") {
+    const kb = findPage(kbLobbyDrag.id);
+    ghost.innerHTML = `${renderPageIconHtml(kb, { size: 16, fallback: "▤" })}<span class="kb-drag-ghost-title">${esc(kb?.title || "未命名知识库")}</span>`;
+  } else {
+    const grp = knowledgeGroups().find((g) => g.id === kbLobbyDrag.id);
+    ghost.innerHTML = `<span class="kb-lobby-ghost-grip">${KB_GRIP_SVG}</span><span class="kb-drag-ghost-title">${esc(grp?.name || "分组")}</span>`;
+    workspace.querySelector(".kb-lobby-sections")?.classList.add("is-group-reordering");
+  }
+  ghost.style.left = `${Math.round(kbLobbyDrag.lastX + 14)}px`;
+  ghost.style.top = `${Math.round(kbLobbyDrag.lastY + 14)}px`;
+  document.body.appendChild(ghost);
+  kbLobbyDrag.ghostEl = ghost;
+  updateLobbyDragTarget(kbLobbyDrag.lastX, kbLobbyDrag.lastY);
+}
+
+function updateLobbyDragTarget(clientX, clientY) {
+  if (!kbLobbyDrag.active) return;
+  const workspace = document.querySelector("#kb-workspace");
+  if (!workspace) return;
+  if (kbLobbyDrag.ghostEl) {
+    kbLobbyDrag.ghostEl.style.left = `${Math.round(clientX + 14)}px`;
+    kbLobbyDrag.ghostEl.style.top = `${Math.round(clientY + 14)}px`;
+  }
+  clearLobbyDragIndicators(workspace);
+  kbLobbyDrag.targetGroupKey = "";
+  kbLobbyDrag.targetBaseId = "";
+  kbLobbyDrag.targetCustomGroupId = "";
+  kbLobbyDrag.insertPos = "";
+
+  if (kbLobbyDrag.type === "group") {
+    const groupEls = [...workspace.querySelectorAll(".kb-groups-list > .kb-group-section[data-kb-group-id]")];
+    if (!groupEls.length) return;
+    let targetEl = null;
+    let pos = "after";
+    for (const el of groupEls) {
+      const r = el.getBoundingClientRect();
+      if (clientY >= r.top && clientY <= r.bottom) {
+        targetEl = el;
+        pos = clientY < r.top + r.height / 2 ? "before" : "after";
+        break;
+      }
+    }
+    if (!targetEl) {
+      const firstRect = groupEls[0].getBoundingClientRect();
+      if (clientY < firstRect.top) {
+        targetEl = groupEls[0];
+        pos = "before";
+      } else {
+        targetEl = groupEls[groupEls.length - 1];
+        pos = "after";
+      }
+    }
+    if (targetEl && targetEl.dataset.kbGroupId !== kbLobbyDrag.id) {
+      targetEl.classList.add(pos === "before" ? "kb-group-drop-before" : "kb-group-drop-after");
+      kbLobbyDrag.targetCustomGroupId = targetEl.dataset.kbGroupId;
+      kbLobbyDrag.insertPos = pos;
+    }
+    return;
+  }
+
+  const underEl = document.elementFromPoint(clientX, clientY);
+  const groupSection = underEl?.closest?.(".kb-group-section[data-kb-group-key]");
+  const groupHeader = underEl?.closest?.("[data-kb-group-header]")
+    || (groupSection?.classList.contains("is-collapsed") ? groupSection : null);
+
+  const nextCollapsedKey = (groupHeader && groupSection?.classList.contains("is-collapsed"))
+    ? (groupSection.dataset.kbGroupKey || "")
+    : "";
+  if (nextCollapsedKey !== kbLobbyDrag.hoverCollapsedKey) {
+    clearTimeout(kbLobbyDrag.hoverExpandTimer);
+    kbLobbyDrag.hoverExpandTimer = 0;
+    kbLobbyDrag.hoverCollapsedKey = nextCollapsedKey;
+    if (nextCollapsedKey) {
+      const targetKey = nextCollapsedKey;
+      kbLobbyDrag.hoverExpandTimer = window.setTimeout(() => {
+        if (!kbLobbyDrag.active || kbLobbyDrag.hoverCollapsedKey !== targetKey) return;
+        const ws = document.querySelector("#kb-workspace");
+        const sec = ws?.querySelector(`.kb-group-section[data-kb-group-key="${CSS.escape(targetKey)}"]`);
+        if (!sec || !sec.classList.contains("is-collapsed")) return;
+        setKnowledgeGroupCollapsed(targetKey, false);
+        sec.classList.remove("is-collapsed");
+        const toggleBtn = sec.querySelector(`.kb-group-toggle[data-kb-group-toggle="${CSS.escape(targetKey)}"]`);
+        if (toggleBtn) {
+          toggleBtn.textContent = "▾";
+          toggleBtn.setAttribute("aria-expanded", "true");
+          toggleBtn.title = "折叠分组";
+        }
+        kbLobbyDrag.hoverCollapsedKey = "";
+        kbLobbyDrag.hoverExpandTimer = 0;
+        updateLobbyDragTarget(kbLobbyDrag.lastX, kbLobbyDrag.lastY);
+      }, 400);
+    }
+  }
+
+  if (!groupSection) return;
+  const targetKey = groupSection.dataset.kbGroupKey || "";
+  if (!targetKey) return;
+  kbLobbyDrag.targetGroupKey = targetKey;
+  const hasGroups = knowledgeGroups().length > 0;
+  if (hasGroups || targetKey !== kbLobbyDrag.sourceGroupKey) {
+    groupSection.classList.add("is-drop-target");
+  }
+
+  const searchActive = Boolean((kbCtx.getSearchQuery?.() ?? kbState.homeSearchQuery ?? "").trim());
+  if (searchActive) return;
+  const cardEl = underEl?.closest?.(".kb-base-card[data-kb-base-id], .kb-base-row[data-kb-base-id]");
+  if (!cardEl || cardEl.dataset.kbBaseId === kbLobbyDrag.id) return;
+  const isCrossGroup = targetKey !== kbLobbyDrag.sourceGroupKey;
+  if (isCrossGroup && kbState.sortMode !== "custom") return;
+
+  const rect = cardEl.getBoundingClientRect();
+  const pos = cardEl.classList.contains("kb-base-row")
+    ? (clientY < rect.top + rect.height / 2 ? "before" : "after")
+    : (clientX < rect.left + rect.width / 2 ? "before" : "after");
+  cardEl.classList.add(pos === "before" ? "kb-base-drop-before" : "kb-base-drop-after");
+  kbLobbyDrag.targetBaseId = cardEl.dataset.kbBaseId;
+  kbLobbyDrag.insertPos = pos;
+}
+
+function finishLobbyDrag(commit = true) {
+  clearTimeout(kbLobbyDrag.longPressTimer);
+  kbLobbyDrag.longPressTimer = 0;
+  clearTimeout(kbLobbyDrag.hoverExpandTimer);
+  kbLobbyDrag.hoverExpandTimer = 0;
+  kbLobbyDrag.hoverCollapsedKey = "";
+  stopLobbyAutoScroll();
+
+  const wasActive = kbLobbyDrag.active;
+  const dragType = kbLobbyDrag.type;
+  const draggedId = kbLobbyDrag.id;
+  const srcKey = kbLobbyDrag.sourceGroupKey;
+  const dstKey = kbLobbyDrag.targetGroupKey;
+  const targetBaseId = kbLobbyDrag.targetBaseId;
+  const targetCustomGroupId = kbLobbyDrag.targetCustomGroupId;
+  const insertPos = kbLobbyDrag.insertPos;
+
+  if (kbLobbyDrag.sourceEl) kbLobbyDrag.sourceEl.classList.remove("is-kb-dragging");
+  if (kbLobbyDrag.ghostEl) kbLobbyDrag.ghostEl.remove();
+  const workspace = document.querySelector("#kb-workspace");
+  clearLobbyDragIndicators(workspace);
+  workspace?.querySelector(".kb-lobby-sections")?.classList.remove("is-group-reordering");
+  document.body.classList.remove("kb-lobby-dragging");
+
+  kbLobbyDrag.type = "";
+  kbLobbyDrag.active = false;
+  kbLobbyDrag.id = "";
+  kbLobbyDrag.sourceGroupKey = "";
+  kbLobbyDrag.pointerId = null;
+  kbLobbyDrag.sourceEl = null;
+  kbLobbyDrag.ghostEl = null;
+  kbLobbyDrag.targetGroupKey = "";
+  kbLobbyDrag.targetBaseId = "";
+  kbLobbyDrag.targetCustomGroupId = "";
+  kbLobbyDrag.insertPos = "";
+
+  if (wasActive) {
+    suppressNextLobbyClick = true;
+    window.setTimeout(() => { suppressNextLobbyClick = false; }, 80);
+  }
+  if (!wasActive || !commit) return;
+
+  if (dragType === "group") {
+    if (targetCustomGroupId && targetCustomGroupId !== draggedId) {
+      const groups = knowledgeGroups();
+      const fromIdx = groups.findIndex((g) => g.id === draggedId);
+      const rawToIdx = groups.findIndex((g) => g.id === targetCustomGroupId);
+      if (fromIdx >= 0 && rawToIdx >= 0) {
+        const adj = fromIdx < rawToIdx ? rawToIdx - 1 : rawToIdx;
+        const insertIdx = insertPos === "after" ? adj + 1 : adj;
+        if (insertIdx !== fromIdx) {
+          const [moved] = groups.splice(fromIdx, 1);
+          groups.splice(insertIdx, 0, moved);
+          reorderKnowledgeGroups(groups.map((g) => g.id));
+        }
+      }
+    }
+    kbCtx.render();
+    return;
+  }
+
+  if (dragType === "base") {
+    const src = findPage(draggedId);
+    if (!src || !dstKey) return;
+    const searchActive = Boolean((kbCtx.getSearchQuery?.() ?? kbState.homeSearchQuery ?? "").trim());
+
+    if (dstKey !== srcKey) {
+      const groups = knowledgeGroups();
+      const nextData = { ...(src.data || {}) };
+      if (dstKey === "__pinned__") {
+        nextData.isPinned = true;
+        nextData.pinned = true;
+      } else if (dstKey === "__ungrouped__") {
+        nextData.isPinned = false;
+        nextData.pinned = false;
+        nextData.groupId = null;
+      } else {
+        nextData.isPinned = false;
+        nextData.pinned = false;
+        nextData.groupId = dstKey;
+      }
+      src.data = nextData;
+
+      if (kbState.sortMode === "custom" && !searchActive) {
+        const targetItems = getDashboardBucketKbs(dstKey, "custom").filter((b) => b.id !== src.id);
+        let insertIdx = targetItems.length;
+        if (targetBaseId) {
+          const dstIdx = targetItems.findIndex((b) => b.id === targetBaseId);
+          if (dstIdx >= 0) insertIdx = insertPos === "after" ? dstIdx + 1 : dstIdx;
+        }
+        targetItems.splice(insertIdx, 0, src);
+        const changed = [src];
+        targetItems.forEach((b, idx) => {
+          if (Number(b.data?.sortOrder ?? 0) !== idx) {
+            b.data = { ...(b.data || {}), sortOrder: idx };
+            if (b !== src) changed.push(b);
+          }
+        });
+        saveKnowledgeMetaChanges(changed);
+      } else {
+        saveKnowledgeMetaChanges([src]);
+      }
+
+      if (dstKey === "__pinned__") {
+        kbCtx.showToast("已置顶知识库");
+      } else if (dstKey === "__ungrouped__") {
+        kbCtx.showToast(srcKey === "__pinned__" ? "已取消置顶并移入未分组" : "已移出分组");
+      } else {
+        const targetGroup = groups.find((g) => g.id === dstKey);
+        kbCtx.showToast(targetGroup ? `已移动到分组「${targetGroup.name}」` : "已更新分组");
+      }
+      kbCtx.render();
+      return;
+    }
+
+    if (!searchActive && targetBaseId && targetBaseId !== src.id) {
+      const bucketItems = getDashboardBucketKbs(dstKey, kbState.sortMode);
+      const fromIdx = bucketItems.findIndex((b) => b.id === src.id);
+      const rawToIdx = bucketItems.findIndex((b) => b.id === targetBaseId);
+      if (fromIdx < 0 || rawToIdx < 0) return;
+      const adj = fromIdx < rawToIdx ? rawToIdx - 1 : rawToIdx;
+      const insertIdx = insertPos === "after" ? adj + 1 : adj;
+      if (insertIdx === fromIdx) return;
+      bucketItems.splice(fromIdx, 1);
+      bucketItems.splice(insertIdx, 0, src);
+      const changed = [];
+      bucketItems.forEach((b, idx) => {
+        if (Number(b.data?.sortOrder ?? 0) !== idx || b === src) {
+          b.data = { ...(b.data || {}), sortOrder: idx };
+          changed.push(b);
+        }
+      });
+      saveKnowledgeMetaChanges(changed.length ? changed : [src]);
+      if (kbState.sortMode !== "custom") {
+        kbState.sortMode = "custom";
+        try { localStorage.setItem(KB_SORT_MODE_KEY, "custom"); } catch {}
+        kbCtx.showToast("已切换为自定义排序");
+      }
+      kbCtx.render();
+    }
+  }
+}
 
 function syncTreeMultiSelect(workspace) {
   if (!workspace) return;
@@ -3005,15 +3534,54 @@ export function bindKnowledgeWorkspace() {
 
   if (!globalKbBound) {
     globalKbBound = true;
+    document.addEventListener("click", (event) => {
+      if (suppressNextLobbyClick) {
+        event.preventDefault();
+        event.stopPropagation();
+        suppressNextLobbyClick = false;
+      }
+    }, true);
+    window.addEventListener("pointermove", (event) => {
+      if (!kbLobbyDrag.type) return;
+      kbLobbyDrag.lastX = event.clientX;
+      kbLobbyDrag.lastY = event.clientY;
+      if (!kbLobbyDrag.active) {
+        const dist = Math.hypot(event.clientX - kbLobbyDrag.startX, event.clientY - kbLobbyDrag.startY);
+        if (kbLobbyDrag.pointerType === "touch" && kbLobbyDrag.type === "base") {
+          if (dist > 8) finishLobbyDrag(false);
+          return;
+        }
+        if (dist < 5) return;
+        activateLobbyDrag();
+      }
+      event.preventDefault();
+      updateLobbyDragTarget(event.clientX, event.clientY);
+      if (!kbLobbyDrag.scrollRaf) updateLobbyAutoScroll();
+    }, { passive: false });
+    window.addEventListener("pointerup", () => {
+      if (kbLobbyDrag.type) finishLobbyDrag(true);
+    });
+    window.addEventListener("pointercancel", () => {
+      if (kbLobbyDrag.type) finishLobbyDrag(false);
+    });
+    window.addEventListener("blur", () => {
+      if (kbLobbyDrag.type) finishLobbyDrag(false);
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && kbLobbyDrag.type) {
+        event.preventDefault();
+        finishLobbyDrag(false);
+      }
+    });
     document.addEventListener("selectionchange", updateBubbleMenu);
     document.addEventListener("click", (event) => {
       if (!event.target.closest(".kb-slash-menu")) { document.querySelectorAll(".kb-slash-menu").forEach((m) => { m.hidden = true; }); kbState.slash = null; }
       if (!event.target.closest(".kb-link-menu")) { document.querySelectorAll(".kb-link-menu").forEach((m) => { m.hidden = true; }); kbState.linkPicker = null; }
       if (!event.target.closest(".kb-block-menu") && !event.target.closest("[data-kb-block-menu]")) { document.querySelectorAll(".kb-block-menu").forEach((m) => { m.hidden = true; }); }
-      if (!event.target.closest("#kb-node-menu") && !event.target.closest("[data-kb-node-menu]") && !event.target.closest("[data-kb-base-menu]")) {
+      if (!event.target.closest("#kb-node-menu") && !event.target.closest("[data-kb-node-menu]") && !event.target.closest("[data-kb-base-menu]") && !event.target.closest("[data-kb-grp-delete]")) {
         const m = document.querySelector("#kb-node-menu");
         if (m) m.hidden = true;
-        document.querySelectorAll(".kb-base-card.is-menu-open, .kb-base-row.is-menu-open").forEach((el) => el.classList.remove("is-menu-open"));
+        document.querySelectorAll(".kb-base-card.is-menu-open, .kb-base-row.is-menu-open, .kb-group-section.is-menu-open").forEach((el) => el.classList.remove("is-menu-open"));
       }
       if (!event.target.closest("#kb-picker-popover") && !event.target.closest("[data-kb-cycle-emoji]") && !event.target.closest("[data-kb-cycle-cover]") && !event.target.closest("[data-kb-card-edit-btn]") && !event.target.closest("[data-kb-info-icon-pick]") && !event.target.closest("[data-kb-info-media]")) { const p = document.querySelector("#kb-picker-popover"); if (p) p.hidden = true; }
       if (!event.target.closest(".kb-card-unit") && !event.target.closest("#kb-picker-popover") && !event.target.closest("#kb-node-menu") && !event.target.closest("#kb-bubble-bar")) {
@@ -3852,52 +4420,277 @@ export function bindKnowledgeWorkspace() {
   });
 
   workspace.querySelectorAll("[data-kb-new-group]").forEach((btn) => {
-    btn.addEventListener("click", () => openCreateGroupModal());
-  });
-
-  // 知识库首页卡片/列表行拖拽排序（置顶组与普通组各自独立排序）
-  let draggedBaseId = "";
-  workspace.querySelectorAll(".kb-base-card[data-kb-base-id], .kb-base-row[data-kb-base-id]").forEach((card) => {
-    card.addEventListener("dragstart", (e) => {
-      draggedBaseId = card.dataset.kbBaseId;
-      e.dataTransfer?.setData("text/plain", draggedBaseId);
-    });
-    card.addEventListener("dragover", (e) => {
-      if (!draggedBaseId || draggedBaseId === card.dataset.kbBaseId) return;
-      const src = findPage(draggedBaseId);
-      const dst = findPage(card.dataset.kbBaseId);
-      if (!src || !dst || Boolean(src.data?.isPinned ?? src.data?.pinned) !== Boolean(dst.data?.isPinned ?? dst.data?.pinned)) return;
-      e.preventDefault();
-      card.classList.add("kb-base-drop");
-    });
-    card.addEventListener("dragleave", () => card.classList.remove("kb-base-drop"));
-    card.addEventListener("drop", (e) => {
-      e.preventDefault();
-      card.classList.remove("kb-base-drop");
-      if (!draggedBaseId || draggedBaseId === card.dataset.kbBaseId) return;
-      const src = findPage(draggedBaseId);
-      const dst = findPage(card.dataset.kbBaseId);
-      draggedBaseId = "";
-      if (!src || !dst || Boolean(src.data?.isPinned ?? src.data?.pinned) !== Boolean(dst.data?.isPinned ?? dst.data?.pinned)) return;
-      const sameGroup = knowledgeBases("custom").filter((b) => Boolean(b.data?.isPinned ?? b.data?.pinned) === Boolean(src.data?.isPinned ?? src.data?.pinned));
-      const fromIdx = sameGroup.findIndex((b) => b.id === src.id);
-      const toIdx = sameGroup.findIndex((b) => b.id === dst.id);
-      if (fromIdx < 0 || toIdx < 0) return;
-      sameGroup.splice(fromIdx, 1);
-      sameGroup.splice(toIdx, 0, src);
-      sameGroup.forEach((b, idx) => {
-        b.data = { ...(b.data || {}), sortOrder: idx };
-        savePage(b, { immediate: true });
-      });
-      if (kbState.sortMode !== "custom") {
-        kbState.sortMode = "custom";
-        try { localStorage.setItem(KB_SORT_MODE_KEY, "custom"); } catch {}
+    btn.addEventListener("click", () => {
+      if (kbState.creatingGroupInline) {
+        workspace.querySelector("#kb-inline-group-input")?.focus();
+        return;
       }
+      kbState.creatingGroupInline = true;
+      kbState.renamingGroupId = "";
       kbCtx.render();
     });
   });
 
-  // 知识库卡片右上角菜单（编辑信息、移动到分组、导出备份、置顶、二次确认删除）
+  // 顶部「＋ 新建分组」内联输入
+  const inlineGroupInput = workspace.querySelector("#kb-inline-group-input");
+  if (inlineGroupInput) {
+    inlineGroupInput.focus();
+    let inlineCancelled = false;
+    let inlineCommitted = false;
+    const cancelInlineGroup = () => {
+      if (inlineCancelled || inlineCommitted) return;
+      inlineCancelled = true;
+      kbState.creatingGroupInline = false;
+      kbCtx.render();
+    };
+    const commitInlineGroup = ({ keepFocusOnDup = true } = {}) => {
+      if (inlineCancelled || inlineCommitted) return;
+      const cleanName = inlineGroupInput.value.trim();
+      if (!cleanName) {
+        if (keepFocusOnDup) {
+          kbCtx.showToast("请输入分组名称");
+          inlineGroupInput.focus();
+        } else {
+          cancelInlineGroup();
+        }
+        return;
+      }
+      const dup = knowledgeGroups().find((g) => g.name.toLowerCase() === cleanName.toLowerCase());
+      if (dup) {
+        kbCtx.showToast(`分组「${dup.name}」已存在`);
+        if (keepFocusOnDup) {
+          inlineGroupInput.focus();
+          inlineGroupInput.select();
+        } else {
+          cancelInlineGroup();
+        }
+        return;
+      }
+      inlineCommitted = true;
+      kbState.creatingGroupInline = false;
+      const group = createKnowledgeGroup(cleanName);
+      kbCtx.render();
+      if (group) kbCtx.showToast(`已创建分组「${group.name}」`);
+    };
+    inlineGroupInput.addEventListener("keydown", (e) => {
+      if (e.isComposing) return;
+      if (e.key === "Enter") {
+        e.preventDefault();
+        e.stopPropagation();
+        commitInlineGroup({ keepFocusOnDup: true });
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        cancelInlineGroup();
+      }
+    });
+    workspace.querySelector("[data-kb-inline-group-confirm]")?.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      commitInlineGroup({ keepFocusOnDup: true });
+    });
+    workspace.querySelector("[data-kb-inline-group-cancel]")?.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      cancelInlineGroup();
+    });
+    inlineGroupInput.addEventListener("blur", () => {
+      if (inlineCancelled || inlineCommitted) return;
+      if (!inlineGroupInput.value.trim()) {
+        cancelInlineGroup();
+      } else {
+        commitInlineGroup({ keepFocusOnDup: false });
+      }
+    });
+  }
+
+  // 分组折叠/展开（原地局部切换，无闪烁、不丢滚动位置）
+  workspace.querySelectorAll("[data-kb-group-toggle]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const key = btn.dataset.kbGroupToggle;
+      if (!key || kbState.renamingGroupId === key) return;
+      const sec = btn.closest(".kb-group-section");
+      if (!sec) return;
+      const nextCollapsed = !sec.classList.contains("is-collapsed");
+      setKnowledgeGroupCollapsed(key, nextCollapsed);
+      sec.classList.toggle("is-collapsed", nextCollapsed);
+      const arrowBtn = sec.querySelector(`.kb-group-toggle[data-kb-group-toggle="${CSS.escape(key)}"]`);
+      if (arrowBtn) {
+        arrowBtn.textContent = nextCollapsed ? "▸" : "▾";
+        arrowBtn.setAttribute("aria-expanded", nextCollapsed ? "false" : "true");
+        arrowBtn.title = nextCollapsed ? "展开分组" : "折叠分组";
+      }
+    });
+  });
+
+  // 分组标题行右侧操作：＋ 在此分组新建知识库
+  workspace.querySelectorAll("[data-kb-grp-add]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const groupId = btn.dataset.kbGrpAdd || "";
+      openCreateKnowledgeBaseModal(groupId);
+    });
+  });
+
+  // 分组标题行右侧操作：行内重命名
+  workspace.querySelectorAll("[data-kb-grp-rename]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const groupId = btn.dataset.kbGrpRename || "";
+      if (!groupId) return;
+      kbState.renamingGroupId = groupId;
+      kbState.creatingGroupInline = false;
+      kbCtx.render();
+    });
+  });
+
+  const renameGroupInput = workspace.querySelector("#kb-group-rename-input");
+  if (renameGroupInput) {
+    renameGroupInput.focus();
+    renameGroupInput.select();
+    let renameDone = false;
+    const targetGroupId = renameGroupInput.dataset.kbGroupRenameInput || "";
+    const cancelRename = () => {
+      if (renameDone) return;
+      renameDone = true;
+      kbState.renamingGroupId = "";
+      kbCtx.render();
+    };
+    const commitRename = ({ keepFocusOnDup = true } = {}) => {
+      if (renameDone) return;
+      const res = renameKnowledgeGroup(targetGroupId, renameGroupInput.value);
+      if (!res.ok) {
+        if (res.reason === "duplicate") {
+          kbCtx.showToast("已存在同名分组");
+          if (keepFocusOnDup) {
+            renameGroupInput.focus();
+            renameGroupInput.select();
+            return;
+          }
+        }
+        cancelRename();
+        return;
+      }
+      renameDone = true;
+      kbState.renamingGroupId = "";
+      kbCtx.render();
+      kbCtx.showToast(`已重命名分组为「${res.name}」`);
+    };
+    renameGroupInput.addEventListener("keydown", (e) => {
+      if (e.isComposing) return;
+      if (e.key === "Enter") {
+        e.preventDefault();
+        e.stopPropagation();
+        commitRename({ keepFocusOnDup: true });
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        cancelRename();
+      }
+    });
+    renameGroupInput.addEventListener("blur", () => {
+      commitRename({ keepFocusOnDup: false });
+    });
+  }
+
+  // 分组标题行右侧操作：轻量确认解散分组（绝不删除任何知识库）
+  workspace.querySelectorAll("[data-kb-grp-delete]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const groupId = btn.dataset.kbGrpDelete || "";
+      const group = knowledgeGroups().find((g) => g.id === groupId);
+      const menu = document.querySelector("#kb-node-menu");
+      const sec = btn.closest(".kb-group-section");
+      if (!group || !menu) return;
+
+      document.querySelectorAll(".kb-base-card.is-menu-open, .kb-base-row.is-menu-open, .kb-group-section.is-menu-open").forEach((el) => el.classList.remove("is-menu-open"));
+      sec?.classList.add("is-menu-open");
+
+      const rect = btn.getBoundingClientRect();
+      menu.style.left = `${Math.max(12, Math.min(window.innerWidth - 246, rect.right - 226))}px`;
+      menu.style.top = `${Math.min(window.innerHeight - 190, rect.bottom + 6)}px`;
+      const memberCount = knowledgeBases().filter((b) => b.data?.groupId === groupId).length;
+      menu.innerHTML = `
+        <div class="kb-menu-label">解散分组「${esc(group.name)}」？</div>
+        <div class="kb-menu-hint">${memberCount ? `组内 ${memberCount} 个知识库将安全退回「未分组」，不会删除任何知识库。` : "仅移除该空分组，不会影响任何知识库。"}</div>
+        <button type="button" class="kb-menu-item danger" data-kb-grp-del-confirm="${esc(group.id)}">确认解散分组</button>
+        <button type="button" class="kb-menu-item" data-kb-grp-del-cancel>取消</button>
+      `;
+      menu.hidden = false;
+
+      const closeDelMenu = () => {
+        menu.hidden = true;
+        sec?.classList.remove("is-menu-open");
+      };
+      menu.querySelector("[data-kb-grp-del-cancel]")?.addEventListener("click", (ce) => {
+        ce.stopPropagation();
+        closeDelMenu();
+      });
+      menu.querySelector("[data-kb-grp-del-confirm]")?.addEventListener("click", (ce) => {
+        ce.stopPropagation();
+        closeDelMenu();
+        if (dissolveKnowledgeGroup(groupId)) {
+          kbCtx.render();
+          kbCtx.showToast(memberCount ? `已解散分组「${group.name}」，${memberCount} 个知识库已退回未分组` : `已解散分组「${group.name}」`);
+        }
+      });
+    });
+  });
+
+  // 分组标题最左侧 ⋮⋮ 拖拽排序（≥5px 移动阈值）
+  workspace.querySelectorAll("[data-kb-group-drag]").forEach((handle) => {
+    handle.addEventListener("pointerdown", (e) => {
+      if (e.button !== undefined && e.button !== 0) return;
+      const groupId = handle.dataset.kbGroupDrag || "";
+      if (!groupId || kbState.renamingGroupId === groupId) return;
+      const sec = handle.closest(".kb-group-section[data-kb-group-id]");
+      if (!sec) return;
+      e.stopPropagation();
+      kbLobbyDrag.type = "group";
+      kbLobbyDrag.active = false;
+      kbLobbyDrag.id = groupId;
+      kbLobbyDrag.sourceGroupKey = groupId;
+      kbLobbyDrag.startX = e.clientX;
+      kbLobbyDrag.startY = e.clientY;
+      kbLobbyDrag.lastX = e.clientX;
+      kbLobbyDrag.lastY = e.clientY;
+      kbLobbyDrag.pointerId = e.pointerId;
+      kbLobbyDrag.pointerType = e.pointerType || "mouse";
+      kbLobbyDrag.sourceEl = sec;
+    });
+  });
+
+  // 知识库首页卡片 / 列表行拖拽（≥5px 移动阈值，支持跨分组、置顶解耦、400ms 悬停展开折叠分组）
+  workspace.querySelectorAll(".kb-base-card[data-kb-base-id], .kb-base-row[data-kb-base-id]").forEach((card) => {
+    card.addEventListener("pointerdown", (e) => {
+      if (e.button !== undefined && e.button !== 0) return;
+      if (e.target.closest("button, a, input, textarea, select, [data-kb-base-pin], [data-kb-base-menu], [data-kb-open]")) return;
+      if (kbState.creatingGroupInline || kbState.renamingGroupId) return;
+      const kbId = card.dataset.kbBaseId || "";
+      if (!kbId) return;
+      const srcKey = card.closest("[data-kb-group-key]")?.dataset?.kbGroupKey || "__ungrouped__";
+      clearTimeout(kbLobbyDrag.longPressTimer);
+      kbLobbyDrag.type = "base";
+      kbLobbyDrag.active = false;
+      kbLobbyDrag.id = kbId;
+      kbLobbyDrag.sourceGroupKey = srcKey;
+      kbLobbyDrag.startX = e.clientX;
+      kbLobbyDrag.startY = e.clientY;
+      kbLobbyDrag.lastX = e.clientX;
+      kbLobbyDrag.lastY = e.clientY;
+      kbLobbyDrag.pointerId = e.pointerId;
+      kbLobbyDrag.pointerType = e.pointerType || "mouse";
+      kbLobbyDrag.sourceEl = card;
+      if (kbLobbyDrag.pointerType === "touch") {
+        kbLobbyDrag.longPressTimer = window.setTimeout(() => {
+          if (kbLobbyDrag.type === "base" && kbLobbyDrag.id === kbId && !kbLobbyDrag.active) {
+            activateLobbyDrag();
+          }
+        }, 320);
+      }
+    });
+  });
+
+  // 知识库卡片/列表右上角菜单（编辑信息、移动到分组、导出备份、置顶、二次确认删除）
   workspace.querySelectorAll("[data-kb-base-menu]").forEach((btn) => btn.addEventListener("click", (e) => {
     e.stopPropagation();
     const kb = findPage(btn.dataset.kbBaseMenu);
@@ -3907,15 +4700,92 @@ export function bindKnowledgeWorkspace() {
 
     const closeBaseMenu = () => {
       menu.hidden = true;
-      document.querySelectorAll(".kb-base-card.is-menu-open, .kb-base-row.is-menu-open").forEach((el) => el.classList.remove("is-menu-open"));
+      document.querySelectorAll(".kb-base-card.is-menu-open, .kb-base-row.is-menu-open, .kb-group-section.is-menu-open").forEach((el) => el.classList.remove("is-menu-open"));
     };
 
-    document.querySelectorAll(".kb-base-card.is-menu-open, .kb-base-row.is-menu-open").forEach((el) => el.classList.remove("is-menu-open"));
+    document.querySelectorAll(".kb-base-card.is-menu-open, .kb-base-row.is-menu-open, .kb-group-section.is-menu-open").forEach((el) => el.classList.remove("is-menu-open"));
     cardEl?.classList.add("is-menu-open");
 
     const rect = btn.getBoundingClientRect();
     menu.style.left = `${Math.max(12, Math.min(window.innerWidth - 230, rect.right - 210))}px`;
     menu.style.top = `${Math.min(window.innerHeight - 280, rect.bottom + 6)}px`;
+
+    const renderMoveGroupMenu = () => {
+      const groups = knowledgeGroups();
+      const validIds = new Set(groups.map((g) => g.id));
+      const curGroupId = kb.data?.groupId && validIds.has(kb.data.groupId) ? kb.data.groupId : "";
+      menu.innerHTML = `
+        <button type="button" class="kb-menu-item" data-kb-bm-back>← 返回</button>
+        <div class="kb-menu-divider"></div>
+        ${groups.length
+          ? groups.map((g) => `<button type="button" class="kb-menu-item${curGroupId === g.id ? " active" : ""}" data-kb-bm-group="${esc(g.id)}"><span>${esc(g.name)}</span>${curGroupId === g.id ? "<small>✓</small>" : ""}</button>`).join("")
+          : `<div class="kb-menu-label">暂无自定义分组</div>`}
+        ${curGroupId ? `<button type="button" class="kb-menu-item" data-kb-bm-group=""><span>移出分组</span></button>` : ""}
+        <div class="kb-menu-divider"></div>
+        <button type="button" class="kb-menu-item" data-kb-bm-new-group>＋ 新建分组</button>
+      `;
+      menu.querySelector("[data-kb-bm-back]")?.addEventListener("click", (be) => {
+        be.stopPropagation();
+        renderMainMenu();
+      });
+      menu.querySelectorAll("[data-kb-bm-group]").forEach((gBtn) => {
+        gBtn.addEventListener("click", (ge) => {
+          ge.stopPropagation();
+          const nextGroupId = gBtn.dataset.kbBmGroup || null;
+          kb.data = { ...(kb.data || {}), groupId: nextGroupId };
+          saveKnowledgeMetaChanges([kb]);
+          closeBaseMenu();
+          kbCtx.render();
+          const targetGroup = nextGroupId ? groups.find((g) => g.id === nextGroupId) : null;
+          kbCtx.showToast(targetGroup ? `已移动到分组「${targetGroup.name}」` : "已移出分组");
+        });
+      });
+      menu.querySelector("[data-kb-bm-new-group]")?.addEventListener("click", (ne) => {
+        ne.stopPropagation();
+        menu.innerHTML = `
+          <button type="button" class="kb-menu-item" data-kb-bm-sub-back>← 返回分组列表</button>
+          <form class="kb-menu-tag-form kb-menu-inline-group-form" style="flex-direction:column;gap:6px;padding:6px" data-kb-bm-ng-form>
+            <input type="text" maxlength="40" placeholder="输入新分组名称…" data-kb-bm-ng-input autocomplete="off" />
+            <button type="submit">创建并移入</button>
+          </form>
+        `;
+        const ngInput = menu.querySelector("[data-kb-bm-ng-input]");
+        ngInput?.focus();
+        menu.querySelector("[data-kb-bm-sub-back]")?.addEventListener("click", (be) => {
+          be.stopPropagation();
+          renderMoveGroupMenu();
+        });
+        ngInput?.addEventListener("keydown", (ke) => {
+          if (ke.isComposing) return;
+          if (ke.key === "Enter") {
+            ke.preventDefault();
+            ke.stopPropagation();
+            menu.querySelector("[data-kb-bm-ng-form]")?.requestSubmit?.();
+          } else if (ke.key === "Escape") {
+            ke.preventDefault();
+            ke.stopPropagation();
+            renderMoveGroupMenu();
+          }
+        });
+        menu.querySelector("[data-kb-bm-ng-form]")?.addEventListener("submit", (fe) => {
+          fe.preventDefault();
+          fe.stopPropagation();
+          const cleanName = (ngInput?.value || "").trim();
+          if (!cleanName) {
+            kbCtx.showToast("请输入分组名称");
+            ngInput?.focus();
+            return;
+          }
+          const grp = createKnowledgeGroup(cleanName);
+          if (!grp) return;
+          kb.data = { ...(kb.data || {}), groupId: grp.id };
+          saveKnowledgeMetaChanges([kb]);
+          closeBaseMenu();
+          kbCtx.render();
+          kbCtx.showToast(`已创建分组「${grp.name}」并移入`);
+        });
+      });
+    };
 
     const renderMainMenu = () => {
       const pinned = Boolean(kb.data?.isPinned ?? kb.data?.pinned);
@@ -3936,30 +4806,7 @@ export function bindKnowledgeWorkspace() {
             closeBaseMenu();
             toggleKnowledgeBasePin(kb);
           } else if (act === "move-group") {
-            const groups = knowledgeGroups();
-            const curGroupId = kb.data?.groupId || "";
-            menu.innerHTML = `
-              <button type="button" class="kb-menu-item" data-kb-bm-back>← 返回</button>
-              <div class="kb-menu-divider"></div>
-              <button type="button" class="kb-menu-item${!curGroupId ? " active" : ""}" data-kb-bm-group=""><span>不分组</span>${!curGroupId ? "<small>✓</small>" : ""}</button>
-              ${groups.map((g) => `<button type="button" class="kb-menu-item${curGroupId === g.id ? " active" : ""}" data-kb-bm-group="${esc(g.id)}"><span>${esc(g.name)}</span>${curGroupId === g.id ? "<small>✓</small>" : ""}</button>`).join("")}
-            `;
-            menu.querySelector("[data-kb-bm-back]")?.addEventListener("click", (be) => {
-              be.stopPropagation();
-              renderMainMenu();
-            });
-            menu.querySelectorAll("[data-kb-bm-group]").forEach((gBtn) => {
-              gBtn.addEventListener("click", (ge) => {
-                ge.stopPropagation();
-                const nextGroupId = gBtn.dataset.kbBmGroup || null;
-                kb.data = { ...(kb.data || {}), groupId: nextGroupId };
-                savePage(kb, { immediate: true });
-                closeBaseMenu();
-                kbCtx.render();
-                const targetGroup = nextGroupId ? groups.find((g) => g.id === nextGroupId) : null;
-                kbCtx.showToast(targetGroup ? `已移动到分组「${targetGroup.name}」` : "已移出分组");
-              });
-            });
+            renderMoveGroupMenu();
           } else if (act === "edit") {
             menu.innerHTML = `<form class="kb-menu-tag-form" style="flex-direction:column;gap:6px;padding:6px" data-kb-bedit-form>
               <div style="display:flex;gap:6px">

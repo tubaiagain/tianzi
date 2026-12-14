@@ -14,7 +14,7 @@ import {
   handleKnowledgeBack,
   migrateKnowledgeEntries,
   openCreateKnowledgeBaseModal
-} from "./knowledge.js?v=kb-lobby-3";
+} from "./knowledge.js?v=kb-lobby-4";
 import {
   extractPastedLinkData,
   needsLinkTitleHydration,
@@ -56,13 +56,13 @@ const descriptions = { knowledge: "收藏知识，让思考彼此连接。", not
 const form = document.querySelector("#entry-form");
 const content = document.querySelector("#content");
 const toastElement = document.querySelector("#toast");
+let cloud = null;
+let session = null;
 let entries = readLocal();
 if (migrateKnowledgeEntries(entries)) persistLocal();
 let noteTags = readNoteTags();
 let currentView = names[localStorage.getItem(DEFAULT_VIEW_KEY)] ? localStorage.getItem(DEFAULT_VIEW_KEY) : "home";
 let searchQuery = "";
-let cloud = null;
-let session = null;
 let realtimeChannel = null;
 let lastCloudSyncAt = 0;
 let cloudSyncPromise = null;

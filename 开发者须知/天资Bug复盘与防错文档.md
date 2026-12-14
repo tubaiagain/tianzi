@@ -52,6 +52,7 @@
 | 25 | 多开分屏下某个面板切换页面/标签时，其他分屏面板的阅读滚动位置会重置回到顶部 | **在 `kbState.paneScrollTops` 中按 `paneId` 记录 `{ pageId, scrollTop }`，全量重绘绑定时仅在 `pageId` 一致时恢复原滚动位置** |
 | 26 | 移动端知识库正文超出屏幕两侧，且无法上下滑动 | **`.kb-blocks` / `.kb-heading-children` 网格轨道改为 `minmax(0, 1fr)`、块级补充 `min-width: 0` 与移动端卡片单列堆叠；补齐移动端 `.content` 至 `.kb-canvas-scroll` 全链路 `flex: 1; min-height: 0` 约束，避免 `touchmove` 防橡皮筋逻辑因无有效可滚动容器而拦截滑动** |
 | 27 | 移动端知识库首页在卡片区域无法上下滑动（`scrollTop` 卡在 0） | **移除 `* { overscroll-behavior: none }`，将 `overscroll-behavior: none` 收缩至 `html, body`、`.main-area`、`.kb-canvas-scroll`、`.kb-side-scroll` 等真实滚动容器；移动端 `.topbar` 补 `flex: none`；`touchmove` 防回弹守卫增加 `±2px` 抖动容差、`range` 滑块放行与横向滚动判断** |
+| 28 | 启动时存在旧版知识库本地数据需迁移（`migrateKnowledgeEntries(entries)` 返回 `true`）时页面直接白屏报 `ReferenceError: Cannot access 'cloud' before initialization` | **调整 `app.js` 顶层变量声明顺序，将 `let cloud = null; let session = null;` 置于 `if (migrateKnowledgeEntries(entries)) persistLocal();` 之前，消除 TDZ 死区报错** |
 
 ### 2. 根本原因分析与防错规范
 
@@ -126,7 +127,15 @@
   - `fetchLinkMetadata` 优先走同源与官方 CORS API（如维基百科 REST Summary）及支持 CORS 的 `open.iframe.ly/api/iframely`，未取到完整网页标题或子页面仅返回站名时并发回退 `oembed` / `microlink` / `noembed` / `allorigins`；在 `parseMetaFromHtmlString` 中当 `og:title` 仅等于站名时优先取 `<title>`，并通过 `isUrlOrDomainLike` 与 `isLikelyBareIdTitle` 过滤裸域名及 URL 末段 ID（如 `BV1xx411c7mD`）；抓取失败时 `siteTitle` 留空且不写入持久化缓存（`tianzi.link-meta-cache.v2`），仅在展示层由 `getLinkDisplayLabel` 兜底显示 `deriveSiteNameFromDomain`；切换至「网页名称」或「卡片简介」时若检测到 `needsLinkTitleHydration`（无标题或仅有兜底站名），自动触发异步补抓；
   - 配合 `probeImageUrl` 预探测及 `bindGlobalBrokenImageGuard()` 文档级捕获阶段（`useCapture = true`）`error` 监听，自动清理失败图标与封面图容器，杜绝裂图；卡片异步元数据回填仅局部替换所属 `[data-kb-block]` 节点；快选条与悬停气泡在 `editingCustom === true` 时暂停自动关闭，并使用 `focus({ preventScroll: true })`。
 
-#### （10）【重点】移动端知识库首页无法上下滑动（问题 27）
+#### （11）知识库大厅分组拖拽、启动迁移 TDZ 死区与时间戳污染（问题 28）
+- **问题与原因**：
+  1. **启动初始化 TDZ 报错**：`app.js` 在顶层执行 `if (migrateKnowledgeEntries(entries)) persistLocal();`，而 `persistLocal()` 内部读取 `cloud && session` 时，这两个 `let` 变量当时声明在迁移调用之后，导致只要本地存在需要迁移的旧知识库条目，启动即抛出 `ReferenceError: Cannot access 'cloud' before initialization`；
+  2. **原生 HTML5 拖拽在分组整体收起时中断**：若分组排序沿用原生 `draggable="true"`，在 `dragstart` 瞬间将所有分组折叠成单行标题条改变 DOM 高度与坐标，Chromium 会立即判定拖拽目标失效而提前触发 `dragend`；此外在触摸端若对卡片直接监听立即移动拖拽，会阻断手指在卡片区域的垂直滚动；
+  3. **元数据调整误改文档更新时间**：跨分组移动、置顶或调整 `sortOrder` 若直接走正文 `savePage()`，会顺带覆写 `kb.data.updatedAt`，导致 `按更新时间` 排序和列表更新时间列被误刷新，且在 `按名称` 模式下同组拖拽若从 `"custom"` 顺序算索引而非当前可见顺序算索引，会出现落位错乱。
+- **预防与修复规范**：
+  1. `app.js` 顶层将 `let cloud = null; let session = null;` 置于所有可能调用 `persistLocal()` 的初始化迁移之前；
+  2. 知识库大厅卡片/列表行与分组排序统一采用基于 `window` Pointer Events 的自研拖拽引擎（`kbLobbyDrag`）：鼠标端严格校验 `Math.hypot(dx, dy) >= 5` 阈值避免普通点击误判，触摸端对卡片走 `320ms` 长按判定且滑移 `> 8px` 立即放行垂直滚动，仅分组抓手 `.kb-group-drag-handle` 设置 `touch-action: none`；分组拖放排序通过容器 CSS 类 `.is-group-reordering` 无重建收起组体，悬停折叠分组 `400ms` 原地切类展开而不销毁被拖节点；
+  3. 元数据变更（`isPinned`、`groupId`、`sortOrder`、分组重命名/排序）统一使用 `saveKnowledgeMetaChanges()` 仅刷新顶层同步用 `entry.updatedAt` 而保留 `entry.data.updatedAt`；同组调序必须以当前 `kbState.sortMode` 的渲染顺序 `getDashboardBucketKbs(dstKey, kbState.sortMode)` 为基准计算新索引。
 - **原因**：
   1. `styles.css` 在全局通配符 `*` 上设置了 `overscroll-behavior: none`。在 Chromium/Blink（含 Android WebView 与移动端 Chrome/Edge）中，当带有 `overflow: hidden` 的非滚动卡片或截断文本元素（如知识库首页占满首屏的 `.kb-recent-card { overflow: hidden }`、`.kb-base-title`、`.kb-base-desc`）也拥有 `overscroll-behavior: none` 时，Blink 合成器会将其视为滚动链阻断边界（scroll-chaining boundary），把触摸滑动吞掉而不向上传递给外层的 `.kb-canvas-scroll`，导致手指落在「最近访问」卡片上滑动时完全无法滚动；
   2. `app.js` 全局 `touchmove` 防回弹监听器若未对首帧 `±2px` 触控微抖动留出容差、未放行横向滚动容器（`overflow-x: auto`）与 `<input type="range">`，在边界状态下易提前调用 `e.preventDefault()` 锁死整次触摸手势；
