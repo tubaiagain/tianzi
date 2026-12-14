@@ -174,6 +174,18 @@
   2. **`setActivePane(paneId)` 严禁触发 `.kb-main` 或全量 `kbCtx.render()`**：仅在原 DOM 切换 `.is-active-pane`；跨库切焦点时仅通过 `rerenderKbSidebarOnly()` 局部重渲染同级兄弟节点 `#kb-sidebar` 并独立绑定 `bindKbSidebarEvents()`，保证分屏顶栏与 5 个功能按钮（`🔍`/`📖`/`☆`/`◫`/`⋯`）在 `mousedown` → `click` 完整周期内 DOM 零重建且显式携带各自 `paneId` 与 `docId` 上下文，实现非激活分屏单击一键直达。
   3. Tab 悬停路径重构为双行布局（首行每级父目录独立 `<span>` `max-width: 120px` 截断，次行完整折行展示当前页名）；`.kb-editor-shell` 改为横向 Flex 布局，`.kb-mini-toc` 固定态宽度从 `0` 平滑过渡到 `180px`（`0.28s cubic-bezier(.25,1,.5,1)`）伴随左侧 `1px` 分割线与图钉交叉淡入旋转，并通过 `ResizeObserver` 在分屏宽度 `< 560px` 时自动隐藏图钉与固定态。
 
+#### （15）单库工作台 5 项微交互精修：大纲固定/取消固定闪烁回弹、左上角库名误触、Tab 悬停路径排版、相对标题刻度映射与长标题挤掉关闭按钮
+- **现象与原因**：
+  1. **点击大纲图钉 `📌` 固定/取消固定闪烁回弹**：旧版 `.kb-toc-card` 在悬停态为 `position: absolute; right: 16px; top: 44%; transform: translateY(-50%)`，固定瞬间切换为 `position: relative; width: 100%`（此时外层 `.kb-mini-toc` 正从 `width: 0` 扩向 `180px`，导致卡片宽度瞬间坍塌再拉宽且锚点跳变），同时 JS 挂载 `.is-docking` 触发 `@keyframes kb-toc-dock-morph`（首帧 `opacity: .5`），造成固定瞬间明显闪动；取消固定时仅移除 `.is-pinned` 未同步清除 `.is-open` 且缺少冷却锁，指针仍停留在右侧热区时浮层立即回弹。
+  2. **左上角知识库名称误触发跳转**：`.kb-focus-header` 中 `.kb-header-kb-link` 使用 `<button data-kb-open="...">`，被 `bindKbSidebarEvents()` 统一绑定点击跳转且附带手型光标与 Hover 底色。
+  3. **Tab 悬停路径 Tooltip 强制双行加粗、刻度线按绝对级别且漏掉 `H4`–`H6`、长标题挤掉 Tab 关闭按钮 `×`**：① `#kb-tab-tooltip` 未区分短/长路径一律双行且标题 `font-weight: 600`；② `renderMiniToc()` 仅过滤 `level <= 3` 且 CSS 按绝对级别 `.kb-toc-h1/h2/h3` 写死宽度，导致仅含 `H2/H5/H6` 的文档丢失后两级且刻度宽度失衡；③ `.kb-tab` 缺少 `overflow: hidden`，`.kb-tab-title` 缺少 `flex: 1 1 auto; min-width: 0`，`.kb-tab-close` 缺少 `flex-shrink: 0`，导致超长标题将 `×` 挤出页签可视区。
+- **预防与修复规范**：
+  1. **零闪烁大纲布局与防回弹锁**：外层占位槽 `.kb-mini-toc.pane-outline-slot` 默认 `width: 0; border-left: 1px solid transparent`，固定态仅增量添加 `.is-pinned` 扩宽至 `196px` 并显色 `--border-color`；内层面板 `.kb-toc-card.pane-outline-panel` **在悬停与固定态始终保持 `position: absolute`**，严禁 `innerHTML` 重建、严禁切换 `position` 或挂载 `@keyframes`，仅通过纯数值过渡（`top/right/max-height/border-radius/box-shadow/border-color/opacity/transform`）平滑停靠；取消固定时置位 `suppressHoverUntilLeave = true` 与 `450ms` 冷却定时器（`!tocEl.matches(":hover")` 后复位），面板淡出同时 `.kb-toc-bars` 设 `150ms` 过渡延迟柔和淡入。
+  2. **左上角静态库名**：`.kb-header-kb-link` 改为纯静态 `<div>`（移除 `data-kb-open`），样式设 `cursor: default` 且无 `:hover` 背景，仅保留 `← 知识库` 返回大厅。
+  3. **自适应单/双行 Tooltip**：先以隐藏单行测量实际宽度，未超 `min(290px, window.innerWidth - 24)` 时保持单行（`font-weight: 400`）；超长时切换双行，首行父路径每段独立 `max-width: 120px` 省略（`11.5px` `#6B7280`），次行当前文档名保持 `12.5px` `#374151` 与 **`font-weight: 400`（不加粗）** 自动换行。
+  4. **相对标题层级刻度映射**：`renderMiniToc()` 覆盖 `H1`–`H6`，按去重升序 `uniqueLevels` 计算 `rank = uniqueLevels.indexOf(h.level)` 并统一映射 `16px / 12px / 8px / 6px`（同步套用 `.kb-toc-rank-0..3` 目录缩进）。
+  5. **Tab 关闭按钮防挤出**：`.kb-tab` 设 `max-width: 180px; min-width: 72px; overflow: hidden`，`.kb-tab-emoji` 与 `.kb-tab-close`（`16px × 16px`）均锁定 `flex-shrink: 0`，`.kb-tab-title` 锁定 `flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap`。
+
 ---
 
 ## 三、小记

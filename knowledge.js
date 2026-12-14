@@ -2591,12 +2591,19 @@ function renderBlockMarkup(block, index, blocks, hiddenCount = 0) {
 function renderMiniToc(blocks, paneId = "") {
   const headings = blocks
     .map((b) => ({ id: b.id, type: b.type, level: HEADING_LEVEL[b.type] || 0, title: stripHtmlText(b.html || b.text || "") }))
-    .filter((b) => b.level >= 1 && b.level <= 3 && b.title);
+    .filter((b) => b.level >= 1 && b.level <= 6 && b.title);
   if (!headings.length) return "";
+  const uniqueLevels = [...new Set(headings.map((h) => h.level))].sort((a, b) => a - b);
+  const barWidthForRank = (rank) => (rank === 0 ? 16 : rank === 1 ? 12 : rank === 2 ? 8 : 6);
   const isPinned = Boolean(paneId && kbState.pinnedOutlinePanes.has(paneId));
-  return `<aside class="kb-mini-toc${isPinned ? " is-open is-pinned" : ""}" data-kb-mini-toc="${esc(paneId)}" aria-label="页面大纲">
-    <div class="kb-toc-bars" aria-hidden="true">${headings.map((h, i) => `<span class="kb-toc-bar kb-toc-${h.type}${i === 0 ? " is-active" : ""}" data-kb-toc-bar="${esc(h.id)}"></span>`).join("")}</div>
-    <div class="kb-toc-card">
+  return `<aside class="kb-mini-toc pane-outline-slot${isPinned ? " is-open is-pinned" : ""}" data-kb-mini-toc="${esc(paneId)}" aria-label="页面大纲">
+    <div class="kb-toc-bars" aria-hidden="true">${headings.map((h, i) => {
+      const rank = uniqueLevels.indexOf(h.level);
+      const rankClass = `kb-toc-rank-${Math.min(rank, 3)}`;
+      const barWidth = barWidthForRank(rank);
+      return `<span class="kb-toc-bar kb-toc-${h.type} ${rankClass}${i === 0 ? " is-active" : ""}" data-kb-toc-bar="${esc(h.id)}" style="width:${barWidth}px"></span>`;
+    }).join("")}</div>
+    <div class="kb-toc-card pane-outline-panel">
       <div class="kb-toc-header">
         <span class="kb-toc-title">大纲</span>
         <button type="button" class="kb-toc-pin-btn${isPinned ? " is-pinned" : ""}" data-kb-toc-pin="${esc(paneId)}" title="${isPinned ? "取消固定大纲" : "固定大纲"}" aria-label="${isPinned ? "取消固定大纲" : "固定大纲"}" aria-pressed="${isPinned ? "true" : "false"}">
@@ -2605,7 +2612,11 @@ function renderMiniToc(blocks, paneId = "") {
         </button>
       </div>
       <div class="kb-toc-list">
-        ${headings.map((h, i) => `<button type="button" class="kb-toc-link kb-toc-${h.type}${i === 0 ? " is-active" : ""}" data-kb-toc-jump="${esc(h.id)}" title="${esc(h.title)}"><span class="kb-toc-dot" aria-hidden="true"></span><span class="kb-toc-text">${esc(h.title)}</span></button>`).join("")}
+        ${headings.map((h, i) => {
+          const rank = uniqueLevels.indexOf(h.level);
+          const rankClass = `kb-toc-rank-${Math.min(rank, 3)}`;
+          return `<button type="button" class="kb-toc-link kb-toc-${h.type} ${rankClass}${i === 0 ? " is-active" : ""}" data-kb-toc-jump="${esc(h.id)}" title="${esc(h.title)}"><span class="kb-toc-dot" aria-hidden="true"></span><span class="kb-toc-text">${esc(h.title)}</span></button>`;
+        }).join("")}
       </div>
     </div>
   </aside>`;
@@ -2628,8 +2639,10 @@ function attachPaneMiniToc(paneEl) {
 
   let openTimer = 0;
   let closeTimer = 0;
-  let dockAnimTimer = 0;
+  let unpinCooldownTimer = 0;
   let scrollRaf = 0;
+  let suppressHoverUntilLeave = false;
+  let suppressUntilTs = 0;
   let activeId = headingIds[0];
 
   const isPaneNarrow = () => {
@@ -2652,7 +2665,7 @@ function attachPaneMiniToc(paneEl) {
     tocEl.classList.toggle("is-narrow-pane", narrow);
     const shouldPin = Boolean(paneId && kbState.pinnedOutlinePanes.has(paneId)) && !narrow;
     if (narrow && tocEl.classList.contains("is-pinned")) {
-      tocEl.classList.remove("is-pinned", "is-open", "is-docking");
+      tocEl.classList.remove("is-pinned", "is-open");
       syncPinBtnUi(false);
     } else if (!narrow && shouldPin && !tocEl.classList.contains("is-pinned")) {
       tocEl.classList.add("is-pinned", "is-open");
@@ -2707,18 +2720,24 @@ function attachPaneMiniToc(paneEl) {
 
   tocEl.addEventListener("mouseenter", () => {
     clearTimeout(closeTimer);
+    if (isPinned() || suppressHoverUntilLeave || performance.now() < suppressUntilTs) return;
     if (tocEl.classList.contains("is-open")) return;
     openTimer = window.setTimeout(() => {
+      openTimer = 0;
+      if (isPinned() || suppressHoverUntilLeave || performance.now() < suppressUntilTs) return;
       tocEl.classList.add("is-open");
     }, 100);
   });
 
   tocEl.addEventListener("mouseleave", () => {
     clearTimeout(openTimer);
+    openTimer = 0;
+    suppressHoverUntilLeave = false;
     if (isPinned()) return;
     closeTimer = window.setTimeout(() => {
+      closeTimer = 0;
       if (!isPinned()) tocEl.classList.remove("is-open");
-    }, 150);
+    }, 220);
   });
 
   pinBtn?.addEventListener("click", (e) => {
@@ -2727,19 +2746,33 @@ function attachPaneMiniToc(paneEl) {
     const nextPinned = !kbState.pinnedOutlinePanes.has(paneId);
     if (nextPinned) {
       kbState.pinnedOutlinePanes.add(paneId);
+      clearTimeout(openTimer);
       clearTimeout(closeTimer);
-      tocEl.classList.add("is-open");
-      clearTimeout(dockAnimTimer);
-      tocEl.classList.add("is-docking");
-      dockAnimTimer = window.setTimeout(() => {
-        tocEl.classList.remove("is-docking");
-      }, 300);
+      clearTimeout(unpinCooldownTimer);
+      openTimer = 0;
+      closeTimer = 0;
+      unpinCooldownTimer = 0;
+      suppressHoverUntilLeave = false;
+      suppressUntilTs = 0;
+      tocEl.classList.add("is-open", "is-pinned");
+      syncPinBtnUi(true);
     } else {
       kbState.pinnedOutlinePanes.delete(paneId);
-      tocEl.classList.remove("is-docking");
+      clearTimeout(openTimer);
+      clearTimeout(closeTimer);
+      clearTimeout(unpinCooldownTimer);
+      openTimer = 0;
+      closeTimer = 0;
+      suppressHoverUntilLeave = true;
+      suppressUntilTs = performance.now() + 450;
+      tocEl.classList.remove("is-pinned", "is-open");
+      syncPinBtnUi(false);
+      unpinCooldownTimer = window.setTimeout(() => {
+        unpinCooldownTimer = 0;
+        if (!tocEl.isConnected) return;
+        if (!tocEl.matches(":hover")) suppressHoverUntilLeave = false;
+      }, 450);
     }
-    tocEl.classList.toggle("is-pinned", nextPinned);
-    syncPinBtnUi(nextPinned);
   });
 
   jumpBtns.forEach((btn) => {
@@ -2913,10 +2946,10 @@ function renderKbSidebarInner(activeKbFinal) {
   return `<div class="kb-focus-header">
       <button type="button" class="kb-back-home-btn" data-kb-back-home title="返回知识库首页">← 知识库</button>
       <span class="kb-focus-sep">/</span>
-      <button type="button" class="kb-header-kb-link" data-kb-open="${esc(kbId)}" title="${esc(activeKbFinal?.title || "未命名知识库")}">
+      <div class="kb-header-kb-link" title="${esc(activeKbFinal?.title || "未命名知识库")}">
         ${renderPageIconHtml(activeKbFinal, { size: 14, fallback: "▤", className: "kb-header-kb-icon" })}
         <span class="kb-header-kb-name">${esc(activeKbFinal?.title || "未命名知识库")}</span>
-      </button>
+      </div>
       <button type="button" class="kb-focus-collapse-btn" data-kb-collapse-sidebar title="收起目录 (Cmd/Ctrl+\\)" aria-label="收起目录">◧</button>
     </div>
     <div class="kb-side-top">
@@ -6313,21 +6346,45 @@ export function bindKnowledgeWorkspace() {
       tabTooltipTimer = window.setTimeout(() => {
         tabTooltipTimer = 0;
         if (!tabEl.isConnected) return;
+        tabTooltip.classList.remove("is-single-line", "is-two-line", "is-measuring-single");
+        tabTooltip.style.visibility = "hidden";
+        tabTooltip.style.left = "-9999px";
+        tabTooltip.style.top = "-9999px";
+
         if (tabPage) {
-          const pathHtml = ancestors.length
-            ? `<div class="kb-tab-tooltip-path">${ancestors.map((seg) => `<span class="kb-tab-tooltip-seg">${esc(seg)}</span><span class="kb-tab-tooltip-sep" aria-hidden="true">/</span>`).join("")}</div>`
+          const inlineAncestorsHtml = ancestors.length
+            ? ancestors.map((seg) => `<span class="kb-tab-tooltip-seg">${esc(seg)}</span><span class="kb-tab-tooltip-sep" aria-hidden="true">/</span>`).join("")
             : "";
-          tabTooltip.innerHTML = `${pathHtml}<div class="kb-tab-tooltip-title">${esc(title)}</div>`;
+          tabTooltip.classList.add("is-measuring-single");
+          tabTooltip.innerHTML = `<div class="kb-tab-tooltip-inline">${inlineAncestorsHtml}<span class="kb-tab-tooltip-title">${esc(title)}</span></div>`;
+          tabTooltip.hidden = false;
+
+          const maxSingleWidth = Math.min(290, window.innerWidth - 24);
+          const singleWidth = tabTooltip.getBoundingClientRect().width;
+          tabTooltip.classList.remove("is-measuring-single");
+
+          if (singleWidth <= maxSingleWidth) {
+            tabTooltip.classList.add("is-single-line");
+          } else {
+            tabTooltip.classList.add("is-two-line");
+            const twoLinePathHtml = ancestors.length
+              ? `<div class="kb-tab-tooltip-path">${ancestors.map((seg) => `<span class="kb-tab-tooltip-seg">${esc(seg)}</span>`).join('<span class="kb-tab-tooltip-sep" aria-hidden="true">/</span>')}</div>`
+              : "";
+            tabTooltip.innerHTML = `${twoLinePathHtml}<div class="kb-tab-tooltip-title">${esc(title)}</div>`;
+          }
         } else {
-          tabTooltip.innerHTML = `<div class="kb-tab-tooltip-title">${esc(fallbackText)}</div>`;
+          tabTooltip.classList.add("is-single-line");
+          tabTooltip.innerHTML = `<div class="kb-tab-tooltip-inline"><span class="kb-tab-tooltip-title">${esc(fallbackText)}</span></div>`;
+          tabTooltip.hidden = false;
         }
-        tabTooltip.hidden = false;
+
         const rect = tabEl.getBoundingClientRect();
         const tipRect = tabTooltip.getBoundingClientRect();
         const left = Math.max(12, Math.min(window.innerWidth - tipRect.width - 12, rect.left));
         const top = Math.min(window.innerHeight - tipRect.height - 8, rect.bottom + 6);
         tabTooltip.style.left = `${Math.round(left)}px`;
         tabTooltip.style.top = `${Math.round(top)}px`;
+        tabTooltip.style.visibility = "";
       }, 270);
     });
     tabEl.addEventListener("mouseleave", hideTabTooltip);
