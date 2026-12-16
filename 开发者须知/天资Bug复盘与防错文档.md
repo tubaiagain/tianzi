@@ -56,6 +56,7 @@
 | 29 | 在单库聚焦模式下移向左上角点击「← 知识库」时易误触最左侧空间抽屉弹出遮挡或偶发卡死不收起 | **热区下移 `top: 38px` 避开顶栏、限宽 `7px` 并加 `200ms` 触发延迟；抽屉展开时绑定全局 `mousemove`（`clientX > 抽屉宽 + 24px` 立即收起）及 `window.blur` / `mouseleave` 强收兜底** |
 | 30 | 多开分屏（尤其跨知识库分屏）下点击非激活面板右上角功能按钮时，第 1 次仅激活分屏，第 2 次才响应功能 | **分离焦点切换与 DOM 重建：`setActivePane()` 严禁调用 `kbCtx.render()` 重建分屏/顶栏，跨库时仅局部刷新同级 `#kb-sidebar`；顶栏 5 按钮显式绑定所属 `paneId` 与 `docId`** |
 | 31 | 窄分屏下大纲刻度线贴靠宽表格右边框、分屏可被无限拖窄、极窄屏正文右半截消失及 Tab 栏左右按钮挤压/下拉菜单被大纲遮挡 | **统一 `KB_MIN_PANE_WIDTH = 300` 约束 + `.kb-canvas-scroll` 右侧安全走廊与刻度线 `right: 14px`（`14/10/7/5px`）+ 全链路 `min-width: 0` 与表格独立横向滚动 + `.kb-tabbar` 严格 Flex 隔离（`z-index: 15`）及 `@container kbpane (< 380px)` 折叠次要按钮** |
+| 32 | 斜杠菜单原子组件标题竖排挤压且靠近视口底部被裁切、金字塔切换配色后梯形层仍显示默认绿、组件悬浮条遮挡标题 | **将 `.kb-float-item span` 收窄为直接子图标选择器 `> span:first-child` 并放宽 `.kb-slash-menu` 最小宽 `252px` 且在 `positionAnchoredMenu` 中增加底部空间不足向上翻转；金字塔梯形层直接继承父容器 `theme` 并随容器改色同步刷新未覆盖子节点；`.kb-atom-quickbar` 统一改用 `bottom: calc(100% + 6px)` 置于组件上方** |
 
 ### 2. 根本原因分析与防错规范
 

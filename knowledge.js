@@ -27,6 +27,24 @@ import {
   openCardEditorPopover
 } from "./kb-cards.js?v=kb-read-mode-1";
 import {
+  ATOM_THEMES,
+  ATOM_THEME_KEYS,
+  ATOM_COMPONENTS,
+  ATOM_TOOL_SVGS,
+  normalizeAtomTheme,
+  isAllowedLowSatColor,
+  createAtomContainerData,
+  createAtomCardData,
+  createAtomFlowData,
+  createAtomBarData,
+  isAtomBlockType,
+  cloneAtomBlockDeep,
+  atomBlockToPlainText,
+  atomBlockToMarkdown,
+  getContainerNestingDepth,
+  renderAtomBlockMarkup
+} from "./kb-atoms.js?v=kb-atoms-2";
+import {
   extractPastedLinkData,
   extractDomain,
   deriveSiteNameFromDomain,
@@ -52,11 +70,17 @@ const KB_GROUP_COLLAPSED_KEY = "tianzi.kb-group-collapsed.v1";
 const KB_SORT_MODE_KEY = "tianzi.kb-sort-mode.v1";
 const KB_VIEW_MODE_KEY = "tianzi.kb-view-mode.v1";
 const KB_RECENT_MODE_KEY = "tianzi.kb-recent-mode.v1";
+const KB_ATOM_DEFAULT_THEME_KEY = "tianzi.kb-atom-theme.v1";
 const KB_MIN_PANE_WIDTH = 300;
 const KB_MIN_PANE_HEIGHT = 180;
 const KB_SPLIT_RESIZER_SIZE = 6;
 
 const KB_SLASH_COMMANDS = [
+  { type: "atomContainer", icon: "▤", label: "容器 (Container)", keywords: "container rongqi 容器 骨架 网格 金字塔", atom: true },
+  { type: "atomCard", icon: "▢", label: "元卡片 (Atomic Card)", keywords: "atom card kapian 元卡片 概念 卡片", atom: true },
+  { type: "atomFlow", icon: "↓", label: "连接开关 (Flow Connector)", keywords: "flow connector lianjie 连接开关 箭头 流程 闭环", atom: true },
+  { type: "table", icon: "▦", label: "数据表格 (Table Block)", keywords: "table biaoge 数据表格 表格 对照", atom: true },
+  { type: "atomBar", icon: "▬", label: "比例条 (Proportion Bar)", keywords: "proportion bar bili 比例条 占比 容量", atom: true },
   { type: "paragraph", icon: "T", label: "正文段落", keywords: "text paragraph zhengwen wenben p", compact: true },
   { type: "h1", icon: "H1", label: "一级标题", keywords: "h1 heading1 biaoti1 一级标题", compact: true },
   { type: "h2", icon: "H2", label: "二级标题", keywords: "h2 heading2 biaoti2 二级标题", compact: true },
@@ -71,7 +95,6 @@ const KB_SLASH_COMMANDS = [
   { type: "card:info", icon: "📋", label: "信息卡", keywords: "card info callout note article xinxika 信息卡 提示 便签 图文", compact: true },
   { type: "quote", icon: "❝", label: "引用块", keywords: "quote yinyong", compact: true },
   { type: "toggle", icon: "▸", label: "折叠列表", keywords: "toggle collapse zhedie shouqi" },
-  { type: "table", icon: "▦", label: "轻量表格", keywords: "table biaoge" },
   { type: "image", icon: "🖼", label: "图片", keywords: "image img tupian" },
   { type: "divider", icon: "―", label: "分割线", keywords: "divider hr line fengexian" },
   { type: "card:cover", icon: "🖼", label: "封面卡 (CoverCard)", keywords: "card cover fengmian kapian" },
@@ -121,6 +144,10 @@ const kbState = {
   selectedPages: new Set(),
   lastSelectedPageId: "",
   selectedCardId: "",
+  selectedAtomId: "",
+  atomDefaultTheme: normalizeAtomTheme(localStorage.getItem(KB_ATOM_DEFAULT_THEME_KEY) || "theme-green"),
+  atomToolbarOpen: false,
+  atomToolbarPaneId: "",
   internalClipboard: null, // { html, text, ts } Edge/浏览器剪贴板兜底
   trashTab: "docs", // "docs" | "kbs"
   trashSearch: "",
@@ -596,10 +623,28 @@ function openPageInPane(pageId, { paneId = kbState.activePaneId, newTab = false,
   });
 }
 
+function syncAtomToolbarActivePaneUi() {
+  document.querySelectorAll("[data-kb-atom-rail]").forEach((rail) => {
+    const railPaneId = rail.dataset.kbAtomRail || "";
+    const isExpanded = Boolean(kbState.atomToolbarOpen && kbState.atomToolbarPaneId === railPaneId && railPaneId === kbState.activePaneId);
+    const trigger = rail.querySelector("[data-kb-atom-rail-expand]");
+    const capsule = rail.querySelector("[data-kb-atom-rail-capsule]");
+    const narrowMenu = rail.querySelector("[data-kb-atom-narrow-menu]");
+    if (trigger) trigger.hidden = isExpanded;
+    if (capsule) capsule.hidden = !isExpanded;
+    if (narrowMenu && railPaneId !== kbState.activePaneId) narrowMenu.hidden = true;
+  });
+}
+
 function setActivePane(paneId) {
   const pane = findPane(paneId);
   if (!pane) return;
+  const paneChanged = kbState.activePaneId !== pane.id;
   kbState.activePaneId = pane.id;
+  if (paneChanged && kbState.atomToolbarPaneId && kbState.atomToolbarPaneId !== pane.id) {
+    kbState.atomToolbarOpen = false;
+    kbState.atomToolbarPaneId = "";
+  }
   if (pane.activeTabId) {
     kbState.activePageId = pane.activeTabId;
     kbState.showHome = false;
@@ -614,6 +659,7 @@ function setActivePane(paneId) {
   document.querySelectorAll(".kb-pane").forEach((el) => {
     el.classList.toggle("is-active-pane", el.dataset.kbPane === pane.id && Boolean(el.dataset.kbPageId));
   });
+  syncAtomToolbarActivePaneUi();
   if (kbChanged) {
     // 仅轻量化刷新左侧同级目录栏，绝不销毁/重建右侧分屏及顶栏按钮 DOM
     rerenderKbSidebarOnly();
@@ -642,6 +688,11 @@ function esc(value = "") {
 }
 
 function createBlock(type = "paragraph", extra = {}) {
+  const defaultTheme = normalizeAtomTheme(extra.theme || kbState.atomDefaultTheme || "theme-green");
+  if (type === "atomContainer") return createAtomContainerData({ ...extra, theme: defaultTheme });
+  if (type === "atomCard") return createAtomCardData({ ...extra, theme: defaultTheme });
+  if (type === "atomFlow") return createAtomFlowData({ ...extra, theme: defaultTheme });
+  if (type === "atomBar") return createAtomBarData({ ...extra, theme: defaultTheme });
   return {
     id: crypto.randomUUID(),
     type,
@@ -651,7 +702,7 @@ function createBlock(type = "paragraph", extra = {}) {
     open: true,
     emoji: "💡",
     lang: "text",
-    rows: [["列 1", "列 2"], ["", ""]],
+    rows: [["维度", "方案 A", "方案 B"], ["要点", "", ""]],
     url: "",
     indent: 0,
     ...extra
@@ -691,6 +742,7 @@ export function blocksToPlainText(blocks = []) {
     if (block.type === "image") return block.text || "[图片]";
     if (block.type === "card") return cardText(block);
     if (block.type === "cardRow") return (block.columns || []).map(cardText).filter(Boolean).join("\n");
+    if (isAtomBlockType(block.type)) return atomBlockToPlainText(block);
     return stripHtmlText(block.html || block.text || "");
   }).filter(Boolean).join("\n");
 }
@@ -2460,6 +2512,7 @@ function findEnclosingHeadingIdx(blocks, idx) {
 }
 
 function cloneBlockDeep(block) {
+  if (isAtomBlockType(block?.type)) return cloneAtomBlockDeep(block);
   const copy = JSON.parse(JSON.stringify(block || {}));
   copy.id = crypto.randomUUID();
   return copy;
@@ -2473,6 +2526,7 @@ function cloneBlockSubtree(blocks, idx) {
 function blocksToMarkdown(blocksSlice = []) {
   return blocksSlice.map((b) => {
     const pad = "  ".repeat(Math.max(0, b.indent || 0));
+    if (isAtomBlockType(b.type)) return atomBlockToMarkdown(b, pad);
     const txt = (b.text || stripHtmlText(b.html || "") || "").trim();
     if (b.type === "h1") return `# ${txt}`;
     if (b.type === "h2") return `## ${txt}`;
@@ -2580,7 +2634,12 @@ function renderBlockMarkup(block, index, blocks, hiddenCount = 0) {
   const isReadMode = Boolean(kbState.readMode);
   const editableAttr = isReadMode ? "false" : "true";
   let body = "";
-  if (block.type === "card" || block.type === "cardRow" || block.type === "callout") {
+  if (isAtomBlockType(block.type)) {
+    body = renderAtomBlockMarkup(block, {
+      readMode: isReadMode,
+      selectedAtomId: kbState.selectedAtomId
+    });
+  } else if (block.type === "card" || block.type === "cardRow" || block.type === "callout") {
     const cardBlock = block.type === "callout"
       ? { ...createCardData("info", { id: block.id, icon: block.emoji || "💡", showIcon: true, showTitle: false, bodyHtml: block.html || "", summary: block.text || "" }), type: "card" }
       : block;
@@ -2928,6 +2987,35 @@ function renderCoverBannerMarkup(page) {
   </div>`;
 }
 
+function renderAtomRailMarkup(paneId = "") {
+  if (kbState.readMode) return "";
+  const isOpen = Boolean(kbState.atomToolbarOpen && kbState.atomToolbarPaneId === paneId && paneId === kbState.activePaneId);
+  const activeTheme = normalizeAtomTheme(kbState.atomDefaultTheme || "theme-green");
+  const dotsHtml = ATOM_THEME_KEYS.map((key) => {
+    const t = ATOM_THEMES[key];
+    return `<button type="button" class="kb-atom-theme-dot${activeTheme === key ? " is-active" : ""}" data-kb-atom-default-theme="${key}" style="--dot-accent:${t.accent};--dot-bg:${t.bg};--dot-border:${t.border}" title="默认配色：${esc(t.label)}" aria-label="默认配色：${esc(t.label)}"></button>`;
+  }).join("");
+  const toolsHtml = ATOM_COMPONENTS.map((comp) => `<button type="button" class="kb-atom-rail-btn" draggable="true" data-kb-atom-tool="${esc(comp.type)}" title="${esc(comp.label)}：${esc(comp.desc)}" aria-label="${esc(comp.label)}">${ATOM_TOOL_SVGS[comp.type] || ""}</button>`).join("");
+  const narrowItemsHtml = ATOM_COMPONENTS.map((comp) => `<button type="button" class="kb-atom-narrow-item" data-kb-atom-tool-click="${esc(comp.type)}"><span class="kb-slash-atom-ico">${ATOM_TOOL_SVGS[comp.type] || ""}</span><span>${esc(comp.label)}</span></button>`).join("");
+
+  return `<div class="kb-atom-gutter-track" data-kb-atom-rail="${esc(paneId)}" contenteditable="false">
+    <div class="kb-atom-rail-sticky">
+      <button type="button" class="kb-atom-rail-trigger" data-kb-atom-rail-expand="${esc(paneId)}" title="展开原子组件工具栏" aria-label="展开原子组件工具栏"${isOpen ? " hidden" : ""}>＋</button>
+      <div class="kb-atom-rail-capsule" data-kb-atom-rail-capsule="${esc(paneId)}"${isOpen ? "" : " hidden"}>
+        <div class="kb-atom-rail-tools">${toolsHtml}</div>
+        <div class="kb-atom-rail-sep"></div>
+        <div class="kb-atom-rail-colors" role="group" aria-label="默认配色">${dotsHtml}</div>
+        <div class="kb-atom-rail-sep"></div>
+        <button type="button" class="kb-atom-rail-collapse" data-kb-atom-rail-collapse="${esc(paneId)}" title="收起工具栏" aria-label="收起工具栏">&laquo;</button>
+      </div>
+      <div class="kb-atom-narrow-popover" data-kb-atom-narrow-menu="${esc(paneId)}" hidden>
+        ${narrowItemsHtml}
+        <div class="kb-atom-narrow-colors">${dotsHtml}</div>
+      </div>
+    </div>
+  </div>`;
+}
+
 function renderEditor(page, pane, totalPanes = 1) {
   const blocks = ensureKnowledgeBlocks(page);
   const fontClass = `kb-font-${page.data?.font || "sans"}`;
@@ -2943,6 +3031,7 @@ function renderEditor(page, pane, totalPanes = 1) {
     <div class="kb-canvas-scroll">
       ${renderCoverBannerMarkup(page)}
       <div class="kb-canvas-inner">
+        ${renderAtomRailMarkup(pane?.id || "")}
         <div class="kb-page-header">
           <div class="kb-header-hover-tools">
             <button type="button" data-kb-cycle-emoji="${esc(page.id)}">添加/切换图标</button>
@@ -3930,11 +4019,21 @@ function positionAnchoredMenu(menu, anchorEl, offsetX = 0) {
   if (!canvas || !anchorEl) return;
   const canvasRect = canvas.getBoundingClientRect();
   const rect = anchorEl.getBoundingClientRect();
-  const maxLeft = Math.max(12, canvas.clientWidth - 220);
+  const menuW = Math.max(220, menu.offsetWidth || 260);
+  const maxLeft = Math.max(12, canvas.clientWidth - menuW - 12);
   const left = Math.max(12, Math.min(maxLeft, rect.left - canvasRect.left + offsetX));
-  const top = rect.bottom - canvasRect.top + canvas.scrollTop + 4;
+  let top = rect.bottom - canvasRect.top + canvas.scrollTop + 4;
   menu.style.left = `${left}px`;
   menu.style.top = `${top}px`;
+  const menuH = menu.offsetHeight || 0;
+  if (menuH > 0) {
+    const spaceBelow = canvasRect.bottom - rect.bottom - 12;
+    const spaceAbove = rect.top - canvasRect.top - 12;
+    if (spaceBelow < menuH && spaceAbove > spaceBelow) {
+      top = Math.max(8, rect.top - canvasRect.top + canvas.scrollTop - menuH - 4);
+      menu.style.top = `${top}px`;
+    }
+  }
 }
 
 function renderCompactBlockPalette({ activeType = "", attr = "data-kb-bact", prefix = "type:" } = {}) {
@@ -3975,17 +4074,29 @@ function renderSlashMenu(blockId, paneEl = null) {
   kbState.slash.activeIndex = Math.min(kbState.slash.activeIndex, matches.length - 1);
   const blockEl = scope.querySelector(`[data-kb-block="${CSS.escape(blockId)}"] .kb-block-content`);
   positionAnchoredMenu(menu, blockEl, 0);
+  const renderSlashItem = (cmd, idx) => {
+    const isAtom = Boolean(cmd.atom);
+    const atomMeta = isAtom ? ATOM_COMPONENTS.find((a) => a.type === cmd.type) : null;
+    const iconHtml = isAtom && ATOM_TOOL_SVGS[cmd.type]
+      ? `<span class="kb-slash-atom-ico">${ATOM_TOOL_SVGS[cmd.type]}</span>`
+      : `<span>${esc(cmd.icon)}</span>`;
+    if (isAtom && atomMeta) {
+      return `<button type="button" class="kb-float-item kb-slash-atom-item${idx === kbState.slash.activeIndex ? " active" : ""}" data-kb-slash-pick="${cmd.type}">${iconHtml}<span class="kb-slash-atom-meta"><b>${esc(atomMeta.label)}</b><small>${esc(atomMeta.desc)}</small></span></button>`;
+    }
+    return `<button type="button" class="kb-float-item${idx === kbState.slash.activeIndex ? " active" : ""}" data-kb-slash-pick="${cmd.type}">${iconHtml}<b>${esc(cmd.label)}</b></button>`;
+  };
   if (!q) {
-    const rest = matches.filter((cmd) => !cmd.compact);
-    menu.innerHTML = renderCompactBlockPalette({ attr: "data-kb-slash-pick", prefix: "" })
-      + (rest.length ? `<div class="kb-menu-label">更多块与卡片</div>` + rest.map((cmd) => {
-        const idx = matches.indexOf(cmd);
-        return `<button type="button" class="kb-float-item${idx === kbState.slash.activeIndex ? " active" : ""}" data-kb-slash-pick="${cmd.type}"><span>${esc(cmd.icon)}</span><b>${esc(cmd.label)}</b></button>`;
-      }).join("") : "");
+    const atoms = matches.filter((cmd) => cmd.atom);
+    const rest = matches.filter((cmd) => !cmd.compact && !cmd.atom);
+    menu.innerHTML = `<div class="kb-menu-label">原子组件</div><div class="kb-slash-atom-list">${atoms.map((cmd) => renderSlashItem(cmd, matches.indexOf(cmd))).join("")}</div>`
+      + renderCompactBlockPalette({ attr: "data-kb-slash-pick", prefix: "" })
+      + (rest.length ? `<div class="kb-menu-label">更多块与卡片</div>` + rest.map((cmd) => renderSlashItem(cmd, matches.indexOf(cmd))).join("") : "");
   } else {
-    menu.innerHTML = matches.map((cmd, idx) => `<button type="button" class="kb-float-item${idx === kbState.slash.activeIndex ? " active" : ""}" data-kb-slash-pick="${cmd.type}"><span>${esc(cmd.icon)}</span><b>${esc(cmd.label)}</b></button>`).join("");
+    menu.innerHTML = matches.map((cmd, idx) => renderSlashItem(cmd, idx)).join("");
   }
   menu.hidden = false;
+  positionAnchoredMenu(menu, blockEl, 0);
+  menu.querySelector(".kb-float-item.active")?.scrollIntoView?.({ block: "nearest" });
   menu.querySelectorAll("[data-kb-slash-pick]").forEach((btn) => {
     btn.addEventListener("mousedown", (e) => { e.preventDefault(); applySlashCommand(btn.dataset.kbSlashPick, scope); });
   });
@@ -4003,17 +4114,29 @@ function applySlashCommand(type, paneEl = null) {
     const style = type.slice(5) || "cover";
     const cardObj = createCardData(style, { id: block.id });
     Object.assign(block, cardObj, { type: "card" });
+    block.html = "";
+    block.text = "";
+  } else if (isAtomBlockType(type)) {
+    const atomObj = createBlock(type, { id: block.id });
+    Object.assign(block, atomObj);
+    kbState.selectedAtomId = block.id;
   } else {
     block.type = type;
+    block.html = "";
+    block.text = "";
+    if (type === "table") block.rows = [["维度", "方案 A", "方案 B"], ["要点", "", ""]];
   }
-  block.html = "";
-  block.text = "";
   kbState.slash = null;
   const menu = scope?.querySelector(".kb-slash-menu");
   if (menu) menu.hidden = true;
   savePage(page);
   rerenderBlocksOnly(page);
-  if (!type.startsWith("card:")) focusBlockElement(block.id, true, scope);
+  if (isAtomBlockType(type)) {
+    const titleEl = scope?.querySelector(`[data-kb-atom-target="${CSS.escape(block.id)}"][data-kb-atom-field="title"]`);
+    titleEl?.focus?.();
+  } else if (!type.startsWith("card:")) {
+    focusBlockElement(block.id, true, scope);
+  }
 }
 
 function renderLinkMenu(blockId, paneEl = null) {
@@ -5115,6 +5238,15 @@ export function bindKnowledgeWorkspace() {
           kbState.selectedCardId = "";
           document.querySelectorAll(".kb-card-unit.is-selected").forEach((el) => el.classList.remove("is-selected"));
         }
+      }
+      if (!event.target.closest("[data-kb-atom-id]") && !event.target.closest("[data-kb-atom-rail]")) {
+        if (kbState.selectedAtomId) {
+          kbState.selectedAtomId = "";
+          document.querySelectorAll("[data-kb-atom-id].is-selected").forEach((el) => el.classList.remove("is-selected"));
+        }
+      }
+      if (!event.target.closest("[data-kb-atom-rail]")) {
+        document.querySelectorAll("[data-kb-atom-narrow-menu]").forEach((m) => { m.hidden = true; });
       }
       if (!event.target.closest(".kb-page-menu-wrap")) { document.querySelectorAll(".kb-page-menu").forEach((m) => { m.hidden = true; }); }
     });
@@ -7235,6 +7367,7 @@ function openCoverPicker(page, anchorEl) {
     }));
 
     attachBlocksRuntime(paneEl, page, blocks);
+    attachAtomToolbarRuntime(paneEl, page, blocks);
     attachPaneMiniToc(paneEl);
   });
 
@@ -8647,6 +8780,13 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
       workspace.dataset.kbDraggedEnd = "";
     });
     row.addEventListener("dragover", (e) => {
+      const draggedTool = workspace.dataset.kbDraggedAtomTool || "";
+      const draggedAtomId = workspace.dataset.kbDraggedAtomId || "";
+      if (draggedTool || draggedAtomId) {
+        e.preventDefault();
+        row.classList.add("kb-block-drop-target");
+        return;
+      }
       const draggedId = workspace.dataset.kbDraggedBlock || "";
       if (!draggedId) return;
       const fromStart = Number(workspace.dataset.kbDraggedStart ?? -1);
@@ -8678,6 +8818,19 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
     row.addEventListener("dragleave", () => row.classList.remove("kb-block-drop-target", "kb-block-drop-inside", "kb-block-drop-col-left", "kb-block-drop-col-right"));
     row.addEventListener("drop", (e) => {
       e.preventDefault();
+      const draggedTool = workspace.dataset.kbDraggedAtomTool || "";
+      if (draggedTool) {
+        row.classList.remove("kb-block-drop-target", "kb-block-drop-inside", "kb-block-drop-col-left", "kb-block-drop-col-right");
+        workspace.dataset.kbDraggedAtomTool = "";
+        const targetIdx = blocks.findIndex((b) => b.id === row.dataset.kbBlock);
+        const targetBlock = blocks[targetIdx];
+        if (targetBlock?.type === "atomContainer" && (draggedTool === "atomCard" || draggedTool === "atomContainer" || draggedTool === "atomFlow")) {
+          insertAtomComponent(page, blocks, draggedTool, workspace, { targetContainerId: targetBlock.id });
+        } else {
+          insertAtomComponent(page, blocks, draggedTool, workspace, { insertIndex: Math.max(0, targetIdx) });
+        }
+        return;
+      }
       const dropLeft = row.classList.contains("kb-block-drop-col-left");
       const dropRight = row.classList.contains("kb-block-drop-col-right");
       const nestInside = row.classList.contains("kb-block-drop-inside");
@@ -8731,6 +8884,593 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
       savePage(page);
       rerenderBlocksOnly(page);
     });
+  });
+
+  bindAtomBlocksScope(root, page, blocks, workspace);
+}
+
+function findAtomNode(blocks, targetId, parentContainer = null, depth = 0) {
+  if (!Array.isArray(blocks) || !targetId) return null;
+  for (let i = 0; i < blocks.length; i += 1) {
+    const node = blocks[i];
+    if (!node) continue;
+    if (node.id === targetId) {
+      return { node, parentContainer, list: blocks, index: i, depth };
+    }
+    if (node.type === "atomContainer" && Array.isArray(node.children)) {
+      const hit = findAtomNode(node.children, targetId, node, depth + 1);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+function insertAtomComponent(page, blocks, type, paneEl = null, { targetContainerId = "", insertIndex = -1 } = {}) {
+  if (!page || !Array.isArray(blocks) || !type) return;
+  const theme = normalizeAtomTheme(kbState.atomDefaultTheme || "theme-green");
+
+  if (targetContainerId) {
+    const loc = findAtomNode(blocks, targetContainerId);
+    if (loc?.node?.type === "atomContainer") {
+      if (type === "atomFlow") {
+        pushUndoSnapshot(page);
+        loc.node.flowEnabled = !loc.node.flowEnabled;
+        kbState.selectedAtomId = loc.node.id;
+        savePage(page, { immediate: true });
+        rerenderBlocksOnly(page);
+        return;
+      }
+      if (type === "atomContainer") {
+        if (loc.depth >= 1) {
+          kbCtx.showToast("容器最多允许嵌套 2 层");
+          return;
+        }
+        pushUndoSnapshot(page);
+        const childContainer = createBlock("atomContainer", { theme, children: [createBlock("atomCard", { theme })] });
+        if (!Array.isArray(loc.node.children)) loc.node.children = [];
+        loc.node.children.push(childContainer);
+        kbState.selectedAtomId = childContainer.id;
+        savePage(page, { immediate: true });
+        rerenderBlocksOnly(page);
+        return;
+      }
+      if (type === "atomCard") {
+        pushUndoSnapshot(page);
+        const childCard = createBlock("atomCard", { theme });
+        if (!Array.isArray(loc.node.children)) loc.node.children = [];
+        loc.node.children.push(childCard);
+        kbState.selectedAtomId = childCard.id;
+        savePage(page, { immediate: true });
+        rerenderBlocksOnly(page);
+        return;
+      }
+    }
+  }
+
+  // Click-to-insert context awareness when a container is selected
+  if (!targetContainerId && insertIndex < 0 && kbState.selectedAtomId) {
+    const selLoc = findAtomNode(blocks, kbState.selectedAtomId);
+    const activeContainer = selLoc?.node?.type === "atomContainer"
+      ? selLoc
+      : (selLoc?.parentContainer ? findAtomNode(blocks, selLoc.parentContainer.id) : null);
+    if (activeContainer?.node?.type === "atomContainer") {
+      if (type === "atomCard") {
+        insertAtomComponent(page, blocks, "atomCard", paneEl, { targetContainerId: activeContainer.node.id });
+        return;
+      }
+      if (type === "atomFlow") {
+        insertAtomComponent(page, blocks, "atomFlow", paneEl, { targetContainerId: activeContainer.node.id });
+        return;
+      }
+    }
+  }
+
+  pushUndoSnapshot(page);
+  const newBlock = createBlock(type, { theme });
+  if (type === "table") newBlock.rows = [["维度", "方案 A", "方案 B"], ["要点", "", ""]];
+  let at = insertIndex;
+  if (at < 0) {
+    const activeBlockEl = document.activeElement?.closest?.("[data-kb-block]");
+    if (activeBlockEl) {
+      const idx = blocks.findIndex((b) => b.id === activeBlockEl.dataset.kbBlock);
+      if (idx >= 0) at = idx + 1;
+    }
+  }
+  if (at < 0 && kbState.selectedAtomId) {
+    const selLoc = findAtomNode(blocks, kbState.selectedAtomId);
+    if (selLoc) {
+      const rootBlockId = selLoc.parentContainer ? selLoc.parentContainer.id : selLoc.node.id;
+      const idx = blocks.findIndex((b) => b.id === rootBlockId);
+      if (idx >= 0) at = idx + 1;
+    }
+  }
+  if (at < 0 || at > blocks.length) at = blocks.length;
+  blocks.splice(at, 0, newBlock);
+  if (isAtomBlockType(type)) kbState.selectedAtomId = newBlock.id;
+  savePage(page, { immediate: true });
+  rerenderBlocksOnly(page);
+  if (isAtomBlockType(type)) {
+    const scope = paneEl || getActivePaneEl() || document;
+    const titleEl = scope.querySelector(`[data-kb-atom-target="${CSS.escape(newBlock.id)}"][data-kb-atom-field="title"]`);
+    titleEl?.focus?.({ preventScroll: true });
+  }
+}
+
+function bindAtomBlocksScope(root, page, blocks, workspace) {
+  const selectAtomInDom = (atomId) => {
+    kbState.selectedAtomId = atomId;
+    document.querySelectorAll("[data-kb-atom-id].is-selected").forEach((el) => {
+      if (el.dataset.kbAtomId !== atomId) el.classList.remove("is-selected");
+    });
+    root.querySelectorAll(`[data-kb-atom-id="${CSS.escape(atomId)}"]`).forEach((el) => el.classList.add("is-selected"));
+  };
+
+  root.querySelectorAll("[data-kb-atom-id]").forEach((el) => {
+    el.addEventListener("pointerdown", (e) => {
+      if (kbState.readMode) return;
+      e.stopPropagation();
+      selectAtomInDom(el.dataset.kbAtomId);
+    });
+  });
+
+  root.querySelectorAll("[data-kb-atom-theme-pick]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const loc = findAtomNode(blocks, btn.dataset.kbAtomThemePick);
+      if (!loc) return;
+      pushUndoSnapshot(page);
+      const oldTheme = normalizeAtomTheme(loc.node.theme || "theme-green");
+      const nextTheme = normalizeAtomTheme(btn.dataset.theme);
+      loc.node.theme = nextTheme;
+      if (loc.node.type === "atomContainer" && Array.isArray(loc.node.children)) {
+        loc.node.children.forEach((child) => {
+          if (child && (!child.theme || normalizeAtomTheme(child.theme) === oldTheme)) {
+            child.theme = nextTheme;
+          }
+        });
+      }
+      kbState.selectedAtomId = loc.node.id;
+      savePage(page, { immediate: true });
+      rerenderBlocksOnly(page);
+    });
+  });
+
+  root.querySelectorAll("[data-kb-atom-field]").forEach((ed) => {
+    const targetId = ed.dataset.kbAtomTarget;
+    const field = ed.dataset.kbAtomField;
+    const isMultiline = field === "body";
+    ed.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter" && !isMultiline && !e.isComposing) {
+        e.preventDefault();
+        if (field === "title") {
+          const cardEl = ed.closest(".kb-atom-card, .kb-pyramid-trap-wrap");
+          const bodyEd = cardEl?.querySelector('[data-kb-atom-field="body"]');
+          if (bodyEd && !bodyEd.classList.contains("is-collapsed")) {
+            bodyEd.focus();
+            return;
+          }
+        }
+        ed.blur();
+      }
+    });
+    ed.addEventListener("input", (e) => {
+      e.stopPropagation();
+      const loc = findAtomNode(blocks, targetId);
+      if (!loc) return;
+      const val = (ed.textContent || "").replace(/\u200B/g, "");
+      loc.node[field] = val;
+      if (ed.classList.contains("kb-atom-badge") || ed.classList.contains("kb-atom-container-tag") || ed.classList.contains("kb-atom-container-foot") || ed.classList.contains("kb-atom-flow-label")) {
+        ed.classList.toggle("is-empty", !val.trim());
+      }
+      if (ed.closest(".kb-pyramid-note")) {
+        ed.closest(".kb-pyramid-note").classList.toggle("is-empty", !val.trim());
+      }
+      savePage(page);
+    });
+    ed.addEventListener("blur", () => {
+      const loc = findAtomNode(blocks, targetId);
+      if (!loc) return;
+      if (loc.node.type === "atomCard" && (field === "title" || field === "body")) {
+        const titleTrim = String(loc.node.title || "").trim();
+        const bodyTrim = String(loc.node.body || "").trim();
+        const cardEl = ed.closest(".kb-atom-card, .kb-pyramid-trap-wrap");
+        const titleEl = cardEl?.querySelector('[data-kb-atom-field="title"]');
+        const bodyEl = cardEl?.querySelector('[data-kb-atom-field="body"]');
+        const bothEmpty = !titleTrim && !bodyTrim;
+        if (titleEl) titleEl.classList.toggle("is-collapsed", !titleTrim);
+        if (bodyEl) bodyEl.classList.toggle("is-collapsed", !bodyTrim && !bothEmpty);
+        if (cardEl?.classList?.contains("kb-atom-card")) {
+          cardEl.classList.toggle("is-both-empty", bothEmpty);
+        }
+      }
+    });
+  });
+
+  root.querySelectorAll("[data-kb-atom-c-mode]").forEach((btn) => btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const loc = findAtomNode(blocks, btn.dataset.kbAtomCMode);
+    if (!loc) return;
+    pushUndoSnapshot(page);
+    loc.node.layoutMode = btn.dataset.mode === "pyramid" ? "pyramid" : "grid";
+    kbState.selectedAtomId = loc.node.id;
+    savePage(page, { immediate: true });
+    rerenderBlocksOnly(page);
+  }));
+
+  root.querySelectorAll("[data-kb-atom-c-grid]").forEach((btn) => btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const loc = findAtomNode(blocks, btn.dataset.kbAtomCGrid);
+    if (!loc) return;
+    pushUndoSnapshot(page);
+    loc.node.gridLayout = btn.dataset.grid;
+    kbState.selectedAtomId = loc.node.id;
+    savePage(page, { immediate: true });
+    rerenderBlocksOnly(page);
+  }));
+
+  root.querySelectorAll("[data-kb-atom-c-flow]").forEach((btn) => btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const loc = findAtomNode(blocks, btn.dataset.kbAtomCFlow);
+    if (!loc) return;
+    pushUndoSnapshot(page);
+    loc.node.flowEnabled = !loc.node.flowEnabled;
+    if (!loc.node.flowEnabled) loc.node.feedbackLoop = false;
+    kbState.selectedAtomId = loc.node.id;
+    savePage(page, { immediate: true });
+    rerenderBlocksOnly(page);
+  }));
+
+  root.querySelectorAll("[data-kb-atom-c-loop]").forEach((btn) => btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const loc = findAtomNode(blocks, btn.dataset.kbAtomCLoop);
+    if (!loc) return;
+    pushUndoSnapshot(page);
+    loc.node.feedbackLoop = !loc.node.feedbackLoop;
+    kbState.selectedAtomId = loc.node.id;
+    savePage(page, { immediate: true });
+    rerenderBlocksOnly(page);
+  }));
+
+  root.querySelectorAll("[data-kb-atom-c-add]").forEach((btn) => btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    insertAtomComponent(page, blocks, btn.dataset.addType || "atomCard", workspace, { targetContainerId: btn.dataset.kbAtomCAdd });
+  }));
+
+  root.querySelectorAll("[data-kb-atom-card-align]").forEach((btn) => btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const loc = findAtomNode(blocks, btn.dataset.kbAtomCardAlign);
+    if (!loc) return;
+    pushUndoSnapshot(page);
+    loc.node.align = btn.dataset.align === "center" ? "center" : "left";
+    kbState.selectedAtomId = loc.node.id;
+    savePage(page, { immediate: true });
+    rerenderBlocksOnly(page);
+  }));
+
+  root.querySelectorAll("[data-kb-atom-card-semantic]").forEach((btn) => btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const loc = findAtomNode(blocks, btn.dataset.kbAtomCardSemantic);
+    if (!loc) return;
+    pushUndoSnapshot(page);
+    loc.node.semantic = btn.dataset.semantic;
+    kbState.selectedAtomId = loc.node.id;
+    savePage(page, { immediate: true });
+    rerenderBlocksOnly(page);
+  }));
+
+  root.querySelectorAll("[data-kb-atom-card-reveal]").forEach((btn) => btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const cardEl = btn.closest(".kb-atom-card, .kb-pyramid-trap-wrap");
+    const slot = btn.dataset.slot === "title" ? "title" : "body";
+    const ed = cardEl?.querySelector(`[data-kb-atom-field="${slot}"]`);
+    if (ed) {
+      ed.classList.remove("is-collapsed");
+      ed.focus();
+    }
+  }));
+
+  root.querySelectorAll("[data-kb-atom-flow-toggle]").forEach((btn) => btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (kbState.readMode) return;
+    const loc = findAtomNode(blocks, btn.dataset.kbAtomFlowToggle);
+    if (!loc) return;
+    pushUndoSnapshot(page);
+    loc.node.direction = loc.node.direction === "none" ? "down" : "none";
+    kbState.selectedAtomId = loc.node.id;
+    savePage(page, { immediate: true });
+    rerenderBlocksOnly(page);
+  }));
+
+  root.querySelectorAll("[data-kb-atom-flow-dir]").forEach((btn) => btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const loc = findAtomNode(blocks, btn.dataset.kbAtomFlowDir);
+    if (!loc) return;
+    pushUndoSnapshot(page);
+    loc.node.direction = btn.dataset.dir === "none" ? "none" : "down";
+    kbState.selectedAtomId = loc.node.id;
+    savePage(page, { immediate: true });
+    rerenderBlocksOnly(page);
+  }));
+
+  root.querySelectorAll("[data-kb-atom-bar-add]").forEach((btn) => btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const loc = findAtomNode(blocks, btn.dataset.kbAtomBarAdd);
+    if (!loc) return;
+    pushUndoSnapshot(page);
+    if (!Array.isArray(loc.node.segments)) loc.node.segments = [];
+    loc.node.segments.push({ id: crypto.randomUUID(), label: `分段 ${loc.node.segments.length + 1}`, value: 20, color: "" });
+    kbState.selectedAtomId = loc.node.id;
+    savePage(page, { immediate: true });
+    rerenderBlocksOnly(page);
+  }));
+
+  root.querySelectorAll("[data-kb-atom-bar-seg-del]").forEach((btn) => btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const loc = findAtomNode(blocks, btn.dataset.kbAtomBarSegDel);
+    if (!loc || !Array.isArray(loc.node.segments) || loc.node.segments.length <= 1) return;
+    pushUndoSnapshot(page);
+    loc.node.segments = loc.node.segments.filter((s) => s.id !== btn.dataset.segId);
+    kbState.selectedAtomId = loc.node.id;
+    savePage(page, { immediate: true });
+    rerenderBlocksOnly(page);
+  }));
+
+  root.querySelectorAll("[data-kb-atom-bar-seg-color]").forEach((btn) => btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const loc = findAtomNode(blocks, btn.dataset.kbAtomBarSegColor);
+    const seg = loc?.node?.segments?.find((s) => s.id === btn.dataset.segId);
+    const color = btn.dataset.color || "";
+    if (!seg || !isAllowedLowSatColor(color)) return;
+    pushUndoSnapshot(page);
+    seg.color = color;
+    kbState.selectedAtomId = loc.node.id;
+    savePage(page, { immediate: true });
+    rerenderBlocksOnly(page);
+  }));
+
+  const refreshBarPreview = (barEl, block) => {
+    if (!barEl || !block) return;
+    const segs = block.segments || [];
+    const total = Math.max(0.0001, segs.reduce((sum, s) => sum + Math.max(0, Number(s.value) || 0), 0));
+    const unit = String(block.unit ?? "%");
+    const totalEl = barEl.querySelector(".kb-atom-bar-total");
+    if (totalEl) totalEl.textContent = `${segs.reduce((a, b) => a + Math.max(0, Number(b.value) || 0), 0)}${unit}`;
+    const segEls = barEl.querySelectorAll(".kb-atom-bar-seg");
+    const legEls = barEl.querySelectorAll(".kb-atom-bar-legend");
+    segs.forEach((seg, idx) => {
+      const val = Math.max(0, Number(seg.value) || 0);
+      const pct = Math.round((val / total) * 1000) / 10;
+      if (segEls[idx]) segEls[idx].style.flex = `${Math.max(0.5, val)} 1 0%`;
+      if (legEls[idx]) {
+        const nameSpan = legEls[idx].querySelector(".kb-atom-bar-leg-name");
+        const valSpan = legEls[idx].querySelector(".kb-atom-bar-leg-val");
+        if (nameSpan) nameSpan.textContent = seg.label || "未命名";
+        if (valSpan) valSpan.textContent = `${val}${unit} (${pct}%)`;
+      }
+    });
+  };
+
+  root.querySelectorAll("[data-kb-atom-bar-seg-name]").forEach((inp) => {
+    inp.addEventListener("input", (e) => {
+      e.stopPropagation();
+      const loc = findAtomNode(blocks, inp.dataset.kbAtomBarSegName);
+      const seg = loc?.node?.segments?.find((s) => s.id === inp.dataset.segId);
+      if (!seg) return;
+      seg.label = inp.value;
+      refreshBarPreview(inp.closest(".kb-atom-bar-block"), loc.node);
+      savePage(page);
+    });
+  });
+
+  root.querySelectorAll("[data-kb-atom-bar-seg-val]").forEach((inp) => {
+    inp.addEventListener("input", (e) => {
+      e.stopPropagation();
+      const loc = findAtomNode(blocks, inp.dataset.kbAtomBarSegVal);
+      const seg = loc?.node?.segments?.find((s) => s.id === inp.dataset.segId);
+      if (!seg) return;
+      seg.value = Math.max(0, Number(inp.value) || 0);
+      refreshBarPreview(inp.closest(".kb-atom-bar-block"), loc.node);
+      savePage(page);
+    });
+  });
+
+  root.querySelectorAll("[data-kb-atom-del]").forEach((btn) => btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const loc = findAtomNode(blocks, btn.dataset.kbAtomDel);
+    if (!loc) return;
+    pushUndoSnapshot(page);
+    if (loc.parentContainer) {
+      loc.list.splice(loc.index, 1);
+      kbState.selectedAtomId = loc.parentContainer.id;
+    } else if (blocks.length <= 1) {
+      blocks[0] = createBlock("paragraph");
+      kbState.selectedAtomId = "";
+    } else {
+      loc.list.splice(loc.index, 1);
+      kbState.selectedAtomId = "";
+    }
+    savePage(page, { immediate: true });
+    rerenderBlocksOnly(page);
+  }));
+
+  // Dropzone inside atomContainer (for toolbar drag-and-drop & moving cards between containers)
+  root.querySelectorAll("[data-kb-atom-dropzone]").forEach((zone) => {
+    const containerId = zone.dataset.kbAtomDropzone;
+    zone.addEventListener("dragover", (e) => {
+      const tool = workspace.dataset.kbDraggedAtomTool || "";
+      const draggedAtomId = workspace.dataset.kbDraggedAtomId || "";
+      if (!tool && !draggedAtomId) return;
+      if (tool && tool !== "atomCard" && tool !== "atomContainer" && tool !== "atomFlow") return;
+      e.preventDefault();
+      e.stopPropagation();
+      zone.closest(".kb-atom-container")?.classList.add("is-drop-target");
+    });
+    zone.addEventListener("dragleave", (e) => {
+      if (!zone.contains(e.relatedTarget)) {
+        zone.closest(".kb-atom-container")?.classList.remove("is-drop-target");
+      }
+    });
+    zone.addEventListener("drop", (e) => {
+      const tool = workspace.dataset.kbDraggedAtomTool || "";
+      const draggedAtomId = workspace.dataset.kbDraggedAtomId || "";
+      if (!tool && !draggedAtomId) return;
+      e.preventDefault();
+      e.stopPropagation();
+      zone.closest(".kb-atom-container")?.classList.remove("is-drop-target");
+      if (tool) {
+        workspace.dataset.kbDraggedAtomTool = "";
+        insertAtomComponent(page, blocks, tool, workspace, { targetContainerId: containerId });
+        return;
+      }
+      if (draggedAtomId && draggedAtomId !== containerId) {
+        workspace.dataset.kbDraggedAtomId = "";
+        const srcLoc = findAtomNode(blocks, draggedAtomId);
+        const dstLoc = findAtomNode(blocks, containerId);
+        if (!srcLoc || !dstLoc || dstLoc.node.type !== "atomContainer") return;
+        if (srcLoc.node.type === "atomContainer") {
+          const srcDepth = getContainerNestingDepth(srcLoc.node);
+          if (dstLoc.depth + 1 + srcDepth > 1) {
+            kbCtx.showToast("容器最多允许嵌套 2 层");
+            return;
+          }
+        }
+        pushUndoSnapshot(page);
+        if (srcLoc.parentContainer) {
+          srcLoc.list.splice(srcLoc.index, 1);
+        } else {
+          blocks.splice(srcLoc.index, 1);
+          if (!blocks.length) blocks.push(createBlock("paragraph"));
+        }
+        if (!Array.isArray(dstLoc.node.children)) dstLoc.node.children = [];
+        dstLoc.node.children.push(srcLoc.node);
+        kbState.selectedAtomId = srcLoc.node.id;
+        savePage(page, { immediate: true });
+        rerenderBlocksOnly(page);
+      }
+    });
+  });
+
+  root.querySelectorAll('.kb-atom-card[draggable="true"]').forEach((cardEl) => {
+    cardEl.addEventListener("dragstart", (e) => {
+      if (e.target.closest("[contenteditable='true']")) {
+        e.preventDefault();
+        return;
+      }
+      e.stopPropagation();
+      workspace.dataset.kbDraggedAtomId = cardEl.dataset.kbAtomId || "";
+      e.dataTransfer?.setData("text/plain", cardEl.dataset.kbAtomId || "");
+    });
+    cardEl.addEventListener("dragend", () => {
+      workspace.dataset.kbDraggedAtomId = "";
+      root.querySelectorAll(".kb-atom-container.is-drop-target").forEach((el) => el.classList.remove("is-drop-target"));
+    });
+  });
+}
+
+function attachAtomToolbarRuntime(paneEl, page, blocks) {
+  const shell = paneEl.querySelector(".kb-editor-shell");
+  const scroller = paneEl.querySelector(".kb-canvas-scroll");
+  const inner = paneEl.querySelector(".kb-canvas-inner");
+  const rail = paneEl.querySelector("[data-kb-atom-rail]");
+  if (!shell || !scroller || !inner || !rail) return;
+
+  const paneId = paneEl.dataset.kbPane || rail.dataset.kbAtomRail || "";
+  const expandBtn = rail.querySelector("[data-kb-atom-rail-expand]");
+  const capsule = rail.querySelector("[data-kb-atom-rail-capsule]");
+  const collapseBtn = rail.querySelector("[data-kb-atom-rail-collapse]");
+  const narrowMenu = rail.querySelector("[data-kb-atom-narrow-menu]");
+
+  const updateNarrowGutter = () => {
+    const blocksEl = inner.querySelector(".kb-blocks");
+    const scrollerRect = scroller.getBoundingClientRect();
+    const targetRect = (blocksEl || inner).getBoundingClientRect();
+    const leftMargin = targetRect.left - scrollerRect.left;
+    const isNarrow = leftMargin > 0 && leftMargin < 52;
+    shell.classList.toggle("is-narrow-gutter", isNarrow);
+    if (isNarrow && capsule && !capsule.hidden) {
+      capsule.hidden = true;
+      if (expandBtn) expandBtn.hidden = false;
+    } else if (!isNarrow && kbState.atomToolbarOpen && kbState.atomToolbarPaneId === paneId && paneId === kbState.activePaneId) {
+      if (capsule) capsule.hidden = false;
+      if (expandBtn) expandBtn.hidden = true;
+      if (narrowMenu) narrowMenu.hidden = true;
+    }
+  };
+  updateNarrowGutter();
+  if (typeof ResizeObserver === "function") {
+    const ro = new ResizeObserver(updateNarrowGutter);
+    ro.observe(scroller);
+    ro.observe(inner);
+  }
+
+  expandBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (kbState.activePaneId !== paneId) setActivePane(paneId);
+    if (shell.classList.contains("is-narrow-gutter")) {
+      if (narrowMenu) narrowMenu.hidden = !narrowMenu.hidden;
+      return;
+    }
+    kbState.atomToolbarOpen = true;
+    kbState.atomToolbarPaneId = paneId;
+    syncAtomToolbarActivePaneUi();
+  });
+
+  collapseBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    kbState.atomToolbarOpen = false;
+    kbState.atomToolbarPaneId = "";
+    syncAtomToolbarActivePaneUi();
+  });
+
+  rail.querySelectorAll("[data-kb-atom-default-theme]").forEach((dot) => {
+    dot.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const nextTheme = normalizeAtomTheme(dot.dataset.kbAtomDefaultTheme);
+      kbState.atomDefaultTheme = nextTheme;
+      try { localStorage.setItem(KB_ATOM_DEFAULT_THEME_KEY, nextTheme); } catch { /* ignore */ }
+      document.querySelectorAll("[data-kb-atom-default-theme]").forEach((btn) => {
+        btn.classList.toggle("is-active", btn.dataset.kbAtomDefaultTheme === nextTheme);
+      });
+    });
+  });
+
+  rail.querySelectorAll("[data-kb-atom-tool]").forEach((btn) => {
+    const type = btn.dataset.kbAtomTool;
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (kbState.activePaneId !== paneId) setActivePane(paneId);
+      insertAtomComponent(page, blocks, type, paneEl);
+    });
+    btn.addEventListener("dragstart", (e) => {
+      e.stopPropagation();
+      paneEl.dataset.kbDraggedAtomTool = type;
+      e.dataTransfer?.setData("text/plain", `atom:${type}`);
+    });
+    btn.addEventListener("dragend", () => {
+      paneEl.dataset.kbDraggedAtomTool = "";
+      paneEl.querySelectorAll(".kb-block-drop-target, .kb-atom-container.is-drop-target").forEach((el) => el.classList.remove("kb-block-drop-target", "is-drop-target"));
+    });
+  });
+
+  rail.querySelectorAll("[data-kb-atom-tool-click]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (narrowMenu) narrowMenu.hidden = true;
+      insertAtomComponent(page, blocks, btn.dataset.kbAtomToolClick, paneEl);
+    });
+  });
+
+  const tailEl = paneEl.querySelector("[data-kb-append-end]");
+  tailEl?.addEventListener("dragover", (e) => {
+    if (paneEl.dataset.kbDraggedAtomTool) e.preventDefault();
+  });
+  tailEl?.addEventListener("drop", (e) => {
+    const tool = paneEl.dataset.kbDraggedAtomTool || "";
+    if (!tool) return;
+    e.preventDefault();
+    paneEl.dataset.kbDraggedAtomTool = "";
+    insertAtomComponent(page, blocks, tool, paneEl, { insertIndex: blocks.length });
   });
 }
 
@@ -8791,7 +9531,7 @@ function attachBlocksRuntime(paneEl, page, blocks) {
       return;
     }
     restoreEditable();
-    if (e.button !== 0 || e.target.closest(".kb-block-gutter, button, input, textarea, select")) {
+    if (e.button !== 0 || e.target.closest(".kb-block-gutter, button, input, textarea, select, [data-kb-atom-field], .kb-atom-quickbar, [data-kb-atom-rail]")) {
       dragSelectStartBlock = null;
       dragSelectStartCell = null;
       dragStartCaret = null;

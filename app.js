@@ -14,7 +14,7 @@ import {
   handleKnowledgeBack,
   migrateKnowledgeEntries,
   openCreateKnowledgeBaseModal
-} from "./knowledge.js?v=kb-ux-fix-3";
+} from "./knowledge.js?v=kb-atoms-2";
 import {
   extractPastedLinkData,
   needsLinkTitleHydration,
