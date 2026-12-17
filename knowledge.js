@@ -25,7 +25,7 @@ import {
   createWebLinkInfoCard,
   renderCardBlockMarkup,
   openCardEditorPopover
-} from "./kb-cards.js?v=kb-read-mode-1";
+} from "./kb-cards.js?v=kb-card-toolbar-1";
 import {
   ATOM_THEMES,
   ATOM_THEME_KEYS,

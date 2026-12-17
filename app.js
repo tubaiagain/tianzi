@@ -14,7 +14,7 @@ import {
   handleKnowledgeBack,
   migrateKnowledgeEntries,
   openCreateKnowledgeBaseModal
-} from "./knowledge.js?v=kb-atoms-2";
+} from "./knowledge.js?v=kb-card-toolbar-1";
 import {
   extractPastedLinkData,
   needsLinkTitleHydration,

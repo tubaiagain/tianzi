@@ -145,6 +145,14 @@ function renderInfoQuickBar(card) {
   </div>`;
 }
 
+function renderCardTopbars(card, styleKey, isReadMode, quickbarHtml = "") {
+  if (isReadMode) return "";
+  return `<div class="kb-card-topbars" contenteditable="false">
+    ${quickbarHtml}
+    ${renderCardToolbar(card.id, styleKey, card)}
+  </div>`;
+}
+
 function renderSingleCardMarkup(card, ctx = {}) {
   const style = normalizeCardStyle(card.cardStyle || "info");
   const isReadMode = Boolean(ctx.readMode);
@@ -157,7 +165,6 @@ function renderSingleCardMarkup(card, ctx = {}) {
   const isSelected = !isReadMode && ctx.selectedCardId === card.id;
   const selClass = isSelected ? " is-selected" : "";
   const sizeStyle = `${card.cardWidth ? `width:${Number(card.cardWidth)}px;max-width:100%;` : ""}${card.cardHeight ? `min-height:${Number(card.cardHeight)}px;` : ""}`;
-  const toolbar = isReadMode ? "" : renderCardToolbar(card.id, style, card);
   const handles = isReadMode ? "" : renderResizeHandles(card.id);
 
   if (style === "info") {
@@ -193,8 +200,7 @@ function renderSingleCardMarkup(card, ctx = {}) {
       ? `<div class="kb-info-crumb" contenteditable="false">${esc(linked.crumb)}</div>`
       : (webLink ? `<div class="kb-info-crumb kb-info-web-domain" contenteditable="false">${esc(webDomain)}</div>` : "");
     return `<div class="kb-card-unit kb-card-info kb-info-side-${mediaSide}${webLink ? " kb-card-web-link" : ""}${selClass}" data-kb-card-id="${esc(card.id)}" ${webLink ? `data-kb-web-url="${esc(webLink.url)}"` : ""} style="${sizeStyle}background:${tone.bg};border-color:${tone.border};color:${tone.ink}" contenteditable="false">
-      ${toolbar}
-      ${isReadMode ? "" : renderInfoQuickBar(card)}
+      ${renderCardTopbars(card, style, isReadMode, renderInfoQuickBar(card))}
       ${handles}
       <div class="kb-info-layout">
         ${mediaSide === "left" ? mediaHtml : ""}
@@ -208,7 +214,7 @@ function renderSingleCardMarkup(card, ctx = {}) {
     const cols = Math.min(6, Math.max(3, Number(card.navCols) || 4));
     const items = Array.isArray(card.navItems) ? card.navItems : [];
     return `<div class="kb-card-unit kb-card-nav${selClass}" data-kb-card-id="${esc(card.id)}" style="${sizeStyle}" contenteditable="false">
-      ${toolbar}
+      ${renderCardTopbars(card, style, isReadMode)}
       ${handles}
       ${card.title ? `<div class="kb-nav-card-head">${esc(card.title)}</div>` : ""}
       <div class="kb-nav-grid" style="grid-template-columns:repeat(${cols},minmax(0,1fr))">
@@ -230,7 +236,7 @@ function renderSingleCardMarkup(card, ctx = {}) {
       ? `<img src="${esc(coverUrl)}" alt="" />`
       : `<div class="kb-audio-cover-fallback">🎵</div>`;
     return `<div class="kb-card-unit kb-card-audio${selClass}" data-kb-card-id="${esc(card.id)}" style="${sizeStyle}" contenteditable="false">
-      ${toolbar}
+      ${renderCardTopbars(card, style, isReadMode)}
       ${handles}
       <div class="kb-audio-left">
         ${cover}
@@ -254,8 +260,7 @@ function renderSingleCardMarkup(card, ctx = {}) {
     const summaryVal = String(card.summary || "");
     const maskedPwd = passwordVal ? "•".repeat(Math.min(12, Math.max(6, passwordVal.length))) : "";
     return `<div class="kb-card-unit kb-card-account${selClass}" data-kb-card-id="${esc(card.id)}" style="${sizeStyle}background:${tone.bg};border-color:${tone.border};color:${tone.ink}" contenteditable="false">
-      ${toolbar}
-      ${isReadMode ? "" : `<div class="kb-info-quickbar" contenteditable="false"><div class="kb-info-qb-tones">${renderToneDots(card, "white")}</div></div>`}
+      ${renderCardTopbars(card, style, isReadMode, `<div class="kb-info-quickbar" contenteditable="false"><div class="kb-info-qb-tones">${renderToneDots(card, "white")}</div></div>`)}
       ${handles}
       <div class="kb-account-head">
         <span class="kb-account-icon">${esc(card.icon || "🔐")}</span>
@@ -297,7 +302,7 @@ function renderSingleCardMarkup(card, ctx = {}) {
     ? renderPageIconHtml(linked.page, { size: 22, className: "kb-cover-card-icon-inner" })
     : `<span>${esc(card.icon || "✨")}</span>`;
   return `<div class="kb-card-unit kb-card-cover${linked ? " is-linked" : ""}${selClass}" data-kb-card-id="${esc(card.id)}" ${linked ? `data-kb-card-open="${esc(linked.id)}"` : ""} style="${sizeStyle}" contenteditable="false">
-    ${toolbar}
+    ${renderCardTopbars(card, style, isReadMode)}
     ${handles}
     <div class="kb-cover-card-shell">
       <div class="kb-cover-card-media">${coverHtml}</div>

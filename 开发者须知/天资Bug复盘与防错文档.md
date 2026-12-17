@@ -57,6 +57,7 @@
 | 30 | 多开分屏（尤其跨知识库分屏）下点击非激活面板右上角功能按钮时，第 1 次仅激活分屏，第 2 次才响应功能 | **分离焦点切换与 DOM 重建：`setActivePane()` 严禁调用 `kbCtx.render()` 重建分屏/顶栏，跨库时仅局部刷新同级 `#kb-sidebar`；顶栏 5 按钮显式绑定所属 `paneId` 与 `docId`** |
 | 31 | 窄分屏下大纲刻度线贴靠宽表格右边框、分屏可被无限拖窄、极窄屏正文右半截消失及 Tab 栏左右按钮挤压/下拉菜单被大纲遮挡 | **统一 `KB_MIN_PANE_WIDTH = 300` 约束 + `.kb-canvas-scroll` 右侧安全走廊与刻度线 `right: 14px`（`14/10/7/5px`）+ 全链路 `min-width: 0` 与表格独立横向滚动 + `.kb-tabbar` 严格 Flex 隔离（`z-index: 15`）及 `@container kbpane (< 380px)` 折叠次要按钮** |
 | 32 | 斜杠菜单原子组件标题竖排挤压且靠近视口底部被裁切、金字塔切换配色后梯形层仍显示默认绿、组件悬浮条遮挡标题 | **将 `.kb-float-item span` 收窄为直接子图标选择器 `> span:first-child` 并放宽 `.kb-slash-menu` 最小宽 `252px` 且在 `positionAnchoredMenu` 中增加底部空间不足向上翻转；金字塔梯形层直接继承父容器 `theme` 并随容器改色同步刷新未覆盖子节点；`.kb-atom-quickbar` 统一改用 `bottom: calc(100% + 6px)` 置于组件上方** |
+| 33 | 知识库卡片（如账号卡）右上角悬浮工具栏 `kb-card-toolbar` 遮挡卡片顶部标题，或与选中态快捷条 `kb-info-quickbar` 横向碰撞 | **在 `kb-cards.js` 中抽出 `.kb-card-topbars` 统一包裹 `.kb-info-quickbar` 与 `.kb-card-toolbar` 并定位至 `bottom: calc(100% + 8px)`，配合 `flex-wrap: wrap-reverse` 自动上下错行、`.kb-card-toolbar::after` 悬停桥接（选中态关闭防遮挡）及 `:hover` 提升 `z-index: 7`** |
 
 ### 2. 根本原因分析与防错规范
 
@@ -199,6 +200,13 @@
   2. **统一 `KB_MIN_PANE_WIDTH = 300` 约束链**：定义 `KB_MIN_PANE_WIDTH = 300`、`KB_MIN_PANE_HEIGHT = 180`、`KB_SPLIT_RESIZER_SIZE = 6`，通过 `getSplitSubtreeMinWidth()`、`clampSplitRatioForNode()`、`canSplitPaneHorizontally()` 与 `canRootSplitHorizontally()` 在按钮/右键菜单/快捷键/拖拽停靠拆分前校验可用宽度（不足 `606px` 拦截并轻提示），拖动分割线触及 `300px` 平稳锁死；`sanitizeSplitNode` / `renderSplitNode` 放宽至 `[0.08, 0.92]` 避免宽屏下 `300px` 回弹，窗口整体缩小时依托 `minmax(0, pctfr)` 按权重平滑收缩。
   3. **完整收缩链与表格/代码块隔离**：补齐 `.content` / `.kb-workspace` / `.kb-split-node.is-vertical` / `.kb-editable` 及所有 Flex 块行内元素的 `min-width: 0; max-width: 100%;` 与 `overflow-wrap: anywhere; word-break: break-word;`；`.kb-table-wrap` 与 `pre` / `.kb-code-input` 各自独立 `max-width: 100%; overflow-x: auto;`，将 `.kb-table-controls` 移出 `.kb-table-wrap` 置于表格下方固定不动；全宽模式改用 `clamp(...)` 响应式内边距。
   4. **顶栏 Flex 隔离、容器查询折叠与层叠层级**：`.kb-tabs-left` 设 `flex: 1 1 auto; min-width: 0; overflow: hidden;`，`.kb-tab` 改 `flex: 0 1 auto; min-width: 72px;`，`.kb-tabbar-actions` 设 `flex: 0 0 auto; flex-shrink: 0;`；`.kb-tabbar` 提升至 `z-index: 15`（高于 `.kb-mini-toc` `12`）确保 `⋯` 菜单始终完整置于最上层；`.kb-pane` 开启 `container-type: inline-size; container-name: kbpane;`（验证 `#kb-tab-tooltip`、`#kb-node-menu`、`#kb-picker-popover`、`#kb-bubble-bar` 均挂在 `.kb-pane` 之外，不受 containment 影响），在 `@container kbpane (max-width: 379.98px)` 自动隐藏 `📖`/`☆` 并显露 `.kb-page-menu` 内对应的「阅读模式 / 收藏页面」菜单项（JS 必须使用 `querySelectorAll` 同时绑定顶栏与菜单内两处按钮）。
+
+#### （17）知识库卡片操作工具栏遮挡卡片标题与快捷条防碰撞（问题 33）
+- **现象与原因**：`.kb-card-toolbar`（卡片类型切换 / 编辑内容 / 删除）早期使用 `position: absolute; top: 8px; right: 8px;`，在账号卡、信息卡等卡片内部右上角会直接压住卡片标题行；若直接将其改为 `bottom: calc(100% + 8px); right: 0;`，又会遇到两个新问题：① 悬停鼠标从卡片向上穿过 `8px` 空隙移入工具栏时 `:hover` 丢失导致工具栏闪退；② 选中账号卡或信息卡时，左侧 `.kb-info-quickbar` 与右侧 `.kb-card-toolbar` 在窄卡片或多列网格中会横向重叠，且下方卡片 `:hover` 时因 `container-type: inline-size` 建立独立层叠上下文而可能被上方已选中卡片（`z-index: 6`）遮挡。
+- **预防与修复规范**：
+  1. 在 `kb-cards.js` 通过 `renderCardTopbars()` 将 `.kb-info-quickbar` 与 `.kb-card-toolbar` 统一收口进 `.kb-card-topbars`（`position: absolute; left: 0; right: 0; bottom: calc(100% + 8px); pointer-events: none; z-index: 10;`），置于卡片外上方且清空卡片顶部遮挡。
+  2. `.kb-card-topbars` 采用 `flex-wrap: wrap-reverse` + `.kb-info-quickbar { margin-right: auto }` + `.kb-card-toolbar { margin-left: auto }`：宽卡时左右同排零碰撞，窄卡或多列模式下自动将 `.kb-card-toolbar` 折到 `.kb-info-quickbar` 上方一行。
+  3. 未选中卡片悬停时通过 `.kb-card-toolbar::after`（`top: 100%; height: 10px`）桥接 `8px` 悬停间隙；选中态 `.kb-card-unit.is-selected .kb-card-toolbar::after` 置为 `display: none` 防止折行后遮挡 `.kb-info-quickbar` 点击区；同时 `.kb-card-unit:hover, .kb-card-unit:focus-within` 设为 `z-index: 7`（高于 `.is-selected` 的 `6`），避免跨卡上下遮挡。
 
 ---
 
