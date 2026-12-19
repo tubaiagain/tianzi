@@ -22,6 +22,7 @@ const PORTAL_MODAL_IDS = [
   "todo-modal",
   "tag-manager-modal",
   "note-date-sheet-modal",
+  "custom-slot-sheet-modal",
   "auth-modal",
   "password-modal",
   "note-history-modal",

@@ -13,7 +13,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./styles.css?v=note-sheet-motion-1" />
+    <link rel="stylesheet" href="./styles.css?v=drawer-redesign-5" />
   </head>
   <body>
     <div class="app-shell">
@@ -34,37 +34,19 @@
           <button class="nav-item" data-view="todos"><span class="nav-icon">☑</span>待办 <span class="nav-count" data-count="todos">0</span></button>
         </nav>
         <section class="mobile-bottom-nav-settings" id="mobile-bottom-nav-settings" aria-label="底部栏设置">
-          <div class="mobile-custom-drop-banner" id="mobile-custom-drop-banner" data-custom-dropzone="1">
-            <span class="drop-icon">⊞</span>
-            <span>拖到此处设为「自定义组件」</span>
+          <div class="mobile-bnav-section-head">
+            <h2 class="mobile-bnav-section-title">底部栏设置</h2>
+            <button type="button" class="mobile-bnav-reset-link" id="mobile-bnav-reset-btn">恢复默认</button>
           </div>
-          <button type="button" class="mobile-bnav-settings-toggle" id="mobile-bnav-settings-toggle" aria-expanded="false" aria-controls="mobile-bnav-settings-body">
-            <span class="mobile-bnav-toggle-text">
-              <strong>底部栏设置</strong>
-              <small id="mobile-bnav-settings-summary">调整顺序与自定义组件</small>
-            </span>
-            <span class="mobile-bnav-chevron" aria-hidden="true">⌄</span>
-          </button>
-          <div class="mobile-bnav-settings-body" id="mobile-bnav-settings-body" hidden>
-            <div class="mobile-bnav-custom-card" id="mobile-custom-slot-dropzone" data-custom-dropzone="1">
-              <div class="mobile-bnav-custom-head">
-                <span>自定义组件</span>
-                <button type="button" class="mobile-bnav-clear-btn" id="mobile-custom-clear-btn" hidden>清除</button>
-              </div>
-              <p class="mobile-bnav-custom-hint" id="mobile-bnav-custom-hint">选择要绑定到底部栏的模块：</p>
-              <select class="select-filter mobile-bnav-select" id="mobile-custom-target-select" aria-label="选择自定义组件绑定模块"></select>
-            </div>
-            <div class="mobile-bnav-order-head">
-              <span>底部栏顺序</span>
-              <small>拖拽或点箭头</small>
-            </div>
+          <div class="mobile-bnav-group-card">
             <ul class="mobile-bnav-order-list" id="mobile-bnav-order-list"></ul>
-            <label class="mobile-bnav-switch-row">
-              <span>小记上方显示「＋」</span>
-              <input type="checkbox" id="mobile-bnav-note-plus-toggle" checked />
-            </label>
-            <button type="button" class="button quiet mobile-bnav-reset-btn" id="mobile-bnav-reset-btn">恢复默认底部栏</button>
           </div>
+          <p class="mobile-bnav-order-hint">按住左侧图标拖拽调整顺序</p>
+          <label class="mobile-bnav-switch-card" for="mobile-bnav-note-plus-toggle">
+            <span class="mobile-bnav-switch-label">小记上方显示「+」</span>
+            <input type="checkbox" class="mobile-bnav-switch-input" id="mobile-bnav-note-plus-toggle" checked />
+            <span class="mobile-bnav-switch-track" aria-hidden="true"><span class="mobile-bnav-switch-thumb"></span></span>
+          </label>
         </section>
         <div class="sidebar-bottom">
           <div class="privacy-card">
@@ -72,8 +54,8 @@
             <div><strong>只属于你的空间</strong><p id="privacy-copy">内容保存在当前设备</p></div>
           </div>
           <div class="account-row">
-            <button class="account-button" id="account-button"><span class="avatar">我</span><span class="account-text"><b id="account-label">本地空间</b><small id="account-subtitle">点击连接云端同步</small></span></button>
-            <button type="button" class="settings-button" id="settings-button" title="设置" aria-label="设置">⚙</button>
+            <button class="account-button" id="account-button"><span class="avatar">我</span><span class="account-text"><b id="account-label">本地空间</b><small id="account-subtitle">本机保存 · 云同步</small></span></button>
+            <button type="button" class="settings-button" id="settings-button" title="设置" aria-label="设置"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg></button>
           </div>
         </div>
       </aside>
@@ -189,6 +171,23 @@
           </div>
         </header>
         <div class="note-date-sheet-scroll" id="note-date-sheet-list" role="listbox" aria-label="选择日期"></div>
+      </section>
+    </div>
+
+    <div class="modal-backdrop custom-slot-sheet-backdrop" id="custom-slot-sheet-modal" hidden>
+      <section class="modal custom-slot-sheet" id="custom-slot-sheet" role="dialog" aria-modal="true" aria-labelledby="custom-slot-sheet-title">
+        <div class="custom-slot-sheet-handle" id="custom-slot-sheet-handle" aria-hidden="true"><span></span></div>
+        <header class="custom-slot-sheet-head" id="custom-slot-sheet-head">
+          <div class="custom-slot-sheet-title-wrap">
+            <h2 id="custom-slot-sheet-title">选择自定义组件</h2>
+            <p class="custom-slot-sheet-subtitle">绑定后将显示在底部导航栏中</p>
+          </div>
+          <button type="button" class="custom-slot-sheet-close" data-close="custom-slot-sheet-modal" aria-label="关闭"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+        </header>
+        <div class="custom-slot-sheet-body">
+          <div class="custom-slot-card" id="custom-slot-sheet-options" role="radiogroup" aria-label="可选扩展模块"></div>
+          <div class="custom-slot-card custom-slot-unbind-card" id="custom-slot-sheet-unbind"></div>
+        </div>
       </section>
     </div>
 
@@ -476,6 +475,6 @@
     <div class="toast" id="toast" role="status"></div>
       </div>
     </div>
-    <script type="module" src="./app.js?v=note-sheet-motion-1"></script>
+    <script type="module" src="./app.js?v=drawer-redesign-5"></script>
   </body>
 </html>

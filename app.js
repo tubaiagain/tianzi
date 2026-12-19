@@ -1,5 +1,5 @@
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from "./config.js";
-import { OverlayStore } from "./overlay-store.js?v=confirm-motion-1";
+import { OverlayStore } from "./overlay-store.js?v=drawer-redesign-1";
 import {
   setKnowledgeContext,
   renderKnowledgeWorkspace,
@@ -4580,21 +4580,30 @@ form.elements.progress.addEventListener("input", () => { document.querySelector(
 let suppressNextNavClick = false;
 let mobileNavConfig = readMobileNavConfig();
 
+function getCustomBindableViews() {
+  const coreSet = new Set(MOBILE_BOTTOM_NAV_DEFAULT_ORDER.filter((id) => id !== "custom"));
+  return WORKSPACE_BINDABLE_VIEWS.filter((view) => !coreSet.has(view));
+}
+
 function normalizeMobileNavConfig(raw) {
   const validSlots = MOBILE_BOTTOM_NAV_DEFAULT_ORDER;
+  const movableSlots = validSlots.filter((id) => id !== "notes");
+  const bindableViews = getCustomBindableViews();
   const rawOrder = Array.isArray(raw?.order) ? raw.order : [];
   const seen = new Set();
-  const order = [];
+  const movables = [];
   rawOrder.forEach((id) => {
-    if (validSlots.includes(id) && !seen.has(id)) {
+    if (movableSlots.includes(id) && !seen.has(id)) {
       seen.add(id);
-      order.push(id);
+      movables.push(id);
     }
   });
-  validSlots.forEach((id) => {
-    if (!seen.has(id)) order.push(id);
+  movableSlots.forEach((id) => {
+    if (!seen.has(id)) movables.push(id);
   });
-  const customTarget = WORKSPACE_BINDABLE_VIEWS.includes(raw?.customTarget) ? raw.customTarget : "";
+  // Always pin 小记 ("notes") strictly at the middle (index 2, 3rd slot)
+  const order = [movables[0], movables[1], "notes", movables[2], movables[3]];
+  const customTarget = bindableViews.includes(raw?.customTarget) ? raw.customTarget : "";
   const showNotePlus = raw?.showNotePlus !== false;
   return { order, customTarget, showNotePlus };
 }
@@ -4612,23 +4621,39 @@ function persistMobileNavConfig() {
   try { localStorage.setItem(MOBILE_BOTTOM_NAV_KEY, JSON.stringify(mobileNavConfig)); } catch {}
 }
 
+const MOBILE_NAV_GRIP_SVG = `<svg viewBox="0 0 12 20" width="12" height="18" fill="currentColor" aria-hidden="true"><circle cx="3.2" cy="4.2" r="1.45"/><circle cx="8.8" cy="4.2" r="1.45"/><circle cx="3.2" cy="10" r="1.45"/><circle cx="8.8" cy="10" r="1.45"/><circle cx="3.2" cy="15.8" r="1.45"/><circle cx="8.8" cy="15.8" r="1.45"/></svg>`;
+const MOBILE_NAV_LOCK_SVG = `<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="7.2" width="9" height="6.3" rx="1.6"/><path d="M5.5 7.2V5.3a2.5 2.5 0 0 1 5 0v1.9"/></svg>`;
+const MOBILE_NAV_CHECK_SVG = `<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4.5 10.5 3.6 3.6 7.4-7.8"/></svg>`;
+const MOBILE_NAV_BAN_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M6.2 6.2 17.8 17.8"/></svg>`;
+
 const MOBILE_NAV_SVG_ICONS = {
   daily: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.4M12 19.1v2.4M4.9 4.9l1.7 1.7M17.4 17.4l1.7 1.7M2.5 12h2.4M19.1 12h2.4M4.9 19.1l1.7-1.7M17.4 6.6l1.7-1.7"/></svg>`,
-  todos: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="m8.5 12.2 2.4 2.4 4.8-5.1"/></svg>`,
+  todos: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="4.2"/><path d="m8.5 12.2 2.4 2.4 4.8-5.1"/></svg>`,
   notes: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`,
   knowledge: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5A2 2 0 0 1 4 3.5h5.5A2.5 2.5 0 0 1 12 6v14a2 2 0 0 0-2-2H4a2 2 0 0 1-2-2Z"/><path d="M22 5.5A2 2 0 0 0 20 3.5h-5.5A2.5 2.5 0 0 0 12 6v14a2 2 0 0 1 2-2h6a2 2 0 0 0 2-2Z"/></svg>`,
-  novels: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/><path d="m18.5 2.5 3 3L12 15l-4 1 1-4Z"/></svg>`,
-  home: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/></svg>`,
-  skills: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5Z"/></svg>`,
-  assets: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="12" rx="2.5"/><circle cx="12" cy="12" r="2.2"/></svg>`,
+  novels: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="4.5" width="15" height="15" rx="2.5"/><path d="M4.5 9.5 9.5 4.5M4.5 15 15 4.5M8.5 19.5l11-11M14 19.5l5.5-5.5"/></svg>`,
+  home: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 10.5 12 3.5l8.5 7"/><path d="M5.5 9.5V19a1.5 1.5 0 0 0 1.5 1.5h10a1.5 1.5 0 0 0 1.5-1.5V9.5"/></svg>`,
+  skills: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="5.4" y="5.4" width="13.2" height="13.2" rx="1.8" transform="rotate(45 12 12)"/><rect x="8.8" y="8.8" width="6.4" height="6.4" rx="1" transform="rotate(45 12 12)"/></svg>`,
+  assets: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.2"/><circle cx="12" cy="12" r="4.2"/></svg>`,
   custom: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><path d="M16.75 13.75v6M13.75 16.75h6"/></svg>`
 };
 
-function getMobileNavSlotMeta(slotId) {
+function getMobileNavSlotMeta(slotId, { forSettingsRow = false } = {}) {
   if (slotId === "daily") return { id: "daily", label: "日常", fullLabel: "日常", icon: MOBILE_NAV_SVG_ICONS.daily, view: "daily" };
   if (slotId === "todos") return { id: "todos", label: "待办", fullLabel: "待办", icon: MOBILE_NAV_SVG_ICONS.todos, view: "todos" };
   if (slotId === "notes") return { id: "notes", label: "小记", fullLabel: "小记", icon: MOBILE_NAV_SVG_ICONS.notes, view: "notes" };
   if (slotId === "knowledge") return { id: "knowledge", label: "知识库", fullLabel: "知识库", icon: MOBILE_NAV_SVG_ICONS.knowledge, view: "knowledge" };
+  if (forSettingsRow) {
+    return {
+      id: "custom",
+      label: "自定义组件",
+      fullLabel: "自定义组件",
+      icon: MOBILE_NAV_SVG_ICONS.custom,
+      view: mobileNavConfig.customTarget || "",
+      isCustom: true,
+      isUnbound: !mobileNavConfig.customTarget
+    };
+  }
   if (mobileNavConfig.customTarget) {
     const target = mobileNavConfig.customTarget;
     return {
@@ -4644,31 +4669,25 @@ function getMobileNavSlotMeta(slotId) {
 }
 
 function setMobileCustomTarget(targetView, { silent = false } = {}) {
-  const next = WORKSPACE_BINDABLE_VIEWS.includes(targetView) ? targetView : "";
+  const bindableViews = getCustomBindableViews();
+  const next = bindableViews.includes(targetView) ? targetView : "";
   mobileNavConfig.customTarget = next;
   persistMobileNavConfig();
   renderMobileBottomNav();
   renderMobileBottomNavSettings();
   if (!silent) {
-    showToast(next ? `已将「${names[next]}」设为底部自定义组件` : "已清除底部自定义组件");
+    showToast(next ? `已绑定「${names[next]}」到底部栏` : "已取消自定义组件绑定");
   }
 }
 
 function openMobileBottomNavSettingsPanel() {
   const sidebar = document.querySelector("#sidebar");
-  const toggle = document.querySelector("#mobile-bnav-settings-toggle");
-  const body = document.querySelector("#mobile-bnav-settings-body");
   if (sidebar && !OverlayStore.hasModal("mobile-sidebar")) {
     openMobileSidebar();
   }
-  if (body && body.hidden) {
-    body.hidden = false;
-    toggle?.setAttribute("aria-expanded", "true");
-    toggle?.classList.add("is-open");
-  }
   window.setTimeout(() => {
-    document.querySelector("#mobile-bottom-nav-settings")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  }, 120);
+    openCustomSlotSheet();
+  }, 160);
 }
 
 function updateMobileBottomNavActive() {
@@ -4723,135 +4742,358 @@ function renderMobileBottomNav() {
 }
 
 function moveMobileNavSlot(slotId, delta) {
-  const idx = mobileNavConfig.order.indexOf(slotId);
+  if (slotId === "notes") return;
+  const movables = mobileNavConfig.order.filter((id) => id !== "notes");
+  const idx = movables.indexOf(slotId);
   const nextIdx = idx + delta;
-  if (idx < 0 || nextIdx < 0 || nextIdx >= mobileNavConfig.order.length) return;
-  const order = [...mobileNavConfig.order];
-  const [moved] = order.splice(idx, 1);
-  order.splice(nextIdx, 0, moved);
-  mobileNavConfig.order = order;
+  if (idx < 0 || nextIdx < 0 || nextIdx >= movables.length) return;
+  const [moved] = movables.splice(idx, 1);
+  movables.splice(nextIdx, 0, moved);
+  mobileNavConfig = normalizeMobileNavConfig({ ...mobileNavConfig, order: movables });
   persistMobileNavConfig();
   renderMobileBottomNav();
   renderMobileBottomNavSettings();
 }
 
+let customSlotSheetEventsBound = false;
+let customSlotSelectTimer = 0;
+let suppressCustomRowClick = false;
+
+function pulseCustomSlotPill() {
+  const pill = document.querySelector("#mobile-bnav-custom-pill");
+  if (!pill) return;
+  pill.classList.remove("is-updated");
+  void pill.offsetWidth;
+  pill.classList.add("is-updated");
+  window.setTimeout(() => {
+    pill.classList.remove("is-updated");
+  }, 650);
+}
+
+function renderCustomSlotSheet() {
+  const optionsEl = document.getElementById("custom-slot-sheet-options");
+  const unbindEl = document.getElementById("custom-slot-sheet-unbind");
+  const currentTarget = mobileNavConfig.customTarget || "";
+  const bindableViews = getCustomBindableViews();
+
+  if (optionsEl) {
+    optionsEl.innerHTML = bindableViews.map((view) => {
+      const selected = currentTarget === view;
+      return `<button type="button" class="custom-slot-option${selected ? " is-selected" : ""}" role="radio" aria-checked="${selected ? "true" : "false"}" data-custom-sheet-value="${esc(view)}">
+        <span class="custom-slot-option-left">
+          <span class="custom-slot-option-icon" aria-hidden="true">${MOBILE_NAV_SVG_ICONS[view] || MOBILE_NAV_SVG_ICONS.custom}</span>
+          <span class="custom-slot-option-label">${esc(names[view] || view)}</span>
+        </span>
+        <span class="custom-slot-option-check" aria-hidden="true">${selected ? MOBILE_NAV_CHECK_SVG : ""}</span>
+      </button>`;
+    }).join("");
+  }
+
+  if (unbindEl) {
+    const isUnbound = !currentTarget;
+    unbindEl.innerHTML = `<button type="button" class="custom-slot-option is-unbind${isUnbound ? " is-selected" : ""}" role="radio" aria-checked="${isUnbound ? "true" : "false"}" data-custom-sheet-value="">
+      <span class="custom-slot-option-left">
+        <span class="custom-slot-option-icon" aria-hidden="true">${MOBILE_NAV_BAN_SVG}</span>
+        <span class="custom-slot-option-label">暂不绑定</span>
+      </span>
+      <span class="custom-slot-option-hint">${isUnbound ? MOBILE_NAV_CHECK_SVG : "不在底部栏显示"}</span>
+    </button>`;
+  }
+}
+
+function applyCustomSlotSelection(nextValue) {
+  window.clearTimeout(customSlotSelectTimer);
+  const previous = mobileNavConfig.customTarget || "";
+  const bindableViews = getCustomBindableViews();
+  const resolved = bindableViews.includes(nextValue) ? nextValue : "";
+  mobileNavConfig.customTarget = resolved;
+  persistMobileNavConfig();
+  renderMobileBottomNav();
+  renderMobileBottomNavSettings();
+  renderCustomSlotSheet();
+
+  customSlotSelectTimer = window.setTimeout(() => {
+    OverlayStore.popModal("custom-slot-sheet-modal", "select");
+    if (previous !== resolved) {
+      window.setTimeout(pulseCustomSlotPill, 180);
+    }
+  }, 120);
+}
+
+function bindCustomSlotSheetEvents() {
+  if (customSlotSheetEventsBound) return;
+  customSlotSheetEventsBound = true;
+  const modal = document.getElementById("custom-slot-sheet-modal");
+  if (!modal) return;
+  const sheet = modal.querySelector(".custom-slot-sheet");
+  const handle = modal.querySelector("#custom-slot-sheet-handle");
+  const head = modal.querySelector("#custom-slot-sheet-head");
+  const dragTargets = [handle, head].filter(Boolean);
+
+  modal.addEventListener("click", (event) => {
+    const option = event.target.closest("[data-custom-sheet-value]");
+    if (!option) return;
+    applyCustomSlotSelection(option.dataset.customSheetValue || "");
+  });
+
+  let dragging = false;
+  let pointerId = null;
+  let startY = 0;
+  let startTime = 0;
+  let deltaY = 0;
+
+  const startDrag = (clientY, pId = null) => {
+    if (!OverlayStore.hasModal("custom-slot-sheet-modal")) return;
+    dragging = true;
+    pointerId = pId;
+    startY = clientY;
+    startTime = performance.now();
+    deltaY = 0;
+    if (sheet) sheet.classList.add("is-dragging");
+  };
+
+  const moveDrag = (clientY, event) => {
+    if (!dragging) return;
+    const rawDy = clientY - startY;
+    if (rawDy < 0) {
+      // Rubber-band damping when pulling upward
+      deltaY = -Math.sqrt(Math.abs(rawDy)) * 2.2;
+    } else {
+      deltaY = rawDy;
+    }
+    if (event?.cancelable) event.preventDefault();
+    if (sheet) {
+      sheet.style.transform = `translate3d(0, ${deltaY.toFixed(1)}px, 0)`;
+    }
+  };
+
+  const endDrag = () => {
+    if (!dragging) return;
+    dragging = false;
+    pointerId = null;
+    const elapsed = Math.max(1, performance.now() - startTime);
+    const velocity = Math.max(0, deltaY) / elapsed;
+    const shouldClose = deltaY > 80 || (velocity > 0.45 && deltaY > 28);
+    if (sheet) {
+      sheet.classList.remove("is-dragging");
+      sheet.style.transform = "";
+    }
+    if (shouldClose) {
+      OverlayStore.popModal("custom-slot-sheet-modal", "swipe");
+    }
+  };
+
+  dragTargets.forEach((target) => {
+    target.addEventListener("pointerdown", (event) => {
+      if (event.button !== undefined && event.button !== 0) return;
+      if (event.target?.closest?.("button")) return;
+      startDrag(event.clientY, event.pointerId);
+      try { target.setPointerCapture(event.pointerId); } catch {}
+    });
+    target.addEventListener("pointermove", (event) => {
+      if (!dragging || (pointerId !== null && event.pointerId !== pointerId)) return;
+      moveDrag(event.clientY, event);
+    });
+    target.addEventListener("pointerup", () => endDrag());
+    target.addEventListener("pointercancel", () => endDrag());
+  });
+}
+
+function openCustomSlotSheet() {
+  const modal = document.getElementById("custom-slot-sheet-modal");
+  if (!modal) return;
+  bindCustomSlotSheetEvents();
+  renderCustomSlotSheet();
+  const sheet = modal.querySelector(".custom-slot-sheet");
+  if (sheet) {
+    sheet.classList.remove("is-dragging");
+    sheet.style.transform = "";
+  }
+  OverlayStore.pushModal({
+    id: "custom-slot-sheet-modal",
+    type: "sheet",
+    level: "L3",
+    el: modal,
+    backdrop: false,
+    closeOnBackdrop: true,
+    exitDurationMs: 220,
+    onClose: () => {
+      window.clearTimeout(customSlotSelectTimer);
+      if (sheet) {
+        sheet.classList.remove("is-dragging");
+        sheet.style.transform = "";
+      }
+    }
+  });
+}
+
 function renderMobileBottomNavSettings() {
-  const summaryEl = document.querySelector("#mobile-bnav-settings-summary");
-  const selectEl = document.querySelector("#mobile-custom-target-select");
-  const clearBtn = document.querySelector("#mobile-custom-clear-btn");
-  const hintEl = document.querySelector("#mobile-bnav-custom-hint");
   const listEl = document.querySelector("#mobile-bnav-order-list");
   const notePlusToggle = document.querySelector("#mobile-bnav-note-plus-toggle");
-  if (summaryEl) {
-    summaryEl.textContent = mobileNavConfig.customTarget
-      ? `自定义：${names[mobileNavConfig.customTarget] || mobileNavConfig.customTarget}`
-      : "调整顺序与自定义组件";
-  }
-  if (selectEl) {
-    selectEl.innerHTML = `<option value="">未绑定</option>${WORKSPACE_BINDABLE_VIEWS.map((view) => `<option value="${view}">${esc(symbols[view] || "")} ${esc(names[view])}</option>`).join("")}`;
-    selectEl.value = mobileNavConfig.customTarget || "";
-  }
-  if (clearBtn) clearBtn.hidden = !mobileNavConfig.customTarget;
-  if (hintEl) {
-    hintEl.textContent = mobileNavConfig.customTarget
-      ? `当前绑定「${names[mobileNavConfig.customTarget]}」，可在下方切换：`
-      : "选择要绑定到底部栏的模块：";
-  }
   if (notePlusToggle) notePlusToggle.checked = Boolean(mobileNavConfig.showNotePlus);
   if (listEl) {
-    listEl.innerHTML = mobileNavConfig.order.map((slotId, index) => {
-      const meta = getMobileNavSlotMeta(slotId);
-      const isFirst = index === 0;
-      const isLast = index === mobileNavConfig.order.length - 1;
-      return `<li class="mobile-bnav-order-item" data-bnav-order-id="${slotId}">
-        <button type="button" class="mobile-bnav-drag-handle" data-bnav-drag-handle="${slotId}" aria-label="拖动调整${esc(meta.label)}位置">⋮⋮</button>
+    const customLabel = mobileNavConfig.customTarget ? (names[mobileNavConfig.customTarget] || "已绑定") : "未绑定";
+    listEl.innerHTML = mobileNavConfig.order.map((slotId) => {
+      const meta = getMobileNavSlotMeta(slotId, { forSettingsRow: true });
+      const isCustom = slotId === "custom";
+      const isPinned = slotId === "notes";
+      const displayLabel = isCustom ? "自定义" : meta.label;
+      const handleHtml = isPinned
+        ? `<span class="mobile-bnav-pin-badge" title="固定在中间位置" aria-label="固定在中间位置">${MOBILE_NAV_LOCK_SVG}</span>`
+        : `<button type="button" class="mobile-bnav-drag-handle" data-bnav-drag-handle="${slotId}" aria-label="按住拖拽调整${esc(meta.label)}顺序">${MOBILE_NAV_GRIP_SVG}</button>`;
+      return `<li class="mobile-bnav-order-item${isCustom ? " is-custom-row" : ""}${isPinned ? " is-pinned" : ""}" data-bnav-order-id="${slotId}">
+        ${handleHtml}
         <span class="mobile-bnav-order-icon" aria-hidden="true">${meta.icon}</span>
-        <span class="mobile-bnav-order-name">${esc(meta.fullLabel)}</span>
-        <span class="mobile-bnav-order-arrows">
-          <button type="button" class="mobile-bnav-arrow" data-bnav-move="${slotId}" data-bnav-delta="-1" aria-label="上移"${isFirst ? " disabled" : ""}>↑</button>
-          <button type="button" class="mobile-bnav-arrow" data-bnav-move="${slotId}" data-bnav-delta="1" aria-label="下移"${isLast ? " disabled" : ""}>↓</button>
-        </span>
+        <span class="mobile-bnav-order-name">${esc(displayLabel)}</span>
+        ${isCustom ? `<button type="button" class="mobile-bnav-custom-pill${mobileNavConfig.customTarget ? " is-bound" : ""}" id="mobile-bnav-custom-pill" data-open-custom-sheet="1" aria-label="选择自定义组件，当前${esc(customLabel)}"><span>${esc(customLabel)}</span><svg class="mobile-bnav-pill-caret" viewBox="0 0 12 12" width="9" height="9" fill="currentColor" aria-hidden="true"><path d="M2.6 4.2 6 7.9l3.4-3.7Z"/></svg></button>` : ""}
       </li>`;
     }).join("");
-    listEl.querySelectorAll("[data-bnav-move]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        moveMobileNavSlot(btn.dataset.bnavMove, Number(btn.dataset.bnavDelta));
-      });
+
+    const customRow = listEl.querySelector(".mobile-bnav-order-item.is-custom-row");
+    customRow?.addEventListener("click", (event) => {
+      if (suppressCustomRowClick) return;
+      if (event.target?.closest?.("[data-bnav-drag-handle]")) return;
+      openCustomSlotSheet();
     });
     bindMobileBottomNavOrderDrag(listEl);
   }
 }
 
 function bindMobileBottomNavOrderDrag(listEl) {
+  const MOVABLE_VISUAL_POSITIONS = [0, 1, 3, 4];
   let draggingRow = null;
-  const finish = () => {
-    if (!draggingRow) return;
-    draggingRow.classList.remove("is-dragging");
-    listEl.classList.remove("is-reordering");
-    const nextOrder = [...listEl.querySelectorAll("[data-bnav-order-id]")].map((el) => el.dataset.bnavOrderId);
-    draggingRow = null;
-    mobileNavConfig = normalizeMobileNavConfig({ ...mobileNavConfig, order: nextOrder });
-    persistMobileNavConfig();
-    renderMobileBottomNav();
-    renderMobileBottomNavSettings();
+  let allRows = [];
+  let movableRows = [];
+  let rowHeight = 0;
+  let startVisualIndex = -1;
+  let startMovableIndex = -1;
+  let currentMovableIndex = -1;
+  let startY = 0;
+
+  const updateTransforms = (dragDy) => {
+    // Keep pinned middle row (notes at index 2) anchored at 0px
+    allRows.forEach((row) => {
+      if (row.dataset.bnavOrderId === "notes") {
+        row.style.transform = "";
+      }
+    });
+    movableRows.forEach((row, mIdx) => {
+      if (mIdx === startMovableIndex) {
+        row.style.transform = `translate3d(0, ${dragDy}px, 0) scale(1.02)`;
+        return;
+      }
+      // Where does mIdx land after removing startMovableIndex and inserting at currentMovableIndex?
+      let targetMIdx = mIdx;
+      if (startMovableIndex < currentMovableIndex && mIdx > startMovableIndex && mIdx <= currentMovableIndex) {
+        targetMIdx = mIdx - 1;
+      } else if (startMovableIndex > currentMovableIndex && mIdx >= currentMovableIndex && mIdx < startMovableIndex) {
+        targetMIdx = mIdx + 1;
+      }
+      const shift = (MOVABLE_VISUAL_POSITIONS[targetMIdx] - MOVABLE_VISUAL_POSITIONS[mIdx]) * rowHeight;
+      row.style.transform = shift ? `translate3d(0, ${shift}px, 0)` : "";
+    });
   };
+
+  const finish = (committed) => {
+    if (!draggingRow) return;
+    const movedRow = draggingRow;
+    const finalMIdx = currentMovableIndex;
+    const initialMIdx = startMovableIndex;
+    draggingRow = null;
+
+    allRows.forEach((row) => {
+      row.style.transform = "";
+      row.classList.remove("is-dragging", "is-displaced");
+    });
+    listEl.classList.remove("is-reordering");
+
+    if (committed && finalMIdx !== initialMIdx && finalMIdx >= 0) {
+      const movableIds = movableRows.map((el) => el.dataset.bnavOrderId);
+      const [movedId] = movableIds.splice(initialMIdx, 1);
+      movableIds.splice(finalMIdx, 0, movedId);
+      mobileNavConfig = normalizeMobileNavConfig({ ...mobileNavConfig, order: movableIds });
+      persistMobileNavConfig();
+      renderMobileBottomNav();
+      renderMobileBottomNavSettings();
+    }
+    movedRow.blur?.();
+    allRows = [];
+    movableRows = [];
+    window.setTimeout(() => { suppressCustomRowClick = false; }, 60);
+  };
+
   listEl.querySelectorAll("[data-bnav-drag-handle]").forEach((handle) => {
     handle.addEventListener("pointerdown", (event) => {
       if (event.button !== undefined && event.button !== 0) return;
       const row = handle.closest("[data-bnav-order-id]");
-      if (!row) return;
+      if (!row || row.dataset.bnavOrderId === "notes") return;
       event.preventDefault();
+      event.stopPropagation();
+
+      allRows = [...listEl.querySelectorAll("[data-bnav-order-id]")];
+      movableRows = allRows.filter((el) => el.dataset.bnavOrderId !== "notes");
+      startVisualIndex = allRows.indexOf(row);
+      startMovableIndex = movableRows.indexOf(row);
+      if (startVisualIndex < 0 || startMovableIndex < 0) return;
+      currentMovableIndex = startMovableIndex;
+      rowHeight = row.getBoundingClientRect().height || 52;
+      startY = event.clientY;
       draggingRow = row;
+      suppressCustomRowClick = true;
+
+      if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+        try { navigator.vibrate(10); } catch {}
+      }
+
       row.classList.add("is-dragging");
       listEl.classList.add("is-reordering");
       try { handle.setPointerCapture(event.pointerId); } catch {}
+
       const onMove = (moveEvent) => {
         if (!draggingRow) return;
         moveEvent.preventDefault();
-        const siblings = [...listEl.querySelectorAll("[data-bnav-order-id]")].filter((el) => el !== draggingRow);
-        for (const sibling of siblings) {
-          const rect = sibling.getBoundingClientRect();
-          if (moveEvent.clientY >= rect.top && moveEvent.clientY <= rect.bottom) {
-            const insertAfter = moveEvent.clientY > rect.top + rect.height / 2;
-            const nextSibling = insertAfter ? sibling.nextSibling : sibling;
-            if (nextSibling !== draggingRow) listEl.insertBefore(draggingRow, nextSibling);
-            break;
+        const rawDy = moveEvent.clientY - startY;
+        const minDy = -startVisualIndex * rowHeight;
+        const maxDy = (allRows.length - 1 - startVisualIndex) * rowHeight;
+        const clampedDy = Math.max(minDy, Math.min(maxDy, rawDy));
+        const targetCenterY = startVisualIndex * rowHeight + clampedDy;
+        // Snap target to the nearest movable slot [0, 1, 3, 4]
+        let nearestMIdx = 0;
+        let nearestDist = Infinity;
+        MOVABLE_VISUAL_POSITIONS.forEach((vPos, mIdx) => {
+          const dist = Math.abs(targetCenterY - vPos * rowHeight);
+          if (dist < nearestDist) {
+            nearestDist = dist;
+            nearestMIdx = mIdx;
           }
-        }
+        });
+        currentMovableIndex = nearestMIdx;
+        updateTransforms(clampedDy);
       };
+
       const onUp = () => {
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
         window.removeEventListener("pointercancel", onUp);
-        finish();
+        finish(true);
       };
-      window.addEventListener("pointermove", onMove);
+      const onCancel = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onCancel);
+        finish(false);
+      };
+
+      window.addEventListener("pointermove", onMove, { passive: false });
       window.addEventListener("pointerup", onUp);
-      window.addEventListener("pointercancel", onUp);
+      window.addEventListener("pointercancel", onCancel);
     });
   });
 }
 
 function initMobileBottomNavSettings() {
-  const toggle = document.querySelector("#mobile-bnav-settings-toggle");
-  const body = document.querySelector("#mobile-bnav-settings-body");
-  const selectEl = document.querySelector("#mobile-custom-target-select");
-  const clearBtn = document.querySelector("#mobile-custom-clear-btn");
   const notePlusToggle = document.querySelector("#mobile-bnav-note-plus-toggle");
   const resetBtn = document.querySelector("#mobile-bnav-reset-btn");
-  toggle?.addEventListener("click", () => {
-    if (!body) return;
-    const willOpen = body.hidden;
-    body.hidden = !willOpen;
-    toggle.setAttribute("aria-expanded", String(willOpen));
-    toggle.classList.toggle("is-open", willOpen);
-  });
-  selectEl?.addEventListener("change", (event) => {
-    setMobileCustomTarget(event.target.value);
-  });
-  clearBtn?.addEventListener("click", () => {
-    setMobileCustomTarget("");
-  });
   notePlusToggle?.addEventListener("change", (event) => {
     mobileNavConfig.showNotePlus = Boolean(event.target.checked);
     persistMobileNavConfig();
@@ -5161,7 +5403,7 @@ function authUi() {
     setSyncLabel("已连接云端"); signout.hidden = false;
   } else {
     const cloudCached = configured() && localStorage.getItem(MODE_KEY) === "cloud";
-    label.textContent = "本地空间"; subtitle.textContent = configured() ? "点击连接云端同步" : "点击查看同步设置";
+    label.textContent = "本地空间"; subtitle.textContent = configured() ? "本机保存 · 云同步" : "本机保存 · 设置";
     document.querySelector("#privacy-copy").textContent = configured() ? "内容保存在当前设备" : "当前为本机保存模式";
     setSyncLabel(cloudCached ? "正在连接云端…" : "本机保存", cloudCached ? "busy" : "ok"); signout.hidden = true;
   }
