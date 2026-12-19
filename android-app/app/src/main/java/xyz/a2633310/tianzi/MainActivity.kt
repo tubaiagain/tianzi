@@ -32,6 +32,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.WindowInsetsCompat
 import java.io.File
 
@@ -66,17 +67,60 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         val rootContainer = findViewById<View>(R.id.root_container)
-        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, windowInsets ->
-            val systemBars = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars())
-            val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
+        var imeAnimationCount = 0
+
+        fun applyRootPadding(view: View, insets: WindowInsetsCompat) {
+            val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             view.setPadding(
                 systemBars.left,
                 systemBars.top,
                 systemBars.right,
                 maxOf(systemBars.bottom, ime.bottom)
             )
+        }
+
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, windowInsets ->
+            if (imeAnimationCount == 0) {
+                applyRootPadding(view, windowInsets)
+            }
             WindowInsetsCompat.CONSUMED
         }
+
+        ViewCompat.setWindowInsetsAnimationCallback(
+            rootContainer,
+            object : WindowInsetsAnimationCompat.Callback(DISPATCH_MODE_STOP) {
+                override fun onPrepare(animation: WindowInsetsAnimationCompat) {
+                    if ((animation.typeMask and WindowInsetsCompat.Type.ime()) != 0) {
+                        imeAnimationCount += 1
+                    }
+                }
+
+                override fun onProgress(
+                    insets: WindowInsetsCompat,
+                    runningAnimations: MutableList<WindowInsetsAnimationCompat>
+                ): WindowInsetsCompat {
+                    if (runningAnimations.any { (it.typeMask and WindowInsetsCompat.Type.ime()) != 0 }) {
+                        applyRootPadding(rootContainer, insets)
+                    }
+                    return insets
+                }
+
+                override fun onEnd(animation: WindowInsetsAnimationCompat) {
+                    if ((animation.typeMask and WindowInsetsCompat.Type.ime()) != 0) {
+                        imeAnimationCount = (imeAnimationCount - 1).coerceAtLeast(0)
+                        if (imeAnimationCount == 0) {
+                            val latestInsets = ViewCompat.getRootWindowInsets(rootContainer)
+                            if (latestInsets != null) {
+                                applyRootPadding(rootContainer, latestInsets)
+                            } else {
+                                ViewCompat.requestApplyInsets(rootContainer)
+                            }
+                        }
+                    }
+                }
+            }
+        )
 
         webView = findViewById(R.id.web_view)
         progressBar = findViewById(R.id.loading_progress)

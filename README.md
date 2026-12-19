@@ -36,7 +36,7 @@ python -m http.server 8000
 
 ## 安卓外壳
 
-安卓项目位于 [`android-app/`](./android-app/)。它是联网加载 `https://2633310.xyz/` 的 Android WebView 外壳，不把网页文件打包进 APK。它启用 JavaScript 和 DOM 存储，以便网站运行和保存 Supabase 登录会话；外部网址会交给系统浏览器打开；原生层启用透明状态栏与浅色状态栏图标（Edge-to-Edge，搭配 `#F5F4EF` 根背景与系统栏安全区留白），避免默认主题紫色遮挡；同时注入 `TianziAndroid` 桥接并配置 `REQUEST_INSTALL_PACKAGES` 与 `FileProvider`，支持在“设置 → 检查更新”中检测到新版 `androidVersionCode` 时通过系统 `DownloadManager` 自动下载并调起安装包更新。
+安卓项目位于 [`android-app/`](./android-app/)。它是联网加载 `https://2633310.xyz/` 的 Android WebView 外壳，不把网页文件打包进 APK。它启用 JavaScript 和 DOM 存储，以便网站运行和保存 Supabase 登录会话；外部网址会交给系统浏览器打开；原生层启用透明状态栏与浅色状态栏图标（Edge-to-Edge，搭配 `#F5F4EF` 根背景与系统栏安全区留白），避免默认主题紫色遮挡；同时通过 `WindowInsetsAnimationCompat.Callback`（API 30+）在软键盘弹起/收起的每一帧同步更新根容器底部内边距（API 29 及以下自动回退至 `OnApplyWindowInsetsListener`），让贴底抽屉与底栏跟随软键盘逐帧上下滑动；同时注入 `TianziAndroid` 桥接并配置 `REQUEST_INSTALL_PACKAGES` 与 `FileProvider`，支持在“设置 → 检查更新”中检测到新版 `androidVersionCode` 时通过系统 `DownloadManager` 自动下载并调起安装包更新。
 
 - 正常网页内容更新只需发布网站，已安装的 APK 下次联网打开会读取线上版本，无须为网页改动重做 APK。
 - 安卓外壳本身（例如启动地址、原生配置、状态栏主题或权限）变化时，才需要重新构建 APK。
