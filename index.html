@@ -13,7 +13,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./styles.css?v=kb-card-toolbar-1" />
+    <link rel="stylesheet" href="./styles.css?v=mobile-bottom-nav-12" />
   </head>
   <body>
     <div class="app-shell">
@@ -33,6 +33,39 @@
           <button class="nav-item" data-view="novels"><span class="nav-icon">▧</span>小说创作 <span class="nav-count" data-count="novels">0</span></button>
           <button class="nav-item" data-view="todos"><span class="nav-icon">☑</span>待办 <span class="nav-count" data-count="todos">0</span></button>
         </nav>
+        <section class="mobile-bottom-nav-settings" id="mobile-bottom-nav-settings" aria-label="底部栏设置">
+          <div class="mobile-custom-drop-banner" id="mobile-custom-drop-banner" data-custom-dropzone="1">
+            <span class="drop-icon">⊞</span>
+            <span>拖到此处设为「自定义组件」</span>
+          </div>
+          <button type="button" class="mobile-bnav-settings-toggle" id="mobile-bnav-settings-toggle" aria-expanded="false" aria-controls="mobile-bnav-settings-body">
+            <span class="mobile-bnav-toggle-text">
+              <strong>底部栏设置</strong>
+              <small id="mobile-bnav-settings-summary">调整顺序与自定义组件</small>
+            </span>
+            <span class="mobile-bnav-chevron" aria-hidden="true">⌄</span>
+          </button>
+          <div class="mobile-bnav-settings-body" id="mobile-bnav-settings-body" hidden>
+            <div class="mobile-bnav-custom-card" id="mobile-custom-slot-dropzone" data-custom-dropzone="1">
+              <div class="mobile-bnav-custom-head">
+                <span>自定义组件</span>
+                <button type="button" class="mobile-bnav-clear-btn" id="mobile-custom-clear-btn" hidden>清除</button>
+              </div>
+              <p class="mobile-bnav-custom-hint" id="mobile-bnav-custom-hint">长按拖动上方工作空间条目到此处，或直接选择：</p>
+              <select class="select-filter mobile-bnav-select" id="mobile-custom-target-select" aria-label="选择自定义组件绑定模块"></select>
+            </div>
+            <div class="mobile-bnav-order-head">
+              <span>底部栏顺序</span>
+              <small>拖拽或点箭头</small>
+            </div>
+            <ul class="mobile-bnav-order-list" id="mobile-bnav-order-list"></ul>
+            <label class="mobile-bnav-switch-row">
+              <span>小记上方显示「＋」</span>
+              <input type="checkbox" id="mobile-bnav-note-plus-toggle" checked />
+            </label>
+            <button type="button" class="button quiet mobile-bnav-reset-btn" id="mobile-bnav-reset-btn">恢复默认底部栏</button>
+          </div>
+        </section>
         <div class="sidebar-bottom">
           <div class="privacy-card">
             <span class="privacy-icon">⌑</span>
@@ -63,6 +96,8 @@
         <footer class="footer"><span>持续创造，竭尽完美</span><span class="sync-state"><i></i><span id="sync-label">本机保存</span></span></footer>
       </main>
     </div>
+
+    <nav class="mobile-bottom-nav" id="mobile-bottom-nav" aria-label="移动端底部导航"></nav>
 
     <button type="button" class="mobile-note-add" id="mobile-note-add" aria-label="写一则小记">＋</button>
 
@@ -337,6 +372,6 @@
       </section>
     </div>
     <div class="toast" id="toast" role="status"></div>
-    <script type="module" src="./app.js?v=kb-card-toolbar-1"></script>
+    <script type="module" src="./app.js?v=mobile-bottom-nav-12"></script>
   </body>
 </html>

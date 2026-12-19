@@ -36,6 +36,9 @@ const APP_WEB_VERSION = "2026.11.30.2";
 const APP_WEB_UPDATED_AT = "2026-11-30 21:28";
 const DEFAULT_VIEW_KEY = "tianzi.default-view.v1";
 const NAV_ORDER_KEY = "tianzi.nav-order.v1";
+const MOBILE_BOTTOM_NAV_KEY = "tianzi.mobile-bottom-nav.v1";
+const MOBILE_BOTTOM_NAV_DEFAULT_ORDER = ["daily", "todos", "notes", "knowledge", "custom"];
+const WORKSPACE_BINDABLE_VIEWS = ["home", "knowledge", "notes", "skills", "assets", "novels", "todos"];
 const NOTE_DELETE_AFTER_CONVERT_KEY = "tianzi.note-delete-after-convert.v1";
 const TODO_LIST_SCOPE_KEY = "tianzi.todo-list-scope.v1";
 const TODO_VIEW_KEY = "tianzi.todo-view.v1";
@@ -50,8 +53,8 @@ const PENDING_DELETE_KEY = "tianzi.pending-delete.v1";
 const DEFAULT_NOTE_TAG = "随笔";
 const DRAFT_NOTE_TAG = "草稿";
 const DEFAULT_NOTE_TAGS = [DEFAULT_NOTE_TAG, DRAFT_NOTE_TAG];
-const names = { home: "总览", knowledge: "知识库", notes: "小记", skills: "技能点", assets: "财产管理", novels: "小说创作", todos: "待办" };
-const symbols = { knowledge: "▤", notes: "✎", skills: "◈", assets: "◉", novels: "▧", todos: "☑" };
+const names = { home: "总览", knowledge: "知识库", notes: "小记", skills: "技能点", assets: "财产管理", novels: "小说创作", todos: "待办", daily: "日常" };
+const symbols = { home: "⌂", knowledge: "▤", notes: "✎", skills: "◈", assets: "◉", novels: "▧", todos: "☑", daily: "☀" };
 const descriptions = { knowledge: "收藏知识，让思考彼此连接。", notes: "随手记下正在发生的想法。", skills: "记录正在练习与掌握的能力。", assets: "轻量整理个人资产概览。", novels: "收纳故事、章节与灵感。" };
 const form = document.querySelector("#entry-form");
 const content = document.querySelector("#content");
@@ -61,7 +64,12 @@ let session = null;
 let entries = readLocal();
 if (migrateKnowledgeEntries(entries)) persistLocal();
 let noteTags = readNoteTags();
-let currentView = names[localStorage.getItem(DEFAULT_VIEW_KEY)] ? localStorage.getItem(DEFAULT_VIEW_KEY) : "home";
+function getDefaultInitialView() {
+  const stored = localStorage.getItem(DEFAULT_VIEW_KEY);
+  if (stored && names[stored]) return stored;
+  return window.matchMedia?.("(max-width: 700px)").matches ? "notes" : "home";
+}
+let currentView = getDefaultInitialView();
 let searchQuery = "";
 let realtimeChannel = null;
 let lastCloudSyncAt = 0;
@@ -1411,7 +1419,15 @@ function renderHome() {
   <div class="section-line"><h3>最近整理</h3><a href="#" data-view-link="knowledge">查看全部 →</a></div>${recent.length ? `<div class="recent-list">${recent.map((entry) => `<button class="recent-card" data-edit="${esc(entry.id)}"><span class="recent-meta"><span>${symbols[entry.kind]} ${names[entry.kind]}</span><span>${shortDate(entry.updatedAt)}</span></span>${entry.kind === "notes" ? `<p>${preview(notePlainText(entry.content, entry.data?.richText) || entry.title, 100)}</p>` : `<strong>${esc(entry.title)}</strong><p>${preview(entry.content, 100)}</p>`}</button>`).join("")}</div>` : `<div class="empty-state"><div class="empty-illustration">✧</div><h3>从一条记录开始</h3><p>你可以先记下一点想法，之后再慢慢整理。</p><button class="button primary" data-new="notes">写一则小记 <span>↗</span></button></div>`}
   <div class="section-line"><h3>轻量财产概览</h3><a href="#assets" data-view-link="assets">打开财产管理 →</a></div><div class="asset-total"><div><span>已记录资产估值（按币种）</span><strong>${currencySummary(assets)}</strong></div><small>${assets.length} 项 · 手动记录</small></div>${renderTodayTodoReminder()}`;
 }
+function renderDailyPlaceholder() {
+  return `<section class="daily-placeholder">
+    <div class="daily-placeholder-icon">☀</div>
+    <h2>日常</h2>
+    <p>该模块暂未启用，后续会在这里补充日常记录与打卡功能。</p>
+  </section>`;
+}
 function renderCollection(kind) {
+  if (kind === "daily") return `${pageHeading("日常", "记录每一天的节奏与状态。")}${renderDailyPlaceholder()}`;
   if (kind === "todos") return `${pageHeading("待办", "把计划拆成清晰的一步步，按你的节奏完成。")}${renderTodoBoard()}`;
   if (kind === "knowledge") return renderKnowledgeWorkspace();
   const list = filtered(kind);
@@ -1436,6 +1452,8 @@ function render() {
   if (!inKbFocus) closeSpaceOverlay();
   document.body.classList.toggle("novel-fullscreen", Boolean(activeNovelBookId && novelFullscreen));
   document.body.classList.toggle("mobile-fab-view", ["notes", "knowledge", "skills", "assets", "todos"].includes(currentView) || (currentView === "novels" && !activeNovelBookId));
+  document.body.classList.toggle("mobile-note-plus-on", Boolean(mobileNavConfig?.showNotePlus));
+  updateMobileBottomNavActive();
   const globalSearchInput = document.querySelector("#global-search");
   if (globalSearchInput) {
     globalSearchInput.placeholder = currentView === "knowledge" ? "搜索知识库或文档..." : "搜索内容…";
@@ -1467,7 +1485,11 @@ function render() {
     const inlineEditor = document.querySelector("#inline-note-content");
     const inlineToolbar = document.querySelector("#inline-note-toolbar");
     inlineEditor.innerHTML = inlineNoteDraft ? sanitizeNoteHtml(inlineNoteDraft) : "";
-    renderNoteTagPicker(inlineNoteTags, "note-tag-picker-inline");
+    renderNoteTagPicker(
+      inlineNoteTags.length ? inlineNoteTags : [DEFAULT_NOTE_TAG],
+      "note-tag-picker-inline",
+      { autoDefault: inlineNoteTags.length === 0 }
+    );
     const submitInlineNote = async () => {
       if (inlineNoteSubmitting) return;
       inlineNoteSubmitting = true;
@@ -1799,6 +1821,54 @@ function setKindForm(kind) {
   form.elements.content.required = false;
   document.querySelector("#note-autosave-hint").hidden = kind !== "notes";
 }
+function bindNoteEditorScrollThumb(editor) {
+  if (!editor || editor.dataset.scrollThumbBound === "1") return;
+  editor.dataset.scrollThumbBound = "1";
+  const host = editor.closest("#entry-form") || editor.parentElement;
+  if (!host) return;
+  const thumb = document.createElement("span");
+  thumb.className = "note-scroll-thumb";
+  thumb.setAttribute("aria-hidden", "true");
+  host.appendChild(thumb);
+  let hideTimer = 0;
+  let rafId = 0;
+  const update = (reveal = false) => {
+    rafId = 0;
+    const modal = document.getElementById("entry-modal");
+    if (!modal || modal.hidden || !modal.classList.contains("note-sheet-mode") || !window.matchMedia("(max-width: 700px)").matches) {
+      thumb.classList.remove("is-visible");
+      return;
+    }
+    const maxScroll = editor.scrollHeight - editor.clientHeight;
+    if (maxScroll <= 2) {
+      thumb.classList.remove("is-visible");
+      return;
+    }
+    const editorRect = editor.getBoundingClientRect();
+    const hostRect = host.getBoundingClientRect();
+    const inset = 4;
+    const trackTop = editorRect.top - hostRect.top + inset;
+    const trackHeight = Math.max(24, editorRect.height - inset * 2);
+    const ratio = editor.clientHeight / editor.scrollHeight;
+    const thumbHeight = Math.min(trackHeight, Math.max(28, trackHeight * ratio));
+    const progress = Math.max(0, Math.min(1, editor.scrollTop / maxScroll));
+    const thumbTop = trackTop + (trackHeight - thumbHeight) * progress;
+    thumb.style.height = `${thumbHeight}px`;
+    thumb.style.transform = `translateY(${thumbTop}px)`;
+    if (reveal) {
+      thumb.classList.add("is-visible");
+      clearTimeout(hideTimer);
+      hideTimer = window.setTimeout(() => thumb.classList.remove("is-visible"), 650);
+    }
+  };
+  const schedule = (reveal = false) => {
+    if (rafId) cancelAnimationFrame(rafId);
+    rafId = requestAnimationFrame(() => update(reveal));
+  };
+  editor.addEventListener("scroll", () => schedule(true), { passive: true });
+  editor.addEventListener("input", () => schedule(false));
+  window.addEventListener("resize", () => schedule(false));
+}
 function ensureModalNoteEditorBound() {
   if (modalNoteBound) return;
   modalNoteBound = true;
@@ -1808,6 +1878,7 @@ function ensureModalNoteEditorBound() {
     onChange: syncNoteDraftsSnapshot,
     onSubmitShortcut: () => form.requestSubmit()
   });
+  bindNoteEditorScrollThumb(modalEditor);
 }
 function openEntry(entry = null, kind = "notes") {
   const selectedKind = entry?.kind || kind;
@@ -1817,7 +1888,7 @@ function openEntry(entry = null, kind = "notes") {
   form.elements.title.value = entry?.title || "";
   form.elements.content.value = entry?.content || "";
   form.elements.tags.value = (entry?.tags || []).join(", ");
-  renderNoteTagPicker(entry?.tags || []);
+  if (selectedKind !== "notes") renderNoteTagPicker(entry?.tags || []);
   form.elements.project.value = entry?.data?.project || "";
   form.elements.chapter.value = entry?.data?.chapter || "";
   form.elements.category.value = entry?.data?.category || "";
@@ -1837,6 +1908,7 @@ function openEntry(entry = null, kind = "notes") {
     button.dataset.entryId = entry?.id || "";
   });
   document.querySelector("#entry-modal").classList.toggle("note-sheet-mode", selectedKind === "notes");
+  document.querySelector("#entry-modal").classList.toggle("is-new-note", selectedKind === "notes" && !entry);
   const cancelBtn = document.querySelector("#entry-cancel-button");
   const submitBtn = document.querySelector("#entry-submit-button");
   if (selectedKind === "notes") {
@@ -1846,9 +1918,12 @@ function openEntry(entry = null, kind = "notes") {
     const originalHtml = sanitizeNoteHtml(modalEditor.innerHTML);
     const originalTags = entry?.tags ? [...entry.tags] : [];
     activeModalNoteState = { id: entry?.id || "", isNew: !entry, originalHtml, originalTags };
+    renderNoteTagPicker(entry ? (entry.tags || []) : [DEFAULT_NOTE_TAG], "note-tag-picker", { autoDefault: !entry });
     cancelBtn.hidden = Boolean(entry);
     cancelBtn.textContent = "关闭";
     submitBtn.innerHTML = entry ? "完成 <span>✓</span>" : "保存小记 <span>↗</span>";
+    submitBtn.setAttribute("aria-label", entry ? "完成" : "保存小记");
+    submitBtn.setAttribute("title", entry ? "完成" : "保存小记");
   } else {
     activeModalNoteState = null;
     cancelBtn.hidden = false;
@@ -1856,6 +1931,7 @@ function openEntry(entry = null, kind = "notes") {
     submitBtn.innerHTML = "保存记录 <span>↗</span>";
   }
   showModal("entry-modal");
+  if (selectedKind === "notes") requestAnimationFrame(() => layoutNoteTagOverflow("note-tag-picker"));
   (selectedKind === "notes" ? document.querySelector("#modal-note-content") : form.elements.title).focus();
 }
 function startNoteCapture() {
@@ -1863,36 +1939,170 @@ function startNoteCapture() {
   if (currentView !== "notes") setView("notes");
   requestAnimationFrame(() => document.querySelector("#inline-note-content")?.focus());
 }
+function closeNoteTagOverflowMenu() {
+  document.querySelectorAll(".note-tag-overflow-menu").forEach((menu) => menu.remove());
+  document.querySelectorAll("[data-note-tag-more]").forEach((btn) => btn.setAttribute("aria-expanded", "false"));
+}
+function updateNoteTagMoreButtonState(picker) {
+  const moreBtn = picker?.querySelector("[data-note-tag-more]");
+  if (!moreBtn) return;
+  const hiddenSelectedCount = [...picker.querySelectorAll("[data-tag][hidden][aria-pressed='true']")].length;
+  moreBtn.classList.toggle("has-selected", hiddenSelectedCount > 0);
+  moreBtn.textContent = hiddenSelectedCount > 0 ? `⋯ ${hiddenSelectedCount}` : "⋯";
+  moreBtn.setAttribute("aria-label", hiddenSelectedCount > 0 ? `更多标签（已选 ${hiddenSelectedCount} 个）` : "更多标签");
+}
+function applyNoteTagButtonToggle(picker, button, pickerId) {
+  const tag = button.dataset.tag;
+  const active = button.getAttribute("aria-pressed") === "true";
+  const isAutoDefault = picker.dataset.autoDefaultTag === "1";
+  if (!active && isAutoDefault && tag !== DEFAULT_NOTE_TAG) {
+    picker.querySelectorAll(`[data-tag]`).forEach((btn) => {
+      if (btn.dataset.tag === DEFAULT_NOTE_TAG) {
+        btn.setAttribute("aria-pressed", "false");
+        btn.classList.remove("selected");
+      }
+    });
+    picker.dataset.autoDefaultTag = "0";
+  }
+  button.setAttribute("aria-pressed", String(!active));
+  button.classList.toggle("selected", !active);
+  if (isAutoDefault && tag === DEFAULT_NOTE_TAG && active) {
+    picker.dataset.autoDefaultTag = "0";
+  }
+  if (pickerId === "note-tag-picker-inline") {
+    inlineNoteTags = picker.dataset.autoDefaultTag === "1" ? [] : selectedNoteTags(pickerId);
+  }
+  updateNoteTagMoreButtonState(picker);
+  syncNoteDraftsSnapshot();
+}
+function openNoteTagOverflowMenu(picker, moreBtn, pickerId) {
+  const existing = document.querySelector(".note-tag-overflow-menu");
+  if (existing) {
+    closeNoteTagOverflowMenu();
+    return;
+  }
+  const hiddenTags = [...picker.querySelectorAll("[data-tag][hidden]")];
+  if (!hiddenTags.length) return;
+  const host = picker.closest("#note-tags-field") || picker;
+  const menu = document.createElement("div");
+  menu.className = "note-tag-overflow-menu";
+  menu.setAttribute("role", "menu");
+  menu.setAttribute("aria-label", "更多标签");
+  const syncMenuPills = () => {
+    menu.querySelectorAll("[data-overflow-tag]").forEach((pill) => {
+      const real = [...picker.querySelectorAll("[data-tag]")].find((btn) => btn.dataset.tag === pill.dataset.overflowTag);
+      const isSelected = real?.getAttribute("aria-pressed") === "true";
+      pill.classList.toggle("selected", Boolean(isSelected));
+      pill.setAttribute("aria-pressed", String(Boolean(isSelected)));
+    });
+  };
+  hiddenTags.forEach((realBtn) => {
+    const pill = document.createElement("button");
+    pill.type = "button";
+    pill.className = `tag-choice${realBtn.getAttribute("aria-pressed") === "true" ? " selected" : ""}`;
+    pill.dataset.overflowTag = realBtn.dataset.tag;
+    pill.setAttribute("aria-pressed", realBtn.getAttribute("aria-pressed") || "false");
+    pill.textContent = realBtn.dataset.tag;
+    pill.addEventListener("click", (event) => {
+      event.stopPropagation();
+      applyNoteTagButtonToggle(picker, realBtn, pickerId);
+      syncMenuPills();
+    });
+    menu.appendChild(pill);
+  });
+  host.appendChild(menu);
+  moreBtn.setAttribute("aria-expanded", "true");
+}
+function layoutNoteTagOverflow(pickerId = "note-tag-picker") {
+  if (pickerId !== "note-tag-picker") return;
+  const picker = document.getElementById(pickerId);
+  const modal = document.getElementById("entry-modal");
+  if (!picker || !modal) return;
+  closeNoteTagOverflowMenu();
+  picker.querySelector("[data-note-tag-more]")?.remove();
+  const tagButtons = [...picker.querySelectorAll("[data-tag]")];
+  tagButtons.forEach((btn) => { btn.hidden = false; });
+  if (modal.hidden || !modal.classList.contains("note-sheet-mode") || !window.matchMedia("(max-width: 700px)").matches) return;
+  const addInput = picker.querySelector(".note-tag-add-input");
+  const rowWidth = picker.clientWidth;
+  if (!rowWidth || !addInput || !tagButtons.length) return;
+  const gap = parseFloat(window.getComputedStyle(picker).columnGap || window.getComputedStyle(picker).gap || "8") || 8;
+  const addWidth = addInput.getBoundingClientRect().width;
+  const totalTagsWidth = tagButtons.reduce((sum, btn) => sum + btn.getBoundingClientRect().width + gap, 0);
+  if (totalTagsWidth + addWidth <= rowWidth + 1) return;
+  const moreBtn = document.createElement("button");
+  moreBtn.type = "button";
+  moreBtn.className = "note-tag-more-btn";
+  moreBtn.dataset.noteTagMore = "1";
+  moreBtn.setAttribute("aria-haspopup", "menu");
+  moreBtn.setAttribute("aria-expanded", "false");
+  moreBtn.textContent = "⋯";
+  picker.insertBefore(moreBtn, addInput);
+  const moreReserve = Math.max(moreBtn.getBoundingClientRect().width, 46);
+  const budget = Math.max(0, rowWidth - addWidth - moreReserve - gap * 2);
+  let used = 0;
+  let hiddenCount = 0;
+  tagButtons.forEach((btn) => {
+    const w = btn.getBoundingClientRect().width;
+    const needed = used === 0 ? w : w + gap;
+    if (hiddenCount === 0 && used + needed <= budget) {
+      used += needed;
+    } else {
+      btn.hidden = true;
+      hiddenCount += 1;
+    }
+  });
+  if (!hiddenCount) {
+    moreBtn.remove();
+    return;
+  }
+  updateNoteTagMoreButtonState(picker);
+  moreBtn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    openNoteTagOverflowMenu(picker, moreBtn, pickerId);
+  });
+}
 function selectedNoteTags(pickerId = "note-tag-picker") {
   return [...document.querySelectorAll(`#${pickerId} [aria-pressed=true]`)].map((button) => button.dataset.tag);
 }
-function renderNoteTagPicker(selected = [], pickerId = "note-tag-picker") {
+function renderNoteTagPicker(selected = [], pickerId = "note-tag-picker", { autoDefault = false } = {}) {
   const picker = document.getElementById(pickerId);
   if (!picker) return;
+  closeNoteTagOverflowMenu();
+  picker.dataset.autoDefaultTag = autoDefault ? "1" : "0";
   const selectedSet = new Set(selected);
   picker.innerHTML = `${noteTags.map((tag) => `<button type="button" class="tag-choice${selectedSet.has(tag) ? " selected" : ""}" data-tag="${esc(tag)}" aria-pressed="${selectedSet.has(tag)}">${esc(tag)}</button>`).join("")}<input type="text" class="note-tag-add-input" maxlength="24" placeholder="＋ 添加标签" aria-label="输入并添加标签" />`;
   picker.querySelectorAll("[data-tag]").forEach((button) => button.addEventListener("click", () => {
-    const active = button.getAttribute("aria-pressed") === "true";
-    button.setAttribute("aria-pressed", String(!active)); button.classList.toggle("selected", !active);
-    if (pickerId === "note-tag-picker-inline") inlineNoteTags = selectedNoteTags(pickerId);
-    syncNoteDraftsSnapshot();
+    applyNoteTagButtonToggle(picker, button, pickerId);
   }));
   const input = picker.querySelector(".note-tag-add-input");
+  input.addEventListener("focus", () => closeNoteTagOverflowMenu());
   input.addEventListener("keydown", (event) => {
     if (event.key === "Enter") { event.preventDefault(); input.dataset.committing = "true"; addAndSelectNoteTag(input.value, pickerId); }
   });
   input.addEventListener("blur", () => { if (input.value.trim() && input.dataset.committing !== "true") addAndSelectNoteTag(input.value, pickerId); });
+  if (pickerId === "note-tag-picker") requestAnimationFrame(() => layoutNoteTagOverflow(pickerId));
 }
 async function addAndSelectNoteTag(value, pickerId) {
   const requested = String(value || "").trim().slice(0, 24);
   if (!requested) return;
+  const picker = document.getElementById(pickerId);
   const existing = noteTags.find((tag) => tag.toLocaleLowerCase() === requested.toLocaleLowerCase());
   const tag = existing || requested;
   if (!existing) noteTags = [...noteTags, tag];
-  const selected = [...new Set([...selectedNoteTags(pickerId), tag])];
-  if (pickerId === "note-tag-picker-inline") inlineNoteTags = selected;
+  const isAutoDefault = picker?.dataset.autoDefaultTag === "1";
+  let currentSelected = selectedNoteTags(pickerId);
+  let nextAutoDefault = isAutoDefault;
+  if (isAutoDefault && tag !== DEFAULT_NOTE_TAG) {
+    currentSelected = currentSelected.filter((item) => item !== DEFAULT_NOTE_TAG);
+    nextAutoDefault = false;
+  } else if (isAutoDefault && tag === DEFAULT_NOTE_TAG) {
+    nextAutoDefault = false;
+  }
+  const selected = [...new Set([...currentSelected, tag])];
+  if (pickerId === "note-tag-picker-inline") inlineNoteTags = nextAutoDefault ? [] : selected;
   persistNoteTagsLocal();
-  renderNoteTagPicker(selected, pickerId);
+  renderNoteTagPicker(selected, pickerId, { autoDefault: nextAutoDefault });
   syncNoteDraftsSnapshot();
   if (!existing) await saveNoteTagsRemote();
   showToast(existing ? "已选择这个标签" : "标签已添加并选中");
@@ -1914,7 +2124,12 @@ function renderTagManager() {
     persistNoteTagsLocal(); persistLocal();
     await saveNoteTagsRemote();
     for (const entry of changed) await saveRemote(entry);
-    renderTagManager(); renderNoteTagPicker(selectedNoteTags(), "note-tag-picker"); renderNoteTagPicker(selectedNoteTags("note-tag-picker-inline"), "note-tag-picker-inline"); render();
+    const modalAuto = document.getElementById("note-tag-picker")?.dataset.autoDefaultTag === "1";
+    const inlineAuto = document.getElementById("note-tag-picker-inline")?.dataset.autoDefaultTag === "1";
+    renderTagManager();
+    renderNoteTagPicker(selectedNoteTags(), "note-tag-picker", { autoDefault: modalAuto });
+    renderNoteTagPicker(inlineAuto ? [DEFAULT_NOTE_TAG] : selectedNoteTags("note-tag-picker-inline"), "note-tag-picker-inline", { autoDefault: inlineAuto });
+    render();
   }));
 }
 function openTagManager() { document.querySelector("#tag-create-form").reset(); renderTagManager(); showModal("tag-manager-modal"); }
@@ -2114,7 +2329,7 @@ async function saveNoteRecord(htmlOrText, tags = [], id = "", { isDraft = false,
       }
       if (!id) {
         const inlineEditor = document.querySelector("#inline-note-content");
-        if (inlineEditor) { inlineEditor.innerHTML = ""; renderNoteTagPicker([], "note-tag-picker-inline"); }
+        if (inlineEditor) { inlineEditor.innerHTML = ""; renderNoteTagPicker([DEFAULT_NOTE_TAG], "note-tag-picker-inline", { autoDefault: true }); }
       }
       updateCounts();
     } else render();
@@ -2659,11 +2874,295 @@ document.querySelector("#tag-create-form").addEventListener("submit", async (eve
   if (noteTags.some((item) => item.toLocaleLowerCase() === tag.toLocaleLowerCase())) { showToast("这个标签已经存在"); return; }
   noteTags = [...noteTags, tag];
   await saveNoteTagsRemote();
-  input.value = ""; renderTagManager(); renderNoteTagPicker(selectedNoteTags(), "note-tag-picker"); renderNoteTagPicker(inlineNoteTags, "note-tag-picker-inline"); showToast("标签已添加");
+  const modalAuto = document.getElementById("note-tag-picker")?.dataset.autoDefaultTag === "1";
+  const inlineAuto = document.getElementById("note-tag-picker-inline")?.dataset.autoDefaultTag === "1";
+  input.value = "";
+  renderTagManager();
+  renderNoteTagPicker(selectedNoteTags(), "note-tag-picker", { autoDefault: modalAuto });
+  renderNoteTagPicker(inlineAuto ? [DEFAULT_NOTE_TAG] : inlineNoteTags, "note-tag-picker-inline", { autoDefault: inlineAuto });
+  showToast("标签已添加");
 });
 form.elements.progress.addEventListener("input", () => { document.querySelector("#progress-value").textContent = `${form.elements.progress.value}%`; });
 
 let suppressNextNavClick = false;
+let mobileNavConfig = readMobileNavConfig();
+
+function normalizeMobileNavConfig(raw) {
+  const validSlots = MOBILE_BOTTOM_NAV_DEFAULT_ORDER;
+  const rawOrder = Array.isArray(raw?.order) ? raw.order : [];
+  const seen = new Set();
+  const order = [];
+  rawOrder.forEach((id) => {
+    if (validSlots.includes(id) && !seen.has(id)) {
+      seen.add(id);
+      order.push(id);
+    }
+  });
+  validSlots.forEach((id) => {
+    if (!seen.has(id)) order.push(id);
+  });
+  const customTarget = WORKSPACE_BINDABLE_VIEWS.includes(raw?.customTarget) ? raw.customTarget : "";
+  const showNotePlus = raw?.showNotePlus !== false;
+  return { order, customTarget, showNotePlus };
+}
+
+function readMobileNavConfig() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(MOBILE_BOTTOM_NAV_KEY) || "{}");
+    return normalizeMobileNavConfig(parsed);
+  } catch {
+    return normalizeMobileNavConfig({});
+  }
+}
+
+function persistMobileNavConfig() {
+  try { localStorage.setItem(MOBILE_BOTTOM_NAV_KEY, JSON.stringify(mobileNavConfig)); } catch {}
+}
+
+function getMobileNavSlotMeta(slotId) {
+  if (slotId === "daily") return { id: "daily", label: "日常", fullLabel: "日常", icon: "☀", view: "daily" };
+  if (slotId === "todos") return { id: "todos", label: "待办", fullLabel: "待办", icon: "☑", view: "todos" };
+  if (slotId === "notes") return { id: "notes", label: "小记", fullLabel: "小记", icon: "✎", view: "notes" };
+  if (slotId === "knowledge") return { id: "knowledge", label: "知识库", fullLabel: "知识库", icon: "▤", view: "knowledge" };
+  if (mobileNavConfig.customTarget) {
+    const target = mobileNavConfig.customTarget;
+    return {
+      id: "custom",
+      label: names[target] || "自定义",
+      fullLabel: `自定义 · ${names[target] || target}`,
+      icon: symbols[target] || "⊞",
+      view: target,
+      isCustom: true
+    };
+  }
+  return { id: "custom", label: "自定义", fullLabel: "自定义组件（未绑定）", icon: "⊞", view: "", isCustom: true, isUnbound: true };
+}
+
+function setMobileCustomTarget(targetView, { silent = false } = {}) {
+  const next = WORKSPACE_BINDABLE_VIEWS.includes(targetView) ? targetView : "";
+  mobileNavConfig.customTarget = next;
+  persistMobileNavConfig();
+  renderMobileBottomNav();
+  renderMobileBottomNavSettings();
+  if (!silent) {
+    showToast(next ? `已将「${names[next]}」设为底部自定义组件` : "已清除底部自定义组件");
+  }
+}
+
+function openMobileBottomNavSettingsPanel() {
+  const sidebar = document.querySelector("#sidebar");
+  const toggle = document.querySelector("#mobile-bnav-settings-toggle");
+  const body = document.querySelector("#mobile-bnav-settings-body");
+  if (sidebar && !sidebar.classList.contains("open")) {
+    sidebar.classList.add("open");
+    document.body.classList.add("sidebar-open");
+  }
+  if (body && body.hidden) {
+    body.hidden = false;
+    toggle?.setAttribute("aria-expanded", "true");
+    toggle?.classList.add("is-open");
+  }
+  window.setTimeout(() => {
+    document.querySelector("#mobile-bottom-nav-settings")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }, 120);
+}
+
+function updateMobileBottomNavActive() {
+  const nav = document.querySelector("#mobile-bottom-nav");
+  if (!nav) return;
+  const fixedMatch = [...nav.querySelectorAll(".mobile-bottom-nav-item[data-bnav-view]")]
+    .find((btn) => btn.dataset.bnavSlot !== "custom" && btn.dataset.bnavView === currentView);
+  nav.querySelectorAll(".mobile-bottom-nav-item").forEach((btn) => {
+    const isMatch = fixedMatch
+      ? btn === fixedMatch
+      : Boolean(btn.dataset.bnavView && btn.dataset.bnavView === currentView);
+    btn.classList.toggle("active", isMatch);
+    btn.setAttribute("aria-current", isMatch ? "page" : "false");
+  });
+}
+
+function renderMobileBottomNav() {
+  const nav = document.querySelector("#mobile-bottom-nav");
+  if (!nav) return;
+  document.body.classList.toggle("mobile-note-plus-on", Boolean(mobileNavConfig.showNotePlus));
+  nav.innerHTML = mobileNavConfig.order.map((slotId) => {
+    const meta = getMobileNavSlotMeta(slotId);
+    const hasNotePlus = slotId === "notes" && mobileNavConfig.showNotePlus;
+    return `<div class="mobile-bottom-nav-slot${hasNotePlus ? " has-note-plus" : ""}" data-bnav-slot-wrap="${slotId}">
+      ${hasNotePlus ? `<button type="button" class="mobile-bottom-nav-plus" data-bnav-note-add="1" aria-label="新建小记">＋</button>` : ""}
+      <button type="button" class="mobile-bottom-nav-item${meta.isUnbound ? " is-unbound" : ""}" data-bnav-slot="${slotId}" data-bnav-view="${esc(meta.view)}" aria-label="${esc(meta.fullLabel)}">
+        <span class="mobile-bottom-nav-icon" aria-hidden="true">${meta.icon}</span>
+        <span class="mobile-bottom-nav-label">${esc(meta.label)}</span>
+      </button>
+    </div>`;
+  }).join("");
+  nav.querySelectorAll("[data-bnav-note-add]").forEach((btn) => {
+    btn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (currentView !== "notes") setView("notes");
+      openEntry(null, "notes");
+    });
+  });
+  nav.querySelectorAll(".mobile-bottom-nav-item").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const slotId = btn.dataset.bnavSlot;
+      const view = btn.dataset.bnavView;
+      if (slotId === "custom" && !view) {
+        showToast("请在左侧目录设置自定义组件");
+        openMobileBottomNavSettingsPanel();
+        return;
+      }
+      if (view) setView(view);
+    });
+  });
+  updateMobileBottomNavActive();
+}
+
+function moveMobileNavSlot(slotId, delta) {
+  const idx = mobileNavConfig.order.indexOf(slotId);
+  const nextIdx = idx + delta;
+  if (idx < 0 || nextIdx < 0 || nextIdx >= mobileNavConfig.order.length) return;
+  const order = [...mobileNavConfig.order];
+  const [moved] = order.splice(idx, 1);
+  order.splice(nextIdx, 0, moved);
+  mobileNavConfig.order = order;
+  persistMobileNavConfig();
+  renderMobileBottomNav();
+  renderMobileBottomNavSettings();
+}
+
+function renderMobileBottomNavSettings() {
+  const summaryEl = document.querySelector("#mobile-bnav-settings-summary");
+  const selectEl = document.querySelector("#mobile-custom-target-select");
+  const clearBtn = document.querySelector("#mobile-custom-clear-btn");
+  const hintEl = document.querySelector("#mobile-bnav-custom-hint");
+  const listEl = document.querySelector("#mobile-bnav-order-list");
+  const notePlusToggle = document.querySelector("#mobile-bnav-note-plus-toggle");
+  if (summaryEl) {
+    summaryEl.textContent = mobileNavConfig.customTarget
+      ? `自定义：${names[mobileNavConfig.customTarget] || mobileNavConfig.customTarget}`
+      : "调整顺序与自定义组件";
+  }
+  if (selectEl) {
+    selectEl.innerHTML = `<option value="">未绑定</option>${WORKSPACE_BINDABLE_VIEWS.map((view) => `<option value="${view}">${esc(symbols[view] || "")} ${esc(names[view])}</option>`).join("")}`;
+    selectEl.value = mobileNavConfig.customTarget || "";
+  }
+  if (clearBtn) clearBtn.hidden = !mobileNavConfig.customTarget;
+  if (hintEl) {
+    hintEl.textContent = mobileNavConfig.customTarget
+      ? `当前绑定「${names[mobileNavConfig.customTarget]}」，可拖入新条目替换或下方切换：`
+      : "长按拖动上方工作空间条目到此处，或直接选择：";
+  }
+  if (notePlusToggle) notePlusToggle.checked = Boolean(mobileNavConfig.showNotePlus);
+  if (listEl) {
+    listEl.innerHTML = mobileNavConfig.order.map((slotId, index) => {
+      const meta = getMobileNavSlotMeta(slotId);
+      const isFirst = index === 0;
+      const isLast = index === mobileNavConfig.order.length - 1;
+      return `<li class="mobile-bnav-order-item" data-bnav-order-id="${slotId}">
+        <button type="button" class="mobile-bnav-drag-handle" data-bnav-drag-handle="${slotId}" aria-label="拖动调整${esc(meta.label)}位置">⋮⋮</button>
+        <span class="mobile-bnav-order-icon" aria-hidden="true">${meta.icon}</span>
+        <span class="mobile-bnav-order-name">${esc(meta.fullLabel)}</span>
+        <span class="mobile-bnav-order-arrows">
+          <button type="button" class="mobile-bnav-arrow" data-bnav-move="${slotId}" data-bnav-delta="-1" aria-label="上移"${isFirst ? " disabled" : ""}>↑</button>
+          <button type="button" class="mobile-bnav-arrow" data-bnav-move="${slotId}" data-bnav-delta="1" aria-label="下移"${isLast ? " disabled" : ""}>↓</button>
+        </span>
+      </li>`;
+    }).join("");
+    listEl.querySelectorAll("[data-bnav-move]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        moveMobileNavSlot(btn.dataset.bnavMove, Number(btn.dataset.bnavDelta));
+      });
+    });
+    bindMobileBottomNavOrderDrag(listEl);
+  }
+}
+
+function bindMobileBottomNavOrderDrag(listEl) {
+  let draggingRow = null;
+  const finish = () => {
+    if (!draggingRow) return;
+    draggingRow.classList.remove("is-dragging");
+    listEl.classList.remove("is-reordering");
+    const nextOrder = [...listEl.querySelectorAll("[data-bnav-order-id]")].map((el) => el.dataset.bnavOrderId);
+    draggingRow = null;
+    mobileNavConfig = normalizeMobileNavConfig({ ...mobileNavConfig, order: nextOrder });
+    persistMobileNavConfig();
+    renderMobileBottomNav();
+    renderMobileBottomNavSettings();
+  };
+  listEl.querySelectorAll("[data-bnav-drag-handle]").forEach((handle) => {
+    handle.addEventListener("pointerdown", (event) => {
+      if (event.button !== undefined && event.button !== 0) return;
+      const row = handle.closest("[data-bnav-order-id]");
+      if (!row) return;
+      event.preventDefault();
+      draggingRow = row;
+      row.classList.add("is-dragging");
+      listEl.classList.add("is-reordering");
+      try { handle.setPointerCapture(event.pointerId); } catch {}
+      const onMove = (moveEvent) => {
+        if (!draggingRow) return;
+        moveEvent.preventDefault();
+        const siblings = [...listEl.querySelectorAll("[data-bnav-order-id]")].filter((el) => el !== draggingRow);
+        for (const sibling of siblings) {
+          const rect = sibling.getBoundingClientRect();
+          if (moveEvent.clientY >= rect.top && moveEvent.clientY <= rect.bottom) {
+            const insertAfter = moveEvent.clientY > rect.top + rect.height / 2;
+            const nextSibling = insertAfter ? sibling.nextSibling : sibling;
+            if (nextSibling !== draggingRow) listEl.insertBefore(draggingRow, nextSibling);
+            break;
+          }
+        }
+      };
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+        finish();
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    });
+  });
+}
+
+function initMobileBottomNavSettings() {
+  const toggle = document.querySelector("#mobile-bnav-settings-toggle");
+  const body = document.querySelector("#mobile-bnav-settings-body");
+  const selectEl = document.querySelector("#mobile-custom-target-select");
+  const clearBtn = document.querySelector("#mobile-custom-clear-btn");
+  const notePlusToggle = document.querySelector("#mobile-bnav-note-plus-toggle");
+  const resetBtn = document.querySelector("#mobile-bnav-reset-btn");
+  toggle?.addEventListener("click", () => {
+    if (!body) return;
+    const willOpen = body.hidden;
+    body.hidden = !willOpen;
+    toggle.setAttribute("aria-expanded", String(willOpen));
+    toggle.classList.toggle("is-open", willOpen);
+  });
+  selectEl?.addEventListener("change", (event) => {
+    setMobileCustomTarget(event.target.value);
+  });
+  clearBtn?.addEventListener("click", () => {
+    setMobileCustomTarget("");
+  });
+  notePlusToggle?.addEventListener("change", (event) => {
+    mobileNavConfig.showNotePlus = Boolean(event.target.checked);
+    persistMobileNavConfig();
+    renderMobileBottomNav();
+  });
+  resetBtn?.addEventListener("click", () => {
+    mobileNavConfig = normalizeMobileNavConfig({});
+    persistMobileNavConfig();
+    renderMobileBottomNav();
+    renderMobileBottomNavSettings();
+    showToast("已恢复默认底部栏设置");
+  });
+  renderMobileBottomNav();
+  renderMobileBottomNavSettings();
+}
 
 function applyNavOrder() {
   const nav = document.querySelector(".primary-nav");
@@ -2688,16 +3187,49 @@ function bindNavReorder() {
   if (!nav) return;
   let longPressTimer = 0;
   let draggingItem = null;
+  let orderBeforeDrag = [];
+  let activeDropTarget = null;
   let startX = 0;
   let startY = 0;
+
+  const clearDropHighlight = () => {
+    document.querySelectorAll(".is-drop-target").forEach((el) => el.classList.remove("is-drop-target"));
+    activeDropTarget = null;
+  };
+
+  const findCustomDropTarget = (x, y) => {
+    const el = document.elementFromPoint(x, y);
+    if (!el) return null;
+    return el.closest("[data-custom-dropzone], .mobile-bottom-nav-item[data-bnav-slot='custom']");
+  };
+
+  const restoreNavOrder = () => {
+    if (!orderBeforeDrag.length) return;
+    const byView = new Map([...nav.querySelectorAll(".nav-item")].map((el) => [el.dataset.view, el]));
+    orderBeforeDrag.forEach((view) => {
+      const node = byView.get(view);
+      if (node) nav.appendChild(node);
+    });
+    saveNavOrderFromDom(nav);
+  };
 
   const stopDragging = () => {
     clearTimeout(longPressTimer);
     longPressTimer = 0;
     if (!draggingItem) return;
+    const droppedView = draggingItem.dataset.view;
+    const droppedOnCustom = Boolean(activeDropTarget);
+    clearDropHighlight();
+    document.body.classList.remove("is-dragging-nav-item");
     draggingItem.classList.remove("is-dragging");
     nav.classList.remove("is-reordering");
-    saveNavOrderFromDom(nav);
+    if (droppedOnCustom && WORKSPACE_BINDABLE_VIEWS.includes(droppedView)) {
+      restoreNavOrder();
+      setMobileCustomTarget(droppedView);
+    } else {
+      saveNavOrderFromDom(nav);
+    }
+    orderBeforeDrag = [];
     draggingItem = null;
     window.setTimeout(() => { suppressNextNavClick = false; }, 60);
   };
@@ -2710,9 +3242,11 @@ function bindNavReorder() {
       clearTimeout(longPressTimer);
       longPressTimer = window.setTimeout(() => {
         draggingItem = item;
+        orderBeforeDrag = [...nav.querySelectorAll(".nav-item")].map((el) => el.dataset.view).filter(Boolean);
         suppressNextNavClick = true;
         item.classList.add("is-dragging");
         nav.classList.add("is-reordering");
+        document.body.classList.add("is-dragging-nav-item");
       }, 320);
     });
   });
@@ -2727,6 +3261,16 @@ function bindNavReorder() {
       return;
     }
     event.preventDefault();
+    const dropTarget = findCustomDropTarget(event.clientX, event.clientY);
+    if (dropTarget) {
+      if (activeDropTarget !== dropTarget) {
+        clearDropHighlight();
+        activeDropTarget = dropTarget;
+        dropTarget.classList.add("is-drop-target");
+      }
+      return;
+    }
+    if (activeDropTarget) clearDropHighlight();
     const siblings = [...nav.querySelectorAll(".nav-item")].filter((el) => el !== draggingItem);
     for (const sibling of siblings) {
       const rect = sibling.getBoundingClientRect();
@@ -2750,6 +3294,7 @@ function bindNavReorder() {
 
 applyNavOrder();
 bindNavReorder();
+initMobileBottomNavSettings();
 document.querySelectorAll(".nav-item").forEach((item) => item.addEventListener("click", (event) => {
   if (suppressNextNavClick) { event.preventDefault(); return; }
   setView(item.dataset.view);
@@ -2852,6 +3397,9 @@ mobileMenuButton.addEventListener("click", () => {
 document.querySelector(".brand")?.addEventListener("click", (event) => { event.preventDefault(); setView("home"); });
 let noteCollapseResizeRaf = 0;
 window.addEventListener("resize", () => {
+  if (!document.querySelector("#entry-modal")?.hidden && document.querySelector("#entry-modal")?.classList.contains("note-sheet-mode")) {
+    layoutNoteTagOverflow("note-tag-picker");
+  }
   if (currentView !== "notes" || noteCollapseResizeRaf) return;
   noteCollapseResizeRaf = requestAnimationFrame(() => {
     noteCollapseResizeRaf = 0;
@@ -2886,6 +3434,7 @@ document.addEventListener("pointerup", (event) => {
 document.addEventListener("click", (event) => {
   if (!event.target.closest(".note-menu-wrap")) closeAllNoteMenus();
   if (!event.target.closest("#mobile-topbar-menu-wrap")) closeMobileTopbarMenu();
+  if (!event.target.closest(".note-tag-overflow-menu") && !event.target.closest("[data-note-tag-more]")) closeNoteTagOverflowMenu();
   if (!event.target.closest(".topbar")) document.querySelector(".topbar")?.classList.remove("search-open");
 });
 function exportBackupFile() {
@@ -3124,7 +3673,7 @@ function openSettingsModal() {
     ? `当前网页版本：${APP_WEB_VERSION} · 更新时间：${APP_WEB_UPDATED_AT} · 安卓外壳 v${androidInfo.versionName}`
     : `当前网页版本：${APP_WEB_VERSION} · 更新时间：${APP_WEB_UPDATED_AT}`;
   const defaultViewSelect = document.querySelector("#settings-default-view");
-  defaultViewSelect.value = names[localStorage.getItem(DEFAULT_VIEW_KEY)] ? localStorage.getItem(DEFAULT_VIEW_KEY) : "home";
+  defaultViewSelect.value = getDefaultInitialView();
   document.querySelector("#settings-sync-now").disabled = !(cloud && session);
   document.querySelector("#settings-update-box").hidden = true;
   showModal("settings-modal");
