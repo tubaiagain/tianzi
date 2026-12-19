@@ -40,6 +40,14 @@ When modifying mobile layout, CSS overflow, or touch/scroll behavior, keep the f
 - **Keep global `touchmove` guards narrow**: In any `{ passive: false }` `touchmove` listener, ignore initial micro-jitter (e.g., `±2px`) inside scrollable containers, exempt horizontal scroll containers (`overflow-x: auto / scroll`) and `input[type="range"]`, and only call `preventDefault()` when genuinely overscrolling at boundaries.
 - **Test with real touch gestures on card surfaces & bump cache versions**: Mouse wheel tests can pass even when touch scrolling is blocked on cards. When verifying mobile scroll changes, test touch drags starting directly on card/text elements, and increment `?v=...` query strings in `index.html` after CSS/JS updates.
 
+## UI & icon style alignment rule (mandatory)
+
+Whenever creating or modifying UI components, icons, menus, cards, typography, or layout:
+
+- **No reference image provided**: Strictly follow the existing unified visual specification recorded in `开发者须知/天资设计文档.md` (especially the mobile `小记 / 待办` shared tokens: topbar color & typography, transparent tag filter pills & spacing, floating white cards, `Noto Sans SC` `14px` card text, compact `.is-todo-menu` topbar popover, `.todo-dropdown-menu` card popover, collapse-to-trash animation, and clean linear SVG icons matching existing stroke/size conventions).
+- **Reference image provided**: Follow the visual style of the user's provided image.
+- **Explicit style-difference reminder**: Whenever the requested design or reference image differs from the existing design system in `开发者须知/天资设计文档.md`, explicitly remind the user in the reply that **这些风格与现有规范不同** and briefly note the main differences (e.g., colors, borders/radii, font size/weight, icon style/stroke, menu or card layout).
+
 ## Overlay, Portal & `z-index` governance (mandatory)
 
 All cross-region overlays (Popovers, dropdown menus, Bottom Sheets, Dialogs, Drawers, Confirm dialogs, and Toasts) MUST obey these architectural invariants to prevent stacking bleed-through, non-exclusive menus, and `z-index` arms races:

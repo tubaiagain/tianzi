@@ -41,6 +41,8 @@ const MOBILE_BOTTOM_NAV_KEY = "tianzi.mobile-bottom-nav.v1";
 const MOBILE_BOTTOM_NAV_DEFAULT_ORDER = ["daily", "todos", "notes", "knowledge", "custom"];
 const WORKSPACE_BINDABLE_VIEWS = ["home", "knowledge", "notes", "skills", "assets", "novels", "todos"];
 const NOTE_DELETE_AFTER_CONVERT_KEY = "tianzi.note-delete-after-convert.v1";
+const NOTE_HIDE_TAG_BAR_KEY = "tianzi.note-hide-tag-bar.v1";
+const NOTE_HIDE_TIME_KEY = "tianzi.note-hide-time.v1";
 const TODO_LIST_SCOPE_KEY = "tianzi.todo-list-scope.v1";
 const TODO_VIEW_KEY = "tianzi.todo-view.v1";
 const TODO_STATUS_FILTER_KEY = "tianzi.todo-status-filter.v1";
@@ -51,6 +53,7 @@ const TODO_HIDE_TAG_BAR_KEY = "tianzi.todo-hide-tag-bar.v1";
 const TODO_HIDE_FILTER_BAR_KEY = "tianzi.todo-hide-filter-bar.v1";
 const TODO_TRASH_RETENTION_MS = 30 * 86400000;
 const TODO_AUTO_COMPLETE_DELAY_MS = 350;
+const TODO_HIDE_COMPLETED_SUBTASKS_THRESHOLD = 5;
 const TODO_INBOX_ID = "inbox";
 const TODO_VALID_VIEWS = new Set(["all", "active", "completed", "today", "tomorrow", "next7", "overdue", "trash"]);
 const TODO_VALID_STATUS_FILTERS = new Set(["pending", "completed", "all"]);
@@ -97,6 +100,8 @@ let passwordSetupPending = ["invite", "recovery"].includes(new URLSearchParams(w
 let inlineNoteDraft = "";
 let inlineNoteTags = [];
 let activeNoteTagFilter = "";
+let noteHideTagBar = readStoredTodoFlag(NOTE_HIDE_TAG_BAR_KEY);
+let noteHideTime = readStoredTodoFlag(NOTE_HIDE_TIME_KEY);
 let activeModalNoteState = null;
 let noteModalSubmitting = false;
 let inlineNoteSubmitting = false;
@@ -142,6 +147,7 @@ let todoSelectedIds = new Set();
 let todoSuppressClick = false;
 let todoSuppressTimer = null;
 const todoAutoCompleteTimers = new Map();
+const todoShowCompletedSubtaskIds = new Set();
 let todoTagManagerEditingId = "";
 let todoTagManagerEventsBound = false;
 let todoTrashMultiSelect = false;
@@ -1107,7 +1113,7 @@ function syncNotesStickyOffsets() {
   const mainArea = getNotesScrollContainer();
   if (!mainArea) return;
   const topbar = mainArea.querySelector(".topbar");
-  const tagBar = content.querySelector(".notes-tag-filter-bar");
+  const tagBar = content.querySelector("#notes-tag-bar-collapse") || content.querySelector(".notes-tag-filter-bar");
   const topbarH = topbar ? Math.floor(topbar.getBoundingClientRect().height) : 54;
   const tagBarH = tagBar ? Math.floor(tagBar.getBoundingClientRect().height) : 0;
   const totalTop = topbarH + tagBarH;
@@ -1223,7 +1229,7 @@ function setupNotesStickyTracking() {
       scheduleNotesStickyUpdate();
     });
     const topbar = mainArea.querySelector(".topbar");
-    const tagBar = content.querySelector(".notes-tag-filter-bar");
+    const tagBar = content.querySelector("#notes-tag-bar-collapse") || content.querySelector(".notes-tag-filter-bar");
     if (topbar) noteDateStickyResizeObserver.observe(topbar);
     if (tagBar) noteDateStickyResizeObserver.observe(tagBar);
   }
@@ -1425,6 +1431,8 @@ function setView(view) {
   }
   currentView = nextView;
   document.body.classList.toggle("notes-view", currentView === "notes");
+  document.body.classList.toggle("note-hide-tag-bar", currentView === "notes" && noteHideTagBar);
+  document.body.classList.toggle("note-hide-time", currentView === "notes" && noteHideTime);
   document.body.classList.toggle("todos-view", currentView === "todos");
   updateTodoHeaderChrome();
   document.querySelectorAll(".nav-item").forEach((item) => item.classList.toggle("active", item.dataset.view === currentView));
@@ -1570,7 +1578,7 @@ function updateNoteCardCollapse(cardEl) {
   if (!bodyEl || !toggleBtn) return;
   const noteId = cardEl.dataset.noteCard || "";
   const isMobile = window.matchMedia("(max-width: 700px)").matches;
-  const lineHeight = parseFloat(getComputedStyle(bodyEl).lineHeight) || (isMobile ? 21.6 : 23.4);
+  const lineHeight = parseFloat(getComputedStyle(bodyEl).lineHeight) || (isMobile ? 21 : 23.4);
   const maxLines = 6;
   const maxCollapsedHeight = lineHeight * maxLines;
   const wasCollapsed = bodyEl.classList.contains("is-collapsed");
@@ -1602,8 +1610,8 @@ function noteCard(entry) {
   const created = entry.createdAt || entry.updatedAt;
   const historyCount = noteHistorySnapshots(entry).length;
   const tagList = entry.tags || [];
-  const inlineTags = tagList.length ? `<span class="note-card-tags-inline"> · ${esc(tagList.join(" · "))}</span>` : "";
-  return `<article class="note-card" data-note-card="${esc(entry.id)}" tabindex="0"><div class="note-card-head"><span class="note-card-meta-mobile"><time class="note-card-time-mobile" title="${esc(formatFullDate(created))}">${esc(noteTimeOnly(created))}</time>${inlineTags}</span><div class="note-menu-wrap"><button type="button" class="note-menu-trigger" data-note-menu-toggle aria-label="小记操作菜单" aria-expanded="false"><span class="note-menu-dots-h">···</span><svg class="note-menu-dots-v" viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5.5" r="1.65"/><circle cx="12" cy="12" r="1.65"/><circle cx="12" cy="18.5" r="1.65"/></svg></button></div></div><div class="note-card-top"><div class="note-card-body">${bodyHtml}</div></div><div class="note-card-footer"><span class="note-card-tags">${tagList.map((tag) => `<i class="tag">${esc(tag)}</i>`).join("")}</span><button type="button" class="note-card-expand-btn" data-note-expand hidden aria-expanded="false">展开</button><time class="note-card-time-desktop" title="${esc(formatFullDate(created))}">${shortDate(created)}</time></div></article>`;
+  const inlineTags = tagList.length ? `<span class="note-card-tags-inline"><span class="note-card-meta-sep" aria-hidden="true"> · </span>${esc(tagList.join(" · "))}</span>` : "";
+  return `<div class="note-card-wrap" data-note-wrap="${esc(entry.id)}"><article class="note-card" data-note-card="${esc(entry.id)}" tabindex="0"><div class="note-card-head"><span class="note-card-meta-mobile"><time class="note-card-time-mobile" title="${esc(formatFullDate(created))}">${esc(noteTimeOnly(created))}</time>${inlineTags}</span><div class="note-menu-wrap"><button type="button" class="note-menu-trigger" data-note-menu-toggle aria-label="小记操作菜单" aria-expanded="false"><span class="note-menu-dots-h">···</span><svg class="note-menu-dots-v" viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5.5" r="1.65"/><circle cx="12" cy="12" r="1.65"/><circle cx="12" cy="18.5" r="1.65"/></svg></button></div></div><div class="note-card-top"><div class="note-card-body">${bodyHtml}</div></div><div class="note-card-footer"><span class="note-card-tags">${tagList.map((tag) => `<i class="tag">${esc(tag)}</i>`).join("")}</span><button type="button" class="note-card-expand-btn" data-note-expand hidden aria-expanded="false">展开</button><time class="note-card-time-desktop" title="${esc(formatFullDate(created))}">${shortDate(created)}</time></div></article></div>`;
 }
 function bindNoteCardEdit(cardEl) {
   if (!cardEl || cardEl.dataset.noteEditBound) return;
@@ -1681,17 +1689,21 @@ function bindNoteCardEdit(cardEl) {
     OverlayStore.togglePopover(`note-card-menu:${noteId}`, () => {
       const historyCount = noteHistorySnapshots(entry).length;
       const menu = document.createElement("div");
-      menu.className = "note-card-menu";
+      menu.className = "todo-dropdown-menu todo-card-popover todo-popover-anim";
       menu.setAttribute("role", "menu");
-      menu.innerHTML = `<button type="button" class="note-card-menu-item" data-note-action="copy" data-note-id="${esc(entry.id)}"><span>复制</span></button><button type="button" class="note-card-menu-item" data-note-action="history" data-note-id="${esc(entry.id)}"><span>查看历史版本</span>${historyCount > 1 ? `<small>${historyCount}</small>` : ""}</button><button type="button" class="note-card-menu-item" data-note-action="to-todo" data-note-id="${esc(entry.id)}"><span>转为待办</span></button><button type="button" class="note-card-menu-item" data-note-action="to-knowledge" data-note-id="${esc(entry.id)}"><span>转为知识库</span></button><button type="button" class="note-card-menu-item danger" data-note-action="delete" data-note-id="${esc(entry.id)}"><span>删除</span></button>`;
+      menu.innerHTML = `<button type="button" class="todo-dropdown-item" data-note-action="edit" data-note-id="${esc(entry.id)}" role="menuitem"><span class="todo-dropdown-item-label">编辑</span></button><button type="button" class="todo-dropdown-item" data-note-action="copy" data-note-id="${esc(entry.id)}" role="menuitem"><span class="todo-dropdown-item-label">复制文本</span></button><button type="button" class="todo-dropdown-item" data-note-action="history" data-note-id="${esc(entry.id)}" role="menuitem"><span class="todo-dropdown-item-label">查看历史版本</span>${historyCount > 1 ? `<span class="todo-dropdown-item-meta">${historyCount}</span>` : ""}</button><button type="button" class="todo-dropdown-item" data-note-action="to-todo" data-note-id="${esc(entry.id)}" role="menuitem"><span class="todo-dropdown-icon">${MOBILE_NAV_SVG_ICONS.todos}</span><span class="todo-dropdown-item-label">转为待办</span></button><button type="button" class="todo-dropdown-item" data-note-action="to-knowledge" data-note-id="${esc(entry.id)}" role="menuitem"><span class="todo-dropdown-icon">${MOBILE_NAV_SVG_ICONS.knowledge}</span><span class="todo-dropdown-item-label">转为知识库</span></button><button type="button" class="todo-dropdown-item danger" data-note-action="trash" data-note-id="${esc(entry.id)}" role="menuitem"><span class="todo-dropdown-item-label">移入回收箱</span></button>`;
       menu.querySelectorAll("[data-note-action]").forEach((button) => {
         button.addEventListener("click", (ev) => {
           ev.stopPropagation();
           OverlayStore.closePopover("action");
           const { noteAction, noteId: targetNoteId } = button.dataset;
-          if (noteAction === "copy") void copyNoteFullText(targetNoteId);
+          if (noteAction === "edit") {
+            const targetEntry = entries.find((item) => item.id === targetNoteId);
+            if (targetEntry) openEntry(targetEntry);
+          } else if (noteAction === "copy") void copyNoteFullText(targetNoteId);
           else if (noteAction === "history") openNoteHistory(targetNoteId);
-          else if (noteAction === "to-todo" || noteAction === "to-knowledge" || noteAction === "delete") {
+          else if (noteAction === "trash") void trashNoteById(targetNoteId);
+          else if (noteAction === "to-todo" || noteAction === "to-knowledge") {
             void openNoteActionModal(noteAction, targetNoteId);
           }
         });
@@ -2124,8 +2136,21 @@ function todoTaskCard(task, { draggable = false } = {}) {
     : (due ? todoRelativeTimeLabel(due, { completed: false }) : "");
   const hasMeta = visibleTagNames.length > 0 || Boolean(timeText);
   const noteText = String(task.content || "").replace(/\s+/g, " ").trim();
+  const completedSubCount = subtasks.reduce((n, item) => n + (item.completed ? 1 : 0), 0);
+  if (completedSubCount < TODO_HIDE_COMPLETED_SUBTASKS_THRESHOLD) {
+    todoShowCompletedSubtaskIds.delete(task.id);
+  }
+  const canCollapseCompleted = completedSubCount >= TODO_HIDE_COMPLETED_SUBTASKS_THRESHOLD;
+  const hideCompletedSubs = canCollapseCompleted && !todoShowCompletedSubtaskIds.has(task.id);
+  const subtaskRowsHtml = subtasks.map((item, index) => {
+    if (hideCompletedSubs && item.completed) return "";
+    return `<button type="button" class="todo-subtask${item.completed ? " is-complete" : ""}" data-todo-subtask="${esc(task.id)}" data-subtask-index="${index}" aria-pressed="${Boolean(item.completed)}"><i class="todo-subtask-check">${TODO_CHECK_SVG}</i><span>${esc(item.title)}</span></button>`;
+  }).join("");
+  const subtaskToggleHtml = canCollapseCompleted
+    ? `<button type="button" class="todo-subtask-completed-toggle" data-todo-subtask-completed-toggle="${esc(task.id)}" aria-expanded="${!hideCompletedSubs}">${hideCompletedSubs ? `已隐藏 ${completedSubCount} 项已完成 · 展开` : `隐藏已完成 (${completedSubCount})`}</button>`
+    : "";
   const subtasksHtml = subtasks.length && !task.data?.trashedAt
-    ? `<div class="todo-subtasks">${subtasks.map((item, index) => `<button type="button" class="todo-subtask${item.completed ? " is-complete" : ""}" data-todo-subtask="${esc(task.id)}" data-subtask-index="${index}" aria-pressed="${Boolean(item.completed)}"><i class="todo-subtask-check">${TODO_CHECK_SVG}</i><span>${esc(item.title)}</span></button>`).join("")}</div>`
+    ? `<div class="todo-subtasks">${subtaskRowsHtml}${subtaskToggleHtml}</div>`
     : "";
   const metaHtml = hasMeta
     ? `<div class="todo-task-meta">${visibleTagNames.map((name) => `<span class="todo-task-tag"># ${esc(name)}</span>`).join("")}${timeText ? `<time class="${isOverdue ? "overdue" : ""}">${esc(timeText)}</time>` : ""}</div>`
@@ -2301,22 +2326,43 @@ function renderTodoSheetTagChipsHtml() {
   const tagChipsHtml = tags.map((tag) => `<button type="button" class="todo-sheet-tag-pill${selectedSet.has(tag.id) ? " selected" : ""}" data-todo-draft-tag="${esc(tag.id)}" aria-pressed="${selectedSet.has(tag.id)}"># ${esc(tag.title)}</button>`).join("");
   return `${dueChipHtml}${prioChipHtml}${tagChipsHtml}<input type="text" class="todo-sheet-tag-add-input" data-todo-draft-tag-input maxlength="40" placeholder="＋ 添加标签" aria-label="输入并添加标签" />`;
 }
+function renderTodoSheetSubtasksMetaHtml() {
+  if (!todoDialogDraft) return "";
+  const total = todoDialogDraft.subtasks.length;
+  const completedCount = todoDialogDraft.subtasks.reduce((n, item) => n + (item.completed ? 1 : 0), 0);
+  if (!completedCount) return "";
+  const hidden = Boolean(todoDialogDraft.hideCompletedSubtasks);
+  return `<span class="todo-sheet-subtasks-count">已完成 ${completedCount}/${total}</span><button type="button" class="todo-sheet-subtask-toggle-btn" data-todo-draft-toggle-completed aria-pressed="${hidden}">${hidden ? `显示已完成 (${completedCount})` : "隐藏已完成"}</button>`;
+}
 function renderTodoSheetSubtasksHtml() {
   if (!todoDialogDraft) return "";
-  return todoDialogDraft.subtasks.map((item, idx) => `<div class="todo-sheet-subtask-row${item.completed ? " is-complete" : ""}" data-subtask-row-id="${esc(item.id)}">
+  const hideCompleted = Boolean(todoDialogDraft.hideCompletedSubtasks);
+  return todoDialogDraft.subtasks.map((item, idx) => {
+    if (hideCompleted && item.completed) return "";
+    return `<div class="todo-sheet-subtask-row${item.completed ? " is-complete" : ""}" data-subtask-row-id="${esc(item.id)}">
     <button type="button" class="todo-sheet-subtask-check" data-todo-draft-subtask-toggle="${esc(item.id)}" aria-label="${item.completed ? "取消完成子任务" : "标记子任务完成"}" aria-pressed="${Boolean(item.completed)}">${TODO_CHECK_SVG}</button>
     <input type="text" class="todo-sheet-subtask-input" data-todo-draft-subtask-input="${esc(item.id)}" data-subtask-idx="${idx}" maxlength="160" value="${esc(item.title)}" placeholder="输入子任务…" enterkeyhint="next" autocomplete="off" />
     <button type="button" class="todo-sheet-subtask-remove" data-todo-draft-subtask-remove="${esc(item.id)}" aria-label="移除子任务">×</button>
-  </div>`).join("");
+  </div>`;
+  }).join("");
+}
+function syncTodoSheetSubtasksMetaDom(container) {
+  const metaEl = container?.querySelector("#todo-sheet-subtasks-meta");
+  if (!metaEl) return;
+  const html = renderTodoSheetSubtasksMetaHtml();
+  metaEl.innerHTML = html;
+  metaEl.hidden = !html;
 }
 function renderTodoSheetFields(fields) {
   if (!fields || !todoDialogDraft) return;
   const isNew = todoDialogDraft.isNew;
   const prio = Number(todoDialogDraft.priority || 0);
+  const metaHtml = renderTodoSheetSubtasksMetaHtml();
   fields.innerHTML = `<div class="todo-sheet-body">
     <input type="text" name="title" class="todo-sheet-title-input" maxlength="120" value="${esc(todoDialogDraft.title)}" placeholder="要完成什么？" autocomplete="off" enterkeyhint="done" />
     <textarea name="content" class="todo-sheet-note-input" rows="1" maxlength="4000" placeholder="补充说明（可选）">${esc(todoDialogDraft.content)}</textarea>
     <div class="todo-sheet-subtasks" id="todo-sheet-subtasks">
+      <div class="todo-sheet-subtasks-meta" id="todo-sheet-subtasks-meta"${metaHtml ? "" : " hidden"}>${metaHtml}</div>
       <div class="todo-sheet-subtasks-list" id="todo-sheet-subtasks-list">${renderTodoSheetSubtasksHtml()}</div>
       <div class="todo-sheet-subtask-add-row">
         <span class="todo-sheet-subtask-check is-ghost" aria-hidden="true"></span>
@@ -2360,7 +2406,7 @@ function renderTodoDesktopFields(fields) {
       <label class="field"><span>提醒时间</span><input name="remindAt" type="datetime-local" value="${esc(localDateTimeValue(todoDialogDraft.remindAt))}" /></label>
     </div>
     <div class="field"><span>标签 <small>可多选</small></span><div class="todo-sheet-chips is-desktop" id="todo-sheet-chips">${tags.map((tag) => `<button type="button" class="todo-sheet-tag-pill${selectedSet.has(tag.id) ? " selected" : ""}" data-todo-draft-tag="${esc(tag.id)}" aria-pressed="${selectedSet.has(tag.id)}"># ${esc(tag.title)}</button>`).join("")}<input type="text" class="todo-sheet-tag-add-input" data-todo-draft-tag-input maxlength="40" placeholder="＋ 添加标签" aria-label="输入并添加标签" /></div></div>
-    <div class="field"><span>子任务</span><div class="todo-sheet-subtasks is-desktop" id="todo-sheet-subtasks"><div class="todo-sheet-subtasks-list" id="todo-sheet-subtasks-list">${renderTodoSheetSubtasksHtml()}</div><div class="todo-sheet-subtask-add-row"><span class="todo-sheet-subtask-check is-ghost" aria-hidden="true"></span><input type="text" class="todo-sheet-subtask-add-input" data-todo-draft-subtask-new maxlength="160" placeholder="＋ 添加子任务（回车连续新增）" autocomplete="off" /></div></div></div>`;
+    <div class="field"><span>子任务</span><div class="todo-sheet-subtasks is-desktop" id="todo-sheet-subtasks"><div class="todo-sheet-subtasks-meta" id="todo-sheet-subtasks-meta"${renderTodoSheetSubtasksMetaHtml() ? "" : " hidden"}>${renderTodoSheetSubtasksMetaHtml()}</div><div class="todo-sheet-subtasks-list" id="todo-sheet-subtasks-list">${renderTodoSheetSubtasksHtml()}</div><div class="todo-sheet-subtask-add-row"><span class="todo-sheet-subtask-check is-ghost" aria-hidden="true"></span><input type="text" class="todo-sheet-subtask-add-input" data-todo-draft-subtask-new maxlength="160" placeholder="＋ 添加子任务（回车连续新增）" autocomplete="off" /></div></div></div>`;
   const tagInput = fields.querySelector("[data-todo-draft-tag-input]");
   if (tagInput) syncNoteTagInputWidth(tagInput);
 }
@@ -2397,6 +2443,8 @@ function openTodoDialog(action = "task", id = "") {
     priority: [0, 1, 2, 3].includes(Number(record?.data?.priority)) ? Number(record.data.priority) : 0,
     tagIds: initialTagIds,
     subtasks: initialSubtasks,
+    hideCompletedSubtasks: initialSubtasks.filter((item) => item.completed).length >= TODO_HIDE_COMPLETED_SUBTASKS_THRESHOLD,
+    forceShowCompletedSubtasks: false,
     status: record?.data?.status || "pending"
   };
 
@@ -2480,6 +2528,84 @@ function refreshTodoListRegion() {
   syncTodoDesktopSummary();
   syncTodoMultiSelectChrome();
   updateTodoHeaderChrome();
+}
+function setNoteHideTagBar(next) {
+  noteHideTagBar = Boolean(next);
+  persistTodoFlag(NOTE_HIDE_TAG_BAR_KEY, noteHideTagBar);
+  document.body.classList.toggle("note-hide-tag-bar", currentView === "notes" && noteHideTagBar);
+  const wrap = document.getElementById("notes-tag-bar-collapse");
+  if (wrap) wrap.classList.toggle("is-collapsed", noteHideTagBar);
+  syncNotesStickyOffsets();
+  scheduleNotesStickyUpdate();
+  setTimeout(() => {
+    syncNotesStickyOffsets();
+    updateNotesStickyState();
+  }, 240);
+}
+function setNoteHideTime(next) {
+  noteHideTime = Boolean(next);
+  persistTodoFlag(NOTE_HIDE_TIME_KEY, noteHideTime);
+  document.body.classList.toggle("note-hide-time", currentView === "notes" && noteHideTime);
+}
+function animateCollapseNoteCard(noteId) {
+  const wrap = content.querySelector(`.note-card-wrap[data-note-wrap="${CSS.escape(noteId)}"]`);
+  const prefersReduced = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+  if (!wrap || prefersReduced) return Promise.resolve();
+  return new Promise((resolve) => {
+    wrap.style.maxHeight = `${wrap.offsetHeight}px`;
+    void wrap.offsetHeight;
+    wrap.classList.add("is-collapsing");
+    wrap.style.maxHeight = "0px";
+    setTimeout(resolve, 245);
+  });
+}
+function removeEmptyNoteGroupDom(wrapEl) {
+  if (!wrapEl) return;
+  const group = wrapEl.closest(".notes-date-group");
+  const removedKey = group?.dataset.noteDateGroup || "";
+  wrapEl.remove();
+  if (group && !group.querySelector(".note-card-wrap")) {
+    group.remove();
+    if (removedKey) {
+      activeNoteDateGroups = activeNoteDateGroups.filter((g) => g.key !== removedKey);
+    }
+  } else if (removedKey) {
+    const remainingCount = group.querySelectorAll(".note-card-wrap").length;
+    const item = activeNoteDateGroups.find((g) => g.key === removedKey);
+    if (item) item.count = remainingCount;
+  }
+  const listEl = content.querySelector(".notes-list");
+  if (listEl && !listEl.querySelector(".note-card-wrap")) {
+    listEl.innerHTML = renderNotesListMarkup(filtered("notes"));
+  }
+}
+async function trashNoteById(noteId) {
+  const entry = entries.find((item) => item.id === noteId && item.kind === "notes" && !item.data?.trashedAt);
+  if (!entry) return false;
+  activeModalNoteState = null;
+  const now = new Date().toISOString();
+  entry.data = { ...(entry.data || {}), trashedAt: now };
+  entry.updatedAt = now;
+  if (currentView === "notes") {
+    await animateCollapseNoteCard(noteId);
+  }
+  persistLocal();
+  syncNoteDraftsSnapshot();
+  if (currentView === "notes") {
+    const wrap = content.querySelector(`.note-card-wrap[data-note-wrap="${CSS.escape(noteId)}"]`);
+    removeEmptyNoteGroupDom(wrap);
+    updateCounts();
+    renderMobileTopbarMenu();
+    setupNotesStickyTracking();
+  } else {
+    render();
+  }
+  showToast("已移入回收箱");
+  if (cloud && session) {
+    markPendingSync(entry.id);
+    void saveRemote(entry).then((ok) => { if (ok) clearPendingSync(entry.id); });
+  }
+  return true;
 }
 function setTodoHideTagBar(next) {
   todoHideTagBar = Boolean(next);
@@ -2616,12 +2742,13 @@ async function handleTodoSubtaskToggle(taskId, index, btnEl) {
   task.updatedAt = now;
   await saveTodoEntry(task, { renderBoard: false });
 
-  const domBtn = btnEl || document.querySelector(`#todo [data-todo-subtask="${CSS.escape(taskId)}"][data-subtask-index="${index}"]`);
-  if (domBtn) {
-    domBtn.classList.toggle("is-complete", nextSubDone);
-    domBtn.setAttribute("aria-pressed", String(nextSubDone));
-    if (nextSubDone) pulseCheckboxEl(domBtn.querySelector(".todo-subtask-check"));
+  const nextCompletedCount = subtasks.reduce((n, item) => n + (item.completed ? 1 : 0), 0);
+  if (nextCompletedCount < TODO_HIDE_COMPLETED_SUBTASKS_THRESHOLD) {
+    todoShowCompletedSubtaskIds.delete(taskId);
   }
+  refreshTodoListRegion();
+  const nextBtn = document.querySelector(`#todo [data-todo-subtask="${CSS.escape(taskId)}"][data-subtask-index="${index}"]`);
+  if (nextSubDone && nextBtn) pulseCheckboxEl(nextBtn.querySelector(".todo-subtask-check"));
 
   // 规则 1：子待办全部勾满 -> 350ms 缓冲后自动完成总待办；缓冲期内取消则中止
   const allDone = subtasks.length > 0 && subtasks.every((item) => Boolean(item.completed));
@@ -3550,6 +3677,16 @@ function bindTodoListInteractions(scope) {
       void handleTodoParentToggle(btn.dataset.todoComplete || "");
     });
   });
+  scope.querySelectorAll("[data-todo-subtask-completed-toggle]").forEach((btn) => {
+    btn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      const id = btn.dataset.todoSubtaskCompletedToggle || "";
+      if (!id) return;
+      if (todoShowCompletedSubtaskIds.has(id)) todoShowCompletedSubtaskIds.delete(id);
+      else todoShowCompletedSubtaskIds.add(id);
+      refreshTodoListRegion();
+    });
+  });
   scope.querySelectorAll("[data-todo-subtask]").forEach((btn) => {
     btn.addEventListener("click", (event) => {
       event.stopPropagation();
@@ -3607,7 +3744,7 @@ function bindTodoListInteractions(scope) {
       }
     });
     card.addEventListener("click", (event) => {
-      if (event.target?.closest?.("[data-todo-complete], [data-todo-subtask], [data-todo-card-menu], [data-todo-select-toggle]")) return;
+      if (event.target?.closest?.("[data-todo-complete], [data-todo-subtask], [data-todo-subtask-completed-toggle], [data-todo-card-menu], [data-todo-select-toggle]")) return;
       if (todoSuppressClick) { todoSuppressClick = false; return; }
       if (todoMultiSelect) {
         toggleTodoSelection(taskId);
@@ -3748,9 +3885,11 @@ function bindTodo() {
       const listEl = fieldsContainer.querySelector("#todo-sheet-subtasks-list");
       if (listEl) {
         listEl.innerHTML = renderTodoSheetSubtasksHtml();
+        syncTodoSheetSubtasksMetaDom(fieldsContainer);
         if (focus) {
           const inp = listEl.querySelector(`[data-todo-draft-subtask-input="${CSS.escape(newItem.id)}"]`);
           inp?.focus({ preventScroll: true });
+          inp?.scrollIntoView?.({ block: "nearest" });
         }
       }
     };
@@ -3794,15 +3933,40 @@ function bindTodo() {
         syncTodoTagChipsDom(fieldsContainer);
         return;
       }
+      if (event.target.closest("[data-todo-draft-toggle-completed]")) {
+        todoDialogDraft.hideCompletedSubtasks = !todoDialogDraft.hideCompletedSubtasks;
+        todoDialogDraft.forceShowCompletedSubtasks = !todoDialogDraft.hideCompletedSubtasks;
+        const listEl = fieldsContainer.querySelector("#todo-sheet-subtasks-list");
+        if (listEl) listEl.innerHTML = renderTodoSheetSubtasksHtml();
+        syncTodoSheetSubtasksMetaDom(fieldsContainer);
+        return;
+      }
       const subToggle = event.target.closest("[data-todo-draft-subtask-toggle]");
       if (subToggle) {
         const sid = subToggle.dataset.todoDraftSubtaskToggle || "";
         const item = todoDialogDraft.subtasks.find((s) => s.id === sid);
         if (item) {
           item.completed = !item.completed;
-          subToggle.setAttribute("aria-pressed", String(item.completed));
-          subToggle.closest(".todo-sheet-subtask-row")?.classList.toggle("is-complete", item.completed);
-          if (item.completed) pulseCheckboxEl(subToggle);
+          const completedCount = todoDialogDraft.subtasks.reduce((n, s) => n + (s.completed ? 1 : 0), 0);
+          if (completedCount === 0) {
+            todoDialogDraft.hideCompletedSubtasks = false;
+            todoDialogDraft.forceShowCompletedSubtasks = false;
+          } else if (completedCount < TODO_HIDE_COMPLETED_SUBTASKS_THRESHOLD) {
+            todoDialogDraft.forceShowCompletedSubtasks = false;
+          } else if (!todoDialogDraft.forceShowCompletedSubtasks) {
+            todoDialogDraft.hideCompletedSubtasks = true;
+          }
+          const listEl = fieldsContainer.querySelector("#todo-sheet-subtasks-list");
+          if (listEl) {
+            const prevTop = listEl.scrollTop;
+            listEl.innerHTML = renderTodoSheetSubtasksHtml();
+            listEl.scrollTop = prevTop;
+          }
+          syncTodoSheetSubtasksMetaDom(fieldsContainer);
+          if (item.completed && !todoDialogDraft.hideCompletedSubtasks) {
+            const nextBtn = listEl?.querySelector(`[data-todo-draft-subtask-toggle="${CSS.escape(item.id)}"]`);
+            if (nextBtn) pulseCheckboxEl(nextBtn);
+          }
         }
         return;
       }
@@ -3810,8 +3974,14 @@ function bindTodo() {
       if (subRemove) {
         const sid = subRemove.dataset.todoDraftSubtaskRemove || "";
         todoDialogDraft.subtasks = todoDialogDraft.subtasks.filter((s) => s.id !== sid);
+        const completedCount = todoDialogDraft.subtasks.reduce((n, s) => n + (s.completed ? 1 : 0), 0);
+        if (completedCount === 0) {
+          todoDialogDraft.hideCompletedSubtasks = false;
+          todoDialogDraft.forceShowCompletedSubtasks = false;
+        }
         const listEl = fieldsContainer.querySelector("#todo-sheet-subtasks-list");
         if (listEl) listEl.innerHTML = renderTodoSheetSubtasksHtml();
+        syncTodoSheetSubtasksMetaDom(fieldsContainer);
         return;
       }
       const toolBtn = event.target.closest("[data-todo-tool]");
@@ -4093,7 +4263,7 @@ function renderCollection(kind) {
     if (activeNoteTagFilter && !noteTags.includes(activeNoteTagFilter)) activeNoteTagFilter = "";
     const filterList = filtered("notes");
     const orderedTags = getOrderedNoteTags();
-    const filterBar = `<div class="notes-tag-filter-bar" role="tablist" aria-label="按标签筛选小记"><button type="button" class="notes-filter-pill${!activeNoteTagFilter ? " active" : ""}" data-note-filter-tag="" aria-pressed="${!activeNoteTagFilter}">全部</button>${orderedTags.map((tag) => `<button type="button" class="notes-filter-pill${activeNoteTagFilter === tag ? " active" : ""}" data-note-filter-tag="${esc(tag)}" aria-pressed="${activeNoteTagFilter === tag}">${esc(tag)}</button>`).join("")}</div>`;
+    const filterBar = `<div class="todo-tag-bar-collapse notes-tag-bar-collapse${noteHideTagBar ? " is-collapsed" : ""}" id="notes-tag-bar-collapse"><div class="todo-tag-bar-collapse-inner"><div class="notes-tag-filter-bar" role="tablist" aria-label="按标签筛选小记"><button type="button" class="notes-filter-pill${!activeNoteTagFilter ? " active" : ""}" data-note-filter-tag="" aria-pressed="${!activeNoteTagFilter}">全部</button>${orderedTags.map((tag) => `<button type="button" class="notes-filter-pill${activeNoteTagFilter === tag ? " active" : ""}" data-note-filter-tag="${esc(tag)}" aria-pressed="${activeNoteTagFilter === tag}">${esc(tag)}</button>`).join("")}</div></div></div>`;
     const noteList = renderNotesListMarkup(filterList);
     return `${pageHeading(names.notes, descriptions.notes, "notes")}<form id="inline-note-form" class="inline-note-composer">${noteToolbarMarkup("inline-note-toolbar")}<div id="inline-note-content" class="note-rich-editor inline-note-rich-editor" contenteditable="true" role="textbox" aria-multiline="true" aria-label="小记正文" data-placeholder="此刻想记下什么？"></div><div class="inline-note-footer"><div class="inline-note-tools"><div class="note-tag-picker" id="note-tag-picker-inline"></div></div><button class="button primary" type="submit">保存小记</button></div></form>${filterBar}<div class="notes-list">${noteList}</div>`;
   }
@@ -4114,6 +4284,8 @@ function render() {
   document.body.classList.toggle("novel-fullscreen", Boolean(activeNovelBookId && novelFullscreen));
   document.body.classList.toggle("mobile-fab-view", ["notes", "knowledge", "skills", "assets"].includes(currentView) || (currentView === "novels" && !activeNovelBookId));
   document.body.classList.toggle("mobile-note-plus-on", Boolean(mobileNavConfig?.showNotePlus));
+  document.body.classList.toggle("note-hide-tag-bar", currentView === "notes" && noteHideTagBar);
+  document.body.classList.toggle("note-hide-time", currentView === "notes" && noteHideTime);
   updateTodoHeaderChrome();
   updateMobileBottomNavActive();
   const globalSearchInput = document.querySelector("#global-search");
@@ -4651,8 +4823,10 @@ function openEntry(entry = null, kind = "notes") {
   document.querySelector("#progress-value").textContent = `${form.elements.progress.value}%`;
   document.querySelector("#modal-eyebrow").textContent = selectedKind === "notes" ? formatFullDate(entry?.createdAt || entry?.updatedAt || new Date()) : entry ? `编辑${names[selectedKind]}` : `新建${names[selectedKind]}`;
   document.querySelector("#modal-title").textContent = selectedKind === "notes" ? (entry ? "编辑小记" : "写一则小记") : entry ? "继续整理这条记录" : "写下一点什么";
-  document.querySelector("#delete-entry").hidden = !entry;
-  document.querySelector("#delete-entry").dataset.entryId = entry?.id || "";
+  const deleteBtn = document.querySelector("#delete-entry");
+  deleteBtn.hidden = !entry;
+  deleteBtn.dataset.entryId = entry?.id || "";
+  deleteBtn.textContent = selectedKind === "notes" ? "移入回收箱" : "删除";
   const isExistingNote = Boolean(entry && selectedKind === "notes");
   ["#note-history-button", "#note-to-todo-button", "#note-to-knowledge-button"].forEach((selector) => {
     const button = document.querySelector(selector);
@@ -5358,12 +5532,12 @@ async function saveNoteRecord(htmlOrText, tags = [], id = "", { isDraft = false,
     if (currentView === "notes") {
       const list = document.querySelector(".notes-list");
       if (list) {
-        const oldCard = list.querySelector(`[data-note-card="${CSS.escape(entry.id)}"]`);
+        const oldWrap = list.querySelector(`[data-note-wrap="${CSS.escape(entry.id)}"]`) || list.querySelector(`[data-note-card="${CSS.escape(entry.id)}"]`);
         const cardElement = document.createElement("div"); cardElement.innerHTML = noteCard(entry);
-        const nextCard = cardElement.firstElementChild;
-        if (oldCard) {
-          oldCard.replaceWith(nextCard);
-          bindNoteCardEdit(nextCard);
+        const nextWrap = cardElement.firstElementChild;
+        if (oldWrap) {
+          oldWrap.replaceWith(nextWrap);
+          bindNoteCardEdit(nextWrap.querySelector("[data-note-card]") || nextWrap);
         } else {
           list.innerHTML = renderNotesListMarkup(filtered("notes"));
           list.querySelectorAll("[data-note-card]").forEach(bindNoteCardEdit);
@@ -6088,32 +6262,105 @@ async function flushActiveModalNoteEdits(id) {
   }
 }
 /**
- * 判断小记是否仅由单一类型的列表（纯有序列表 <ol> 或纯无序列表 <ul>）构成。
- * - 若只存在一种列表且列表外无非空文本，则将每一行 <li> 拆分为一条子任务；
- * - 若为纯文本、文本与列表混排、或序号列表与圆点列表混排，则返回 null，按单条待办处理。
+ * 将小记正文按文档顺序解析为待办结构：
+ * - 单行纯文本 → 1 条普通待办（无子待办）
+ * - 多行纯文本 / 列表（<ol>/<ul>）/ 清单勾选项（[data-todo="1"]）→
+ *   首行作为总待办标题；若首行是普通文字，第 2 行起逐行拆为子待办；
+ *   若首行本身就是清单或列表项，则所有项（含首行）全部保留为子待办，并保留清单原有勾选状态。
  */
-function parseNoteListForTodo(entry) {
+function parseNoteForTodo(entry) {
   const html = noteDisplayHtml(entry);
   if (!html) return null;
   const parsed = new DOMParser().parseFromString(`<div>${html}</div>`, "text/html");
   const root = parsed.body.firstElementChild;
   if (!root) return null;
 
-  const olCount = root.querySelectorAll("ol").length;
-  const ulCount = root.querySelectorAll("ul").length;
-  // 必须严格只有一种列表类型（不能同时出现 ol 和 ul，也不能都没有）
-  if ((olCount > 0 && ulCount > 0) || (olCount === 0 && ulCount === 0)) return null;
+  const lines = [];
+  const cleanLine = (raw) => String(raw || "").replace(/\u200B/g, "").replace(/\r/g, "").trim();
+  const pushTextLines = (rawText) => {
+    String(rawText || "").split(/\n+/).forEach((part) => {
+      const text = cleanLine(part);
+      if (text) lines.push({ text, kind: "text", done: false });
+    });
+  };
+  const isBlockTag = (tag) => ["DIV", "P", "H1", "H2", "H3", "H4", "H5", "H6", "BLOCKQUOTE", "UL", "OL"].includes(tag);
 
-  // 检查列表之外是否存在非空文本（忽略纯空白和换行标签），防止“文本+列表混排”被误拆
-  const clone = root.cloneNode(true);
-  clone.querySelectorAll("ol, ul").forEach((listEl) => listEl.remove());
-  const outsideText = (clone.textContent || "").replace(/\u200B/g, "").trim();
-  if (outsideText) return null;
+  const walk = (node) => {
+    let inlineBuf = "";
+    const flushInline = () => {
+      if (inlineBuf) {
+        pushTextLines(inlineBuf);
+        inlineBuf = "";
+      }
+    };
+    [...node.childNodes].forEach((child) => {
+      if (child.nodeType === Node.TEXT_NODE) {
+        inlineBuf += child.nodeValue || "";
+        return;
+      }
+      if (child.nodeType !== Node.ELEMENT_NODE) return;
+      const tag = child.tagName;
+      if (tag === "BR") {
+        inlineBuf += "\n";
+        return;
+      }
+      if (child.matches('[data-todo="1"]')) {
+        flushInline();
+        const label = child.querySelector('[data-todo-text="1"]');
+        let rawText = "";
+        if (label) {
+          rawText = label.textContent || "";
+        } else {
+          const clone = child.cloneNode(true);
+          clone.querySelectorAll('[data-todo-check="1"]').forEach((el) => el.remove());
+          rawText = clone.textContent || "";
+        }
+        const text = cleanLine(rawText);
+        if (text) lines.push({ text, kind: "todo", done: child.dataset.done === "1" });
+        return;
+      }
+      if (tag === "UL" || tag === "OL") {
+        flushInline();
+        child.querySelectorAll(":scope > li").forEach((li) => {
+          const text = cleanLine(li.textContent || "");
+          if (text) lines.push({ text, kind: "list", done: false });
+        });
+        return;
+      }
+      if (isBlockTag(tag)) {
+        flushInline();
+        if (child.querySelector('[data-todo="1"], ul, ol, div, p, blockquote, h1, h2, h3, h4, h5, h6')) {
+          walk(child);
+        } else {
+          const clone = child.cloneNode(true);
+          clone.querySelectorAll("br").forEach((br) => br.replaceWith("\n"));
+          pushTextLines(clone.textContent || "");
+        }
+        return;
+      }
+      const clone = child.cloneNode(true);
+      clone.querySelectorAll("br").forEach((br) => br.replaceWith("\n"));
+      inlineBuf += clone.textContent || "";
+    });
+    flushInline();
+  };
 
-  const items = [...root.querySelectorAll("li")]
-    .map((li) => (li.textContent || "").replace(/\u200B/g, "").trim())
-    .filter(Boolean);
-  return items.length ? items : null;
+  walk(root);
+  if (!lines.length) return null;
+
+  const first = lines[0];
+  const hasMultipleOrStructured = lines.length > 1 || first.kind === "todo" || first.kind === "list";
+  const title = first.text.slice(0, 120);
+  if (!hasMultipleOrStructured) {
+    return { title, subtasks: [] };
+  }
+  const sourceLines = first.kind === "text" ? lines.slice(1) : lines;
+  const subtasks = sourceLines.map((item) => ({
+    id: crypto.randomUUID(),
+    title: item.text.slice(0, 160),
+    completed: Boolean(item.done)
+  }));
+  return { title, subtasks };
 }
 
 let pendingNoteAction = null;
@@ -6150,12 +6397,14 @@ async function openNoteActionModal(action, id) {
   actionModal?.classList.toggle("is-note-delete-card", isNoteDeleteCard);
 
   if (action === "to-todo") {
-    const listItems = parseNoteListForTodo(entry);
+    const parsedTodo = parseNoteForTodo(entry);
+    const subCount = parsedTodo?.subtasks?.length || 0;
+    const shortTitle = parsedTodo?.title ? (parsedTodo.title.length > 20 ? `${parsedTodo.title.slice(0, 20)}…` : parsedTodo.title) : "";
     eyebrowEl.textContent = "小记转化";
     titleEl.textContent = "转为待办";
-    descEl.textContent = listItems
-      ? `检测到纯列表格式，将新建总待办「小记转化（${listItems.length}项）」并拆分为 ${listItems.length} 条分待办，放入收集箱。`
-      : "将把这条小记转为收集箱中的 1 条待办。";
+    descEl.textContent = subCount
+      ? `将把第一行「${shortTitle}」设为总待办标题，并将 ${subCount} 行拆分为子待办。`
+      : "将把这条小记转为 1 条待办。";
     deleteWrap.hidden = false;
     confirmBtn.textContent = "确认转为待办";
     confirmBtn.className = "button primary";
@@ -6203,30 +6452,19 @@ document.querySelector("#note-action-confirm").addEventListener("click", async (
 });
 
 /**
- * 将小记转为待办（放入收集箱）：
- * - 单一类型列表：生成一个总待办「小记转化（N项）」，每行列表项作为分待办（subtasks）
- * - 纯文本或混合格式：生成一条普通待办（首行为标题，其余为备注）
+ * 将小记转为待办：
+ * - 单行纯文本 → 生成 1 条普通待办（无子待办）
+ * - 多行纯文本 / 列表 / 待办清单勾选项 → 首行作标题，其余（或全部清单/列表项）逐行拆为子待办并保留勾选状态
  */
 async function convertNoteToTodo(id, { deleteOriginal = false } = {}) {
   const entry = entries.find((item) => item.id === id && item.kind === "notes");
   if (!entry) return;
-  const plain = notePlainText(entry.content, entry.data?.richText).trim();
-  if (!plain) { showToast("小记内容为空，无法转换"); return; }
-
-  const listItems = parseNoteListForTodo(entry);
+  const parsedTodo = parseNoteForTodo(entry);
+  if (!parsedTodo) { showToast("小记内容为空，无法转换"); return; }
   const now = new Date().toISOString();
-  let title = "";
-  let contentText = "";
-  let subtasks = [];
-
-  if (listItems) {
-    title = `小记转化（${listItems.length}项）`;
-    subtasks = listItems.map((text) => ({ id: crypto.randomUUID(), title: text.slice(0, 160), completed: false }));
-  } else {
-    const lines = plain.split(/\n+/).map((line) => line.trim()).filter(Boolean);
-    title = (lines[0] || plain).slice(0, 120);
-    contentText = lines.length > 1 ? lines.slice(1).join("\n") : "";
-  }
+  const title = parsedTodo.title;
+  const contentText = "";
+  const subtasks = parsedTodo.subtasks;
 
   const todoEntry = {
     id: crypto.randomUUID(),
@@ -6244,7 +6482,7 @@ async function convertNoteToTodo(id, { deleteOriginal = false } = {}) {
   persistLocal();
   render();
   if (cloud && session) await saveRemote(todoEntry);
-  const convertedLabel = listItems ? `已转为待办（含 ${listItems.length} 条子待办）` : "已转为待办";
+  const convertedLabel = subtasks.length ? `已转为待办（含 ${subtasks.length} 条子待办）` : "已转为待办";
   if (deleteOriginal) {
     await deleteEntryById(entry.id, { skipConfirm: true });
   }
@@ -6319,8 +6557,17 @@ async function restoreNoteVersion(noteId, versionIndex) {
   closeModal("note-history-modal");
   showToast(`已恢复到第 ${versionIndex + 1} 版`);
 }
-document.querySelector("#delete-entry").addEventListener("click", (event) => {
-  void openNoteActionModal("delete", event.currentTarget.dataset.entryId);
+document.querySelector("#delete-entry").addEventListener("click", async (event) => {
+  const entryId = event.currentTarget.dataset.entryId;
+  const target = entries.find((item) => item.id === entryId);
+  if (target?.kind === "notes") {
+    await flushActiveModalNoteEdits(entryId);
+    activeModalNoteState = null;
+    dismissEntryModal("delete");
+    void trashNoteById(entryId);
+    return;
+  }
+  void openNoteActionModal("delete", entryId);
 });
 document.querySelector("#note-history-button").addEventListener("click", async (event) => {
   const id = event.currentTarget.dataset.entryId;
@@ -7042,10 +7289,10 @@ function renderMobileTopbarMenu() {
   const menu = document.querySelector("#mobile-topbar-menu");
   if (!menu) return;
   if (currentView === "todos") {
+    const tagCount = todoAllTags().length;
     const trashCount = trashedTodos().length;
     menu.classList.add("is-todo-menu");
-    menu.innerHTML = `<button type="button" class="todo-topbar-menu-item" data-todo-top-action="multiselect"><span class="todo-topbar-menu-icon">${TODO_MULTI_ICON_SVG}</span><span>多选</span></button>
-      <button type="button" class="todo-topbar-menu-item" data-todo-top-action="tags"><span class="todo-topbar-menu-icon">${TODO_TAG_ICON_SVG}</span><span>标签管理</span></button>
+    menu.innerHTML = `<button type="button" class="todo-topbar-menu-item" data-todo-top-action="tags"><span class="todo-topbar-menu-icon">${TODO_TAG_ICON_SVG}</span><span>标签</span>${tagCount ? `<span class="todo-topbar-menu-badge">${tagCount}</span>` : ""}</button>
       <button type="button" class="todo-topbar-menu-item" data-todo-top-action="trash"><span class="todo-topbar-menu-icon">${TODO_TRASH_ICON_SVG}</span><span>回收箱</span>${trashCount ? `<span class="todo-topbar-menu-badge">${trashCount}</span>` : ""}</button>
       <div class="todo-topbar-menu-divider" role="separator"></div>
       <div class="todo-topbar-menu-section-label">视图精简</div>
@@ -7056,8 +7303,7 @@ function renderMobileTopbarMenu() {
         event.stopPropagation();
         closeMobileTopbarMenu();
         const act = btn.dataset.todoTopAction;
-        if (act === "multiselect") setTodoMultiSelect(true);
-        else if (act === "tags") openTodoTagManager();
+        if (act === "tags") openTodoTagManager();
         else if (act === "trash") openTodoTrashModal();
       });
     });
@@ -7072,15 +7318,39 @@ function renderMobileTopbarMenu() {
     });
     return;
   }
+  if (currentView === "notes") {
+    const tagCount = noteTags.length;
+    const trashCount = trashedNotes().length;
+    menu.classList.add("is-todo-menu");
+    menu.innerHTML = `<button type="button" class="todo-topbar-menu-item" data-note-top-action="tags"><span class="todo-topbar-menu-icon">${TODO_TAG_ICON_SVG}</span><span>标签</span>${tagCount ? `<span class="todo-topbar-menu-badge">${tagCount}</span>` : ""}</button>
+      <button type="button" class="todo-topbar-menu-item" data-note-top-action="trash"><span class="todo-topbar-menu-icon">${TODO_TRASH_ICON_SVG}</span><span>回收箱</span>${trashCount ? `<span class="todo-topbar-menu-badge">${trashCount}</span>` : ""}</button>
+      <div class="todo-topbar-menu-divider" role="separator"></div>
+      <div class="todo-topbar-menu-section-label">视图精简</div>
+      <label class="todo-topbar-menu-switch-row" for="note-hide-tagbar-toggle"><span>隐藏标签栏</span><input type="checkbox" class="todo-menu-switch-input" id="note-hide-tagbar-toggle"${noteHideTagBar ? " checked" : ""} /><span class="todo-menu-switch-track" aria-hidden="true"><span class="todo-menu-switch-thumb"></span></span></label>
+      <label class="todo-topbar-menu-switch-row" for="note-hide-time-toggle"><span>隐藏时间标记</span><input type="checkbox" class="todo-menu-switch-input" id="note-hide-time-toggle"${noteHideTime ? " checked" : ""} /><span class="todo-menu-switch-track" aria-hidden="true"><span class="todo-menu-switch-thumb"></span></span></label>`;
+    menu.querySelectorAll("[data-note-top-action]").forEach((btn) => {
+      btn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        closeMobileTopbarMenu();
+        const act = btn.dataset.noteTopAction;
+        if (act === "tags") openTagManager();
+        else if (act === "trash") openNoteTrashModal();
+      });
+    });
+    menu.querySelectorAll(".todo-topbar-menu-switch-row").forEach((row) => {
+      row.addEventListener("click", (event) => event.stopPropagation());
+    });
+    menu.querySelector("#note-hide-tagbar-toggle")?.addEventListener("change", (event) => {
+      setNoteHideTagBar(Boolean(event.currentTarget.checked));
+    });
+    menu.querySelector("#note-hide-time-toggle")?.addEventListener("change", (event) => {
+      setNoteHideTime(Boolean(event.currentTarget.checked));
+    });
+    return;
+  }
   menu.classList.remove("is-todo-menu");
   let items = [];
-  if (currentView === "notes") {
-    const trashCount = trashedNotes().length;
-    items = [
-      { label: `回收箱${trashCount ? ` (${trashCount})` : ""}`, action: () => openNoteTrashModal() },
-      { label: "管理标签", action: () => openTagManager() }
-    ];
-  } else if (currentView === "novels") {
+  if (currentView === "novels") {
     items = activeNovelBookId
       ? [{ label: "返回书架", action: () => { void handleNovelAction("back"); } }]
       : [{ label: "＋ 新建作品", action: () => { void handleNovelAction("new-book"); } }];
