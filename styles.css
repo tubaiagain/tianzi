@@ -1903,8 +1903,11 @@ body.kb-lobby-dragging *{cursor:grabbing!important}
     position:relative;
     display:flex;
     flex-direction:column;
+    width:100%;
+    min-width:0;
+    max-width:100%;
     max-height:100dvh;
-    overflow:visible;
+    overflow:hidden;
     border:0;
     border-radius:20px 20px 0 0;
     background:#fbfaf6;
@@ -1927,7 +1930,10 @@ body.kb-lobby-dragging *{cursor:grabbing!important}
     display:flex;
     flex-direction:column;
     flex:1;
-    min-height:0
+    width:100%;
+    min-width:0;
+    min-height:0;
+    max-width:100%
   }
   #entry-modal.note-sheet-mode .modal-header,
   #entry-modal.note-sheet-mode #entry-cancel-button,
@@ -1939,7 +1945,10 @@ body.kb-lobby-dragging *{cursor:grabbing!important}
     display:flex;
     flex-direction:column;
     flex:1;
+    width:100%;
+    min-width:0;
     min-height:0;
+    max-width:100%;
     gap:0
   }
   #entry-modal.note-sheet-mode #note-rich-field,
@@ -1949,6 +1958,9 @@ body.kb-lobby-dragging *{cursor:grabbing!important}
   #entry-modal.note-sheet-mode #modal-note-content{
     order:1;
     flex:0 1 auto;
+    width:100%;
+    min-width:0;
+    max-width:100%;
     min-height:calc(1.8em * 4);
     max-height:none;
     overflow-y:auto;
@@ -1956,12 +1968,17 @@ body.kb-lobby-dragging *{cursor:grabbing!important}
     overscroll-behavior:contain;
     scrollbar-width:none;
     -ms-overflow-style:none;
-    padding:0 8px 0 0;
+    padding:0;
     border:0;
     background:transparent;
-    font-size:13px;
-    line-height:1.8;
+    font:400 14px/1.8 "Noto Sans SC",sans-serif;
+    color:#434b43;
     caret-color:var(--green)
+  }
+  #entry-modal.note-sheet-mode #modal-note-content b,
+  #entry-modal.note-sheet-mode #modal-note-content strong{
+    font-weight:700;
+    color:#1f2521
   }
   #entry-modal.note-sheet-mode #modal-note-content::-webkit-scrollbar,
   #entry-modal.note-sheet-mode #modal-note-content::-webkit-scrollbar-button,
@@ -1994,6 +2011,9 @@ body.kb-lobby-dragging *{cursor:grabbing!important}
     order:2;
     flex:none;
     position:relative;
+    width:100%;
+    min-width:0;
+    max-width:100%;
     margin:22px 0 0;
     padding:0 0 2px;
     border-bottom:0
@@ -2102,6 +2122,9 @@ body.kb-lobby-dragging *{cursor:grabbing!important}
     align-items:center;
     justify-content:space-between;
     flex-wrap:nowrap;
+    width:100%;
+    min-width:0;
+    max-width:100%;
     gap:4px;
     padding:12px 0 0;
     margin:0;
@@ -2196,16 +2219,25 @@ body.kb-lobby-dragging *{cursor:grabbing!important}
     display:none
   }
   #entry-modal.note-sheet-mode:not(.is-new-note) .modal-actions{
+    width:100%;
+    min-width:0;
+    max-width:100%;
     margin-top:12px;
     padding-top:10px;
     border-top:1px solid #ecece5;
     align-items:center;
     flex-wrap:nowrap;
-    gap:6px
+    overflow-x:auto;
+    scrollbar-width:none;
+    -ms-overflow-style:none;
+    gap:clamp(4px,1.4vw,6px)
+  }
+  #entry-modal.note-sheet-mode:not(.is-new-note) .modal-actions::-webkit-scrollbar{
+    display:none
   }
   #entry-modal.note-sheet-mode:not(.is-new-note) .modal-actions .button.quiet{
-    padding:7px 9px;
-    font-size:11px;
+    padding:7px clamp(5px,1.8vw,8px);
+    font-size:clamp(10.5px,2.85vw,11px);
     white-space:nowrap;
     flex:none
   }
@@ -2508,7 +2540,7 @@ body.kb-lobby-dragging *{cursor:grabbing!important}
     content:none
   }
   body.notes-view .note-card-body{
-    font:400 14px/1.5 "Noto Sans SC",sans-serif;
+    font:400 14px/1.8 "Noto Sans SC",sans-serif;
     color:#434b43
   }
   body.notes-view .note-card-body b,
@@ -2523,7 +2555,7 @@ body.kb-lobby-dragging *{cursor:grabbing!important}
     display:none
   }
   body.notes-view .note-card-body.is-collapsed{
-    max-height:calc(1.5em * 6);
+    max-height:calc(1.8em * 6);
     overflow:hidden;
     position:relative
   }
@@ -2555,8 +2587,8 @@ body.kb-lobby-dragging *{cursor:grabbing!important}
     display:flex;
     position:relative;
     z-index:3;
-    margin-top:calc(14px * -1.5);
-    height:calc(14px * 1.5);
+    margin-top:calc(14px * -1.8);
+    height:calc(14px * 1.8);
     align-items:center;
     pointer-events:none
   }

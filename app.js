@@ -1578,7 +1578,7 @@ function updateNoteCardCollapse(cardEl) {
   if (!bodyEl || !toggleBtn) return;
   const noteId = cardEl.dataset.noteCard || "";
   const isMobile = window.matchMedia("(max-width: 700px)").matches;
-  const lineHeight = parseFloat(getComputedStyle(bodyEl).lineHeight) || (isMobile ? 21 : 23.4);
+  const lineHeight = parseFloat(getComputedStyle(bodyEl).lineHeight) || (isMobile ? 25.2 : 23.4);
   const maxLines = 6;
   const maxCollapsedHeight = lineHeight * maxLines;
   const wasCollapsed = bodyEl.classList.contains("is-collapsed");
@@ -4805,6 +4805,56 @@ function placeCaretAtEnd(el) {
   selection.addRange(range);
   el.scrollTop = el.scrollHeight;
 }
+let noteOpenScrollCleanup = null;
+function cancelNoteOpenAutoScroll() {
+  if (noteOpenScrollCleanup) {
+    noteOpenScrollCleanup();
+    noteOpenScrollCleanup = null;
+  }
+}
+function keepNoteEditorScrolledToEnd(el, { durationMs = 700 } = {}) {
+  cancelNoteOpenAutoScroll();
+  if (!el) return;
+  const modal = document.getElementById("entry-modal");
+  const deadline = Date.now() + durationMs;
+  const scrollToEnd = () => {
+    if (!modal || modal.hidden || !el.isConnected || Date.now() > deadline) {
+      cancelNoteOpenAutoScroll();
+      return;
+    }
+    el.scrollTop = el.scrollHeight;
+  };
+  const timers = [
+    window.setTimeout(scrollToEnd, 80),
+    window.setTimeout(scrollToEnd, 220),
+    window.setTimeout(scrollToEnd, 360),
+    window.setTimeout(scrollToEnd, 560)
+  ];
+  const raf1 = requestAnimationFrame(() => {
+    scrollToEnd();
+    raf2 = requestAnimationFrame(scrollToEnd);
+  });
+  let raf2 = 0;
+  const onResize = () => requestAnimationFrame(scrollToEnd);
+  const onUserInteract = () => cancelNoteOpenAutoScroll();
+  const vv = window.visualViewport;
+  window.addEventListener("resize", onResize, { passive: true });
+  vv?.addEventListener("resize", onResize, { passive: true });
+  el.addEventListener("touchstart", onUserInteract, { passive: true, once: true });
+  el.addEventListener("wheel", onUserInteract, { passive: true, once: true });
+  el.addEventListener("pointerdown", onUserInteract, { passive: true, once: true });
+  noteOpenScrollCleanup = () => {
+    cancelAnimationFrame(raf1);
+    if (raf2) cancelAnimationFrame(raf2);
+    timers.forEach((t) => clearTimeout(t));
+    window.removeEventListener("resize", onResize);
+    vv?.removeEventListener("resize", onResize);
+    el.removeEventListener("touchstart", onUserInteract);
+    el.removeEventListener("wheel", onUserInteract);
+    el.removeEventListener("pointerdown", onUserInteract);
+  };
+  scrollToEnd();
+}
 function openEntry(entry = null, kind = "notes") {
   const selectedKind = entry?.kind || kind;
   form.reset(); setKindForm(selectedKind);
@@ -4869,9 +4919,20 @@ function openEntry(entry = null, kind = "notes") {
   }
   showModal("entry-modal");
   if (selectedKind === "notes") {
-    requestAnimationFrame(() => layoutNoteTagOverflow("note-tag-picker"));
-    placeCaretAtEnd(document.querySelector("#modal-note-content"));
+    const modalEditor = document.querySelector("#modal-note-content");
+    requestAnimationFrame(() => {
+      layoutNoteTagOverflow("note-tag-picker");
+      if (entry && modalEditor) modalEditor.scrollTop = modalEditor.scrollHeight;
+    });
+    placeCaretAtEnd(modalEditor);
+    if (entry) {
+      keepNoteEditorScrolledToEnd(modalEditor);
+    } else {
+      cancelNoteOpenAutoScroll();
+      if (modalEditor) modalEditor.scrollTop = 0;
+    }
   } else {
+    cancelNoteOpenAutoScroll();
     form.elements.title.focus();
   }
 }
