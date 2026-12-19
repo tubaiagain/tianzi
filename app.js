@@ -3353,17 +3353,48 @@ async function recoverInterruptedNoteDrafts() {
     showToast(`已自动恢复并保存 ${recovered} 条未完成小记`);
   }
 }
+let noteTagsMutationSeq = 0;
+let noteTagsSaveInFlight = 0;
+let noteTagsRemoteSaveQueue = Promise.resolve();
+let noteTagsPendingRemoteSync = false;
 async function saveNoteTagsRemote() {
+  noteTagsMutationSeq += 1;
+  const taskSeq = noteTagsMutationSeq;
   persistNoteTagsLocal();
   if (!cloud || !session) return;
-  const { error } = await cloud.from("user_settings").upsert({ user_id: session.user.id, note_tags: noteTags, updated_at: new Date().toISOString() });
-  if (error) showToast(`标签已保存在本机，云端同步失败：${error.message}`);
+  const userId = session.user.id;
+  const payloadTags = [...noteTags];
+  noteTagsPendingRemoteSync = true;
+  noteTagsSaveInFlight += 1;
+  const task = noteTagsRemoteSaveQueue.then(async () => {
+    const { error } = await cloud.from("user_settings").upsert({
+      user_id: userId,
+      note_tags: payloadTags,
+      updated_at: new Date().toISOString()
+    });
+    if (error) showToast(`标签已保存在本机，云端同步失败：${error.message}`);
+    else if (noteTagsMutationSeq === taskSeq) noteTagsPendingRemoteSync = false;
+  });
+  noteTagsRemoteSaveQueue = task.catch(() => {});
+  try {
+    await task;
+  } finally {
+    noteTagsSaveInFlight = Math.max(0, noteTagsSaveInFlight - 1);
+  }
 }
 async function loadNoteTagsRemote() {
-  if (!cloud || !session) return;
-  const localTags = noteTags;
-  const usedTags = entries.filter((entry) => entry.kind === "notes").flatMap((entry) => entry.tags || []);
+  if (!cloud || !session) return false;
+  if (noteTagsSaveInFlight > 0) return false;
+  if (noteTagsPendingRemoteSync) {
+    await saveNoteTagsRemote();
+    return false;
+  }
+  const querySeq = noteTagsMutationSeq;
   const { data, error } = await cloud.from("user_settings").select("note_tags").eq("user_id", session.user.id).maybeSingle();
+  if (noteTagsSaveInFlight > 0 || noteTagsMutationSeq !== querySeq) return false;
+  const localTags = noteTags;
+  // 仅统计未移入回收箱的活跃小记标签，避免回收箱内旧小记把已清理的空标签复活
+  const usedTags = entries.filter((entry) => entry.kind === "notes" && !entry.data?.trashedAt).flatMap((entry) => entry.tags || []);
   if (error) {
     noteTags = normalizeNoteTags([...localTags, ...usedTags]);
     showToast("云端标签表尚未配置；请在 Supabase 重新运行更新后的 schema.sql");
@@ -3375,6 +3406,7 @@ async function loadNoteTagsRemote() {
   }
   persistNoteTagsLocal();
   prunePinnedNoteTags();
+  return true;
 }
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -3473,6 +3505,12 @@ async function restoreTrashedNote(id) {
   delete nextData.trashedAt;
   entry.data = nextData;
   entry.updatedAt = new Date().toISOString();
+  const missingTags = (entry.tags || []).filter((tag) => tag && !noteTags.includes(tag));
+  if (missingTags.length) {
+    noteTags = normalizeNoteTags([...noteTags, ...missingTags]);
+    persistNoteTagsLocal();
+    void saveNoteTagsRemote();
+  }
   persistLocal();
   render();
   renderNoteTrashList();
@@ -4479,8 +4517,11 @@ async function subscribeCloudRealtime() {
     }
     await syncCloudEntries({ silent: true });
   }).on("postgres_changes", { event: "*", schema: "public", table: "user_settings", filter: `user_id=eq.${session.user.id}` }, async () => {
-    const selected = selectedNoteTags();
-    await loadNoteTagsRemote(); renderNoteTagPicker(selected); renderTagManager();
+    const updated = await loadNoteTagsRemote();
+    if (!updated) return;
+    refreshAllNoteTagPickers();
+    renderTagManager();
+    if (currentView === "notes") render();
   }).subscribe();
 }
 async function handleAppResume(force = false) {
@@ -4519,7 +4560,7 @@ document.querySelector("#auth-form").addEventListener("submit", async (event) =>
   if (error) { document.querySelector("#auth-error").textContent = error.message; return; }
   await activateSession(data.session); closeModal("auth-modal"); showToast("已连接云端，内容同步完成");
 });
-document.querySelector("#signout-button").addEventListener("click", async () => { if (!cloud) return; await cloud.auth.signOut(); session = null; entries = []; inlineNoteDraft = ""; inlineNoteTags = []; activeModalNoteState = null; todoListScope = "all"; pendingStoredTodoListScope = ""; todoView = "all"; todoTagFilterId = ""; pendingStoredTodoTagFilterId = ""; localStorage.removeItem(STORAGE_KEY); localStorage.removeItem(NOTE_DRAFT_KEY); localStorage.removeItem(NOTE_PENDING_SYNC_KEY); localStorage.removeItem(TODO_LIST_SCOPE_KEY); localStorage.removeItem(TODO_VIEW_KEY); localStorage.removeItem(TODO_TAG_FILTER_KEY); localStorage.setItem(MODE_KEY, "local"); render(); authUi(); closeModal("auth-modal"); showToast("已退出云端账号"); });
+document.querySelector("#signout-button").addEventListener("click", async () => { if (!cloud) return; await cloud.auth.signOut(); session = null; entries = []; noteTagsPendingRemoteSync = false; noteTagsMutationSeq += 1; inlineNoteDraft = ""; inlineNoteTags = []; activeModalNoteState = null; todoListScope = "all"; pendingStoredTodoListScope = ""; todoView = "all"; todoTagFilterId = ""; pendingStoredTodoTagFilterId = ""; localStorage.removeItem(STORAGE_KEY); localStorage.removeItem(NOTE_DRAFT_KEY); localStorage.removeItem(NOTE_PENDING_SYNC_KEY); localStorage.removeItem(TODO_LIST_SCOPE_KEY); localStorage.removeItem(TODO_VIEW_KEY); localStorage.removeItem(TODO_TAG_FILTER_KEY); localStorage.setItem(MODE_KEY, "local"); render(); authUi(); closeModal("auth-modal"); showToast("已退出云端账号"); });
 document.querySelector("#password-change-button").addEventListener("click", () => { document.querySelector("#password-form").reset(); document.querySelector("#password-error").textContent = ""; showModal("password-modal"); });
 document.querySelector("#forgot-password").addEventListener("click", async () => {
   const email = document.querySelector("#auth-form").elements.email.value.trim();
@@ -4689,6 +4730,8 @@ document.querySelector("#settings-clear-cache").addEventListener("click", async 
     if (!window.confirm("清理本地缓存后将立即从云端重新拉取数据，确定继续吗？")) return;
     localStorage.removeItem(STORAGE_KEY);
     localStorage.removeItem(NOTE_TAGS_KEY);
+    noteTagsPendingRemoteSync = false;
+    noteTagsMutationSeq += 1;
     entries = [];
     render();
     await syncCloudEntries({ includeTags: true });
