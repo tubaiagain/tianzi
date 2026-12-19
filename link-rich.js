@@ -1,5 +1,5 @@
 // 统一网页链接多形态数据模型、元数据异步抓取、快选条与悬停管理气泡（知识库 & 小记共享）
-import { OverlayStore } from "./overlay-store.js?v=confirm-motion-1";
+import { OverlayStore } from "./overlay-store.js?v=todo-redesign-1";
 
 export const LINK_DISPLAY_MODES = ["url", "title", "custom", "card"];
 const META_CACHE_KEY = "tianzi.link-meta-cache.v2";

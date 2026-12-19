@@ -15,7 +15,7 @@ import {
   handleKnowledgeBack,
   migrateKnowledgeEntries,
   openCreateKnowledgeBaseModal
-} from "./knowledge.js?v=confirm-motion-1";
+} from "./knowledge.js?v=todo-redesign-1";
 import {
   extractPastedLinkData,
   needsLinkTitleHydration,
@@ -31,7 +31,7 @@ import {
   closeLinkFloatingUi,
   bindLinkHoverScope,
   bindGlobalBrokenImageGuard
-} from "./link-rich.js?v=confirm-motion-1";
+} from "./link-rich.js?v=todo-redesign-1";
 
 const APP_WEB_VERSION = "2026.11.30.2";
 const APP_WEB_UPDATED_AT = "2026-11-30 21:28";
@@ -51,6 +51,11 @@ const TODO_HIDE_TAG_BAR_KEY = "tianzi.todo-hide-tag-bar.v1";
 const TODO_HIDE_FILTER_BAR_KEY = "tianzi.todo-hide-filter-bar.v1";
 const TODO_TRASH_RETENTION_MS = 30 * 86400000;
 const TODO_AUTO_COMPLETE_DELAY_MS = 350;
+const TODO_INBOX_ID = "inbox";
+const TODO_VALID_VIEWS = new Set(["all", "active", "completed", "today", "tomorrow", "next7", "overdue", "trash"]);
+const TODO_VALID_STATUS_FILTERS = new Set(["pending", "completed", "all"]);
+const TODO_VALID_SORTS = new Set(["time", "created", "priority", "completedAt"]);
+const TODO_VALID_MODES = new Set(["list", "board", "calendar"]);
 const STORAGE_KEY = "shipage.entries.v1";
 const PRE_CLOUD_KEY = `${STORAGE_KEY}.pre-cloud`;
 const MODE_KEY = "shipage.mode.v1";
@@ -111,11 +116,6 @@ let novelProjectCategory = "ideas";
 let novelDialogAction = "";
 let novelDialogId = "";
 let novelFullscreen = false;
-const TODO_INBOX_ID = "inbox";
-const TODO_VALID_VIEWS = new Set(["all", "active", "completed", "today", "tomorrow", "next7", "overdue", "trash"]);
-const TODO_VALID_STATUS_FILTERS = new Set(["pending", "completed", "all"]);
-const TODO_VALID_SORTS = new Set(["time", "created", "priority", "completedAt"]);
-const TODO_VALID_MODES = new Set(["list", "board", "calendar"]);
 let todoView = readStoredTodoView();
 let todoStatusFilter = readStoredTodoStatusFilter();
 let pendingStoredTodoListScope = readStoredTodoListScope();
