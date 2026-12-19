@@ -21,11 +21,13 @@ const PORTAL_MODAL_IDS = [
   "novel-dialog",
   "todo-modal",
   "tag-manager-modal",
+  "note-date-sheet-modal",
   "auth-modal",
   "password-modal",
   "note-history-modal",
   "note-action-modal",
   "note-trash-modal",
+  "note-trash-preview-modal",
   "settings-modal",
   "kb-create-modal",
   "kb-group-modal",
@@ -43,6 +45,37 @@ const listeners = new Set();
 let globalListenersBound = false;
 let backdropPointerDownTarget = null;
 let onHistorySyncHook = null;
+const closingTimers = new WeakMap();
+
+function clearClosingState(el) {
+  if (!el) return;
+  const timer = closingTimers.get(el);
+  if (timer) {
+    clearTimeout(timer);
+    closingTimers.delete(el);
+  }
+  el.classList.remove("is-closing");
+}
+
+function scheduleHideWithExit(el, durationMs, onDone = null) {
+  if (!el) return;
+  clearClosingState(el);
+  if (!durationMs || durationMs <= 0) {
+    el.classList.remove("is-open");
+    el.hidden = true;
+    onDone?.();
+    return;
+  }
+  el.classList.remove("is-open");
+  el.classList.add("is-closing");
+  const timer = setTimeout(() => {
+    closingTimers.delete(el);
+    el.classList.remove("is-closing");
+    el.hidden = true;
+    onDone?.();
+  }, durationMs);
+  closingTimers.set(el, timer);
+}
 
 function notify() {
   const snapshot = getOverlayState();
@@ -366,36 +399,74 @@ export function pruneDisconnectedPopover() {
   }
 }
 
-function syncModalDomLayers() {
+function syncModalDomLayers({ backdropExitMs = 0 } = {}) {
   const portal = ensureOverlayPortal();
   const l3Modals = modalStack.filter((m) => m.level === "L3");
   const l4Modals = modalStack.filter((m) => m.level === "L4");
 
   const needsL3Backdrop = l3Modals.some((m) => m.backdrop !== false);
-  portal.backdrop.hidden = !needsL3Backdrop;
+  const topL3 = l3Modals.length ? l3Modals[l3Modals.length - 1] : null;
+  if (needsL3Backdrop) {
+    const wasHidden = portal.backdrop.hidden || portal.backdrop.classList.contains("is-closing");
+    clearClosingState(portal.backdrop);
+    portal.backdrop.classList.toggle("is-sheet-backdrop", Boolean(topL3?.backdropClass === "is-sheet-backdrop"));
+    portal.backdrop.hidden = false;
+    if (topL3?.backdropClass === "is-sheet-backdrop") {
+      if (wasHidden) {
+        portal.backdrop.classList.remove("is-open");
+        void portal.backdrop.offsetWidth;
+      }
+      portal.backdrop.classList.add("is-open");
+    } else {
+      portal.backdrop.classList.remove("is-open");
+    }
+  } else if (portal.backdrop.classList.contains("is-sheet-backdrop") && backdropExitMs > 0 && !portal.backdrop.hidden) {
+    scheduleHideWithExit(portal.backdrop, backdropExitMs, () => {
+      if (!modalStack.some((m) => m.level === "L3" && m.backdrop !== false)) {
+        portal.backdrop.classList.remove("is-sheet-backdrop");
+      }
+    });
+  } else {
+    clearClosingState(portal.backdrop);
+    portal.backdrop.classList.remove("is-open", "is-sheet-backdrop");
+    portal.backdrop.hidden = true;
+  }
 
   l3Modals.forEach((m, index) => {
     if (!m.el) return;
     if (m.el.classList.contains("modal-backdrop")) {
-      if (m.el.parentElement !== portal.modalRoot) {
-        portal.modalRoot.appendChild(m.el);
-      } else {
-        // Re-append in stack order so stack-top L3 modal paints above lower L3 modals
-        portal.modalRoot.appendChild(m.el);
-      }
+      const wasHidden = m.el.hidden || m.el.classList.contains("is-closing");
+      clearClosingState(m.el);
+      portal.modalRoot.appendChild(m.el);
       m.el.classList.remove("is-confirm-layer");
       m.el.classList.toggle("is-stacked-backdrop", index > 0);
       m.el.hidden = false;
+      if (m.exitDurationMs > 0) {
+        if (wasHidden) {
+          m.el.classList.remove("is-open");
+          void m.el.offsetWidth;
+        }
+        m.el.classList.add("is-open");
+      }
     }
   });
 
   l4Modals.forEach((m) => {
     if (!m.el) return;
     if (m.el.classList.contains("modal-backdrop")) {
+      const wasHidden = m.el.hidden || m.el.classList.contains("is-closing");
+      clearClosingState(m.el);
       portal.confirmRoot.appendChild(m.el);
       m.el.classList.add("is-confirm-layer");
       m.el.classList.remove("is-stacked-backdrop");
       m.el.hidden = false;
+      if (m.exitDurationMs > 0) {
+        if (wasHidden) {
+          m.el.classList.remove("is-open");
+          void m.el.offsetWidth;
+        }
+        m.el.classList.add("is-open");
+      }
     }
   });
 }
@@ -407,6 +478,9 @@ export function pushModal({
   el = null,
   backdrop = true,
   closeOnBackdrop = true,
+  backdropClass = "",
+  exitDurationMs = 0,
+  backdropExitMs = 0,
   onClose = null
 } = {}) {
   if (!id) return null;
@@ -426,6 +500,9 @@ export function pushModal({
     el: resolvedEl,
     backdrop,
     closeOnBackdrop,
+    backdropClass,
+    exitDurationMs,
+    backdropExitMs,
     onClose: typeof onClose === "function" ? onClose : null
   };
 
@@ -461,11 +538,17 @@ export function popModal(id = "", reason = "manual", { skipOnClose = false } = {
   }
 
   if (entry.el && entry.el.classList.contains("modal-backdrop")) {
-    entry.el.hidden = true;
     entry.el.classList.remove("is-stacked-backdrop");
+    if (entry.exitDurationMs > 0) {
+      scheduleHideWithExit(entry.el, entry.exitDurationMs);
+    } else {
+      clearClosingState(entry.el);
+      entry.el.classList.remove("is-open");
+      entry.el.hidden = true;
+    }
   }
 
-  syncModalDomLayers();
+  syncModalDomLayers({ backdropExitMs: entry.backdropExitMs || entry.exitDurationMs || 0 });
 
   if (!skipOnClose && entry.onClose) {
     try { entry.onClose(reason); } catch { /* ignore */ }

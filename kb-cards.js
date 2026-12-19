@@ -1,8 +1,8 @@
 // 知识库卡片式布局组件库：【信息卡 · 封面卡 · 导航卡 · 音频卡 · 账号卡】
 
 import { renderPageIconHtml, compressFileToCoverImage } from "./kb-pickers.js?v=knowledge-notion-46";
-import { extractDomain, deriveSiteNameFromDomain, safeMediaUrl } from "./link-rich.js?v=overlay-store-1";
-import { OverlayStore } from "./overlay-store.js?v=overlay-store-1";
+import { extractDomain, deriveSiteNameFromDomain, safeMediaUrl } from "./link-rich.js?v=confirm-motion-1";
+import { OverlayStore } from "./overlay-store.js?v=confirm-motion-1";
 
 export const CARD_STYLES = [
   { key: "info", label: "信息卡", icon: "📋" },

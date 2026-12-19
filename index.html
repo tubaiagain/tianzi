@@ -13,7 +13,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./styles.css?v=overlay-store-1" />
+    <link rel="stylesheet" href="./styles.css?v=note-sheet-tune-1" />
   </head>
   <body>
     <div class="app-shell">
@@ -178,6 +178,20 @@
       </section>
     </div>
 
+    <div class="modal-backdrop note-date-sheet-backdrop" id="note-date-sheet-modal" hidden>
+      <section class="modal note-date-sheet" role="dialog" aria-modal="true" aria-labelledby="note-date-sheet-title">
+        <div class="note-date-sheet-handle" id="note-date-sheet-handle" aria-hidden="true"><span></span></div>
+        <header class="note-date-sheet-head">
+          <h2 id="note-date-sheet-title">日期目录</h2>
+          <div class="note-date-sheet-head-right">
+            <span class="note-date-sheet-total" id="note-date-sheet-total">共 0 天</span>
+            <button type="button" class="note-date-sheet-close" data-close="note-date-sheet-modal" aria-label="关闭">×</button>
+          </div>
+        </header>
+        <div class="note-date-sheet-scroll" id="note-date-sheet-list" role="listbox" aria-label="选择日期"></div>
+      </section>
+    </div>
+
     <div class="modal-backdrop" id="auth-modal" hidden>
       <section class="modal auth-modal" role="dialog" aria-modal="true" aria-labelledby="auth-title">
         <header class="modal-header"><div><span class="eyebrow">你的私人空间</span><h2 id="auth-title">连接云端同步</h2></div><button class="close-button" data-close="auth-modal" aria-label="关闭">×</button></header>
@@ -213,10 +227,59 @@
         <div class="note-history-list" id="note-history-list"></div>
       </section>
     </div>
-    <div class="modal-backdrop" id="note-trash-modal" hidden>
-      <section class="modal note-history-modal" role="dialog" aria-modal="true" aria-labelledby="note-trash-title">
-        <header class="modal-header"><div><span class="eyebrow" id="note-trash-subtitle">已删除小记</span><h2 id="note-trash-title">小记回收箱</h2></div><div class="note-trash-head-actions"><button type="button" class="button quiet danger-text" id="note-trash-empty-btn" hidden>清空回收箱</button><button class="close-button" data-close="note-trash-modal" aria-label="关闭">×</button></div></header>
-        <div class="note-history-list" id="note-trash-list"></div>
+    <div class="modal-backdrop note-trash-backdrop" id="note-trash-modal" hidden>
+      <section class="modal note-trash-sheet" id="note-trash-sheet" role="dialog" aria-modal="true" aria-labelledby="note-trash-title">
+        <div class="note-trash-handle" id="note-trash-handle" aria-hidden="true"><span></span></div>
+        <header class="note-trash-header" id="note-trash-header">
+          <div class="note-trash-title-row">
+            <div class="note-trash-title-swap">
+              <div class="note-trash-title-group note-trash-title-normal">
+                <h2 id="note-trash-title">小记回收箱</h2>
+                <span class="note-trash-count" id="note-trash-count">0</span>
+              </div>
+              <div class="note-trash-title-group note-trash-title-select" aria-hidden="true">
+                <h2 id="note-trash-selected-title">已选 0 项</h2>
+              </div>
+            </div>
+            <div class="note-trash-actions-swap">
+              <div class="note-trash-head-actions note-trash-actions-normal">
+                <button type="button" class="note-trash-text-btn is-green" id="note-trash-multiselect-btn">多选</button>
+                <button type="button" class="note-trash-close-btn" data-close="note-trash-modal" aria-label="关闭">×</button>
+              </div>
+              <div class="note-trash-head-actions note-trash-actions-select" aria-hidden="true">
+                <button type="button" class="note-trash-text-btn is-green" id="note-trash-select-all-btn">全选</button>
+                <button type="button" class="note-trash-text-btn is-dark" id="note-trash-done-btn">完成</button>
+              </div>
+            </div>
+          </div>
+          <p class="note-trash-subtitle" id="note-trash-subtitle">删除的小记将在 30 天后自动清理</p>
+        </header>
+        <div class="note-trash-scroll" id="note-trash-list"></div>
+        <footer class="note-trash-footer" id="note-trash-footer">
+          <div class="note-trash-footer-normal">
+            <button type="button" class="note-trash-empty-btn" id="note-trash-empty-btn" hidden>清空回收箱</button>
+          </div>
+          <div class="note-trash-footer-select" aria-hidden="true">
+            <button type="button" class="note-trash-batch-btn is-danger" id="note-trash-batch-delete-btn" disabled>彻底删除 (0)</button>
+            <button type="button" class="note-trash-batch-btn is-primary" id="note-trash-batch-restore-btn" disabled>恢复 (0)</button>
+          </div>
+        </footer>
+      </section>
+    </div>
+    <div class="modal-backdrop note-trash-preview-backdrop" id="note-trash-preview-modal" hidden>
+      <section class="modal note-trash-preview-card" role="dialog" aria-modal="true" aria-labelledby="note-trash-preview-title">
+        <header class="note-trash-preview-head">
+          <div>
+            <h2 id="note-trash-preview-title">小记详情</h2>
+            <p class="note-trash-preview-meta" id="note-trash-preview-meta"></p>
+          </div>
+          <button type="button" class="note-trash-close-btn" data-close="note-trash-preview-modal" aria-label="关闭">×</button>
+        </header>
+        <div class="note-trash-preview-body note-card-body" id="note-trash-preview-body"></div>
+        <div class="note-trash-preview-actions">
+          <button type="button" class="note-trash-batch-btn is-danger" id="note-trash-preview-delete-btn">彻底删除</button>
+          <button type="button" class="note-trash-batch-btn is-primary" id="note-trash-preview-restore-btn">恢复</button>
+        </div>
       </section>
     </div>
     <div class="modal-backdrop" id="settings-modal" hidden>
@@ -413,6 +476,6 @@
     <div class="toast" id="toast" role="status"></div>
       </div>
     </div>
-    <script type="module" src="./app.js?v=overlay-store-2"></script>
+    <script type="module" src="./app.js?v=note-sheet-tune-1"></script>
   </body>
 </html>

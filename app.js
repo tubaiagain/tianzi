@@ -1,5 +1,5 @@
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from "./config.js";
-import { OverlayStore } from "./overlay-store.js?v=overlay-store-1";
+import { OverlayStore } from "./overlay-store.js?v=confirm-motion-1";
 import {
   setKnowledgeContext,
   renderKnowledgeWorkspace,
@@ -15,7 +15,7 @@ import {
   handleKnowledgeBack,
   migrateKnowledgeEntries,
   openCreateKnowledgeBaseModal
-} from "./knowledge.js?v=overlay-store-2";
+} from "./knowledge.js?v=confirm-motion-1";
 import {
   extractPastedLinkData,
   needsLinkTitleHydration,
@@ -31,7 +31,7 @@ import {
   closeLinkFloatingUi,
   bindLinkHoverScope,
   bindGlobalBrokenImageGuard
-} from "./link-rich.js?v=overlay-store-1";
+} from "./link-rich.js?v=confirm-motion-1";
 
 const APP_WEB_VERSION = "2026.11.30.2";
 const APP_WEB_UPDATED_AT = "2026-11-30 21:28";
@@ -993,52 +993,26 @@ function noteDateGroupLabel(value) {
 }
 function renderNotesListMarkup(list) {
   if (list.length) return renderGroupedNoteCards(list);
+  activeNoteDateGroups = [];
+  currentStickyNoteDateKey = "";
   if (searchQuery) return `<div class="note-empty">没有找到相关小记。</div>`;
   if (activeNoteTagFilter) return `<div class="note-empty">该标签下暂无小记。</div>`;
   return `<div class="note-empty">你的小记会显示在这里。</div>`;
 }
-let noteDateAccordionActive = false;
-let activeExpandedNoteDateKey = "";
-function isNoteDateGroupCollapsed(key) {
-  if (searchQuery) return false;
-  if (!noteDateAccordionActive) return false;
-  return activeExpandedNoteDateKey !== key;
-}
-function applyNoteDateGroupStates(scope = content) {
-  scope?.querySelectorAll(".notes-date-group").forEach((groupEl) => {
-    const key = groupEl.dataset.noteDateGroup || "";
-    const collapsed = isNoteDateGroupCollapsed(key);
-    groupEl.classList.toggle("is-collapsed", collapsed);
-    groupEl.classList.toggle("is-accordion-open", !searchQuery && noteDateAccordionActive && !collapsed);
-    const btn = groupEl.querySelector("[data-note-date-toggle]");
-    if (btn) btn.setAttribute("aria-expanded", String(!collapsed));
-    const itemsEl = groupEl.querySelector(".notes-date-group-items");
-    if (itemsEl) itemsEl.hidden = collapsed;
-    if (!collapsed) {
-      groupEl.querySelectorAll("[data-note-card]").forEach(updateNoteCardCollapse);
-    }
-  });
-}
-function bindNoteDateGroupToggles(scope = content) {
-  scope?.querySelectorAll("[data-note-date-toggle]").forEach((btn) => {
-    if (btn.dataset.noteDateToggleBound) return;
-    btn.dataset.noteDateToggleBound = "true";
-    btn.addEventListener("click", () => {
-      if (searchQuery) return;
-      const key = btn.dataset.noteDateToggle || "";
-      if (!noteDateAccordionActive) {
-        noteDateAccordionActive = true;
-        activeExpandedNoteDateKey = "";
-      } else if (activeExpandedNoteDateKey === key) {
-        activeExpandedNoteDateKey = "";
-      } else {
-        activeExpandedNoteDateKey = key;
-      }
-      applyNoteDateGroupStates(content);
-    });
-  });
-}
-function renderGroupedNoteCards(list) {
+const NOTE_MOBILE_MQ = window.matchMedia("(max-width: 700px)");
+let activeNoteDateGroups = [];
+let currentStickyNoteDateKey = "";
+let noteDateSheetTriggerKey = "";
+let noteDateStickyResizeObserver = null;
+let noteDateIntersectionObserver = null;
+let noteDateStickyScrollBound = false;
+let noteDateStickyScrollRaf = 0;
+let noteDateStickyTopPx = 0;
+let noteDateJumpHighlightTimer = null;
+let noteDateJumpArrivalTimer = null;
+let noteDateSheetEventsBound = false;
+
+function groupNotesByDate(list) {
   const groups = [];
   const groupMap = new Map();
   list.forEach((entry) => {
@@ -1052,11 +1026,317 @@ function renderGroupedNoteCards(list) {
     }
     group.items.push(entry);
   });
-  return groups.map((group) => {
-    const collapsed = isNoteDateGroupCollapsed(group.key);
-    const accordionOpen = !searchQuery && noteDateAccordionActive && !collapsed;
-    return `<section class="notes-date-group${collapsed ? " is-collapsed" : ""}${accordionOpen ? " is-accordion-open" : ""}" data-note-date-group="${esc(group.key)}"><button type="button" class="notes-date-group-head" data-note-date-toggle="${esc(group.key)}" aria-expanded="${!collapsed}"><h3>${esc(group.label)}</h3><span class="notes-date-group-meta"><span>${group.items.length} 条</span><i class="notes-date-chevron" aria-hidden="true"></i></span></button><div class="notes-date-group-items"${collapsed ? " hidden" : ""}>${group.items.map(noteCard).join("")}</div></section>`;
+  return groups;
+}
+
+function getNotesScrollContainer() {
+  return document.querySelector(".main-area");
+}
+
+function syncNoteDateTriggerExpanded(open) {
+  content?.querySelectorAll(".notes-date-group-head[data-note-date-open]").forEach((btn) => {
+    const isTarget = open && btn.dataset.noteDateOpen === noteDateSheetTriggerKey;
+    btn.classList.toggle("is-directory-open", isTarget);
+    btn.setAttribute("aria-expanded", String(isTarget));
+  });
+}
+
+function syncNotesStickyOffsets() {
+  if (currentView !== "notes" || !NOTE_MOBILE_MQ.matches) {
+    noteDateStickyTopPx = 0;
+    return;
+  }
+  const mainArea = getNotesScrollContainer();
+  if (!mainArea) return;
+  const topbar = mainArea.querySelector(".topbar");
+  const tagBar = content.querySelector(".notes-tag-filter-bar");
+  const topbarH = topbar ? Math.floor(topbar.getBoundingClientRect().height) : 54;
+  const tagBarH = tagBar ? Math.floor(tagBar.getBoundingClientRect().height) : 0;
+  const totalTop = topbarH + tagBarH;
+  mainArea.style.setProperty("--notes-topbar-h", `${topbarH}px`);
+  mainArea.style.setProperty("--notes-tagbar-h", `${tagBarH}px`);
+  mainArea.style.setProperty("--notes-sticky-top", `${totalTop}px`);
+  if (Math.abs(totalTop - noteDateStickyTopPx) > 0.5) {
+    noteDateStickyTopPx = totalTop;
+    rebuildNoteDateIntersectionObserver();
+  }
+}
+
+function updateNotesStickyState() {
+  if (currentView !== "notes" || !NOTE_MOBILE_MQ.matches) return;
+  const mainArea = getNotesScrollContainer();
+  if (!mainArea) return;
+  const groups = [...content.querySelectorAll(".notes-date-group")];
+  if (!groups.length) {
+    currentStickyNoteDateKey = "";
+    return;
+  }
+  const stickyLine = mainArea.getBoundingClientRect().top + noteDateStickyTopPx;
+  let activeKey = groups[0].dataset.noteDateGroup || "";
+  groups.forEach((groupEl) => {
+    const rect = groupEl.getBoundingClientRect();
+    const head = groupEl.querySelector(".notes-date-group-head");
+    const isStuck = rect.top <= stickyLine + 0.5 && rect.bottom > stickyLine + 0.5;
+    if (head) head.classList.toggle("is-stuck", isStuck);
+    if (rect.top <= stickyLine + 4) {
+      activeKey = groupEl.dataset.noteDateGroup || activeKey;
+    }
+  });
+  currentStickyNoteDateKey = activeKey;
+}
+
+function scheduleNotesStickyUpdate() {
+  if (noteDateStickyScrollRaf) return;
+  noteDateStickyScrollRaf = requestAnimationFrame(() => {
+    noteDateStickyScrollRaf = 0;
+    updateNotesStickyState();
+  });
+}
+
+function rebuildNoteDateIntersectionObserver() {
+  if (noteDateIntersectionObserver) {
+    noteDateIntersectionObserver.disconnect();
+    noteDateIntersectionObserver = null;
+  }
+  if (currentView !== "notes" || !NOTE_MOBILE_MQ.matches || typeof IntersectionObserver !== "function") return;
+  const mainArea = getNotesScrollContainer();
+  if (!mainArea) return;
+  const sentinels = content.querySelectorAll(".notes-date-sentinel");
+  if (!sentinels.length) return;
+  const topMargin = Math.ceil(noteDateStickyTopPx);
+  noteDateIntersectionObserver = new IntersectionObserver(() => {
+    scheduleNotesStickyUpdate();
+  }, {
+    root: mainArea,
+    rootMargin: `-${topMargin}px 0px 0px 0px`,
+    threshold: [0, 1]
+  });
+  sentinels.forEach((el) => noteDateIntersectionObserver.observe(el));
+}
+
+function cleanupNotesStickyTracking() {
+  if (noteDateStickyScrollRaf) {
+    cancelAnimationFrame(noteDateStickyScrollRaf);
+    noteDateStickyScrollRaf = 0;
+  }
+  if (noteDateIntersectionObserver) {
+    noteDateIntersectionObserver.disconnect();
+    noteDateIntersectionObserver = null;
+  }
+  if (noteDateStickyResizeObserver) {
+    noteDateStickyResizeObserver.disconnect();
+    noteDateStickyResizeObserver = null;
+  }
+  if (noteDateJumpArrivalTimer) {
+    clearTimeout(noteDateJumpArrivalTimer);
+    noteDateJumpArrivalTimer = null;
+  }
+  if (noteDateJumpHighlightTimer) {
+    clearTimeout(noteDateJumpHighlightTimer);
+    noteDateJumpHighlightTimer = null;
+  }
+  if (OverlayStore.hasModal("note-date-sheet-modal")) {
+    OverlayStore.popModal("note-date-sheet-modal", "view-change");
+  }
+  document.body.classList.remove("note-date-sheet-open");
+}
+
+function setupNotesStickyTracking() {
+  if (currentView !== "notes" || !NOTE_MOBILE_MQ.matches) {
+    cleanupNotesStickyTracking();
+    return;
+  }
+  const mainArea = getNotesScrollContainer();
+  if (!mainArea) return;
+  if (!noteDateStickyScrollBound) {
+    noteDateStickyScrollBound = true;
+    mainArea.addEventListener("scroll", scheduleNotesStickyUpdate, { passive: true });
+    window.addEventListener("resize", () => {
+      if (currentView === "notes") {
+        syncNotesStickyOffsets();
+        scheduleNotesStickyUpdate();
+      }
+    }, { passive: true });
+  }
+  if (noteDateStickyResizeObserver) noteDateStickyResizeObserver.disconnect();
+  if (typeof ResizeObserver === "function") {
+    noteDateStickyResizeObserver = new ResizeObserver(() => {
+      syncNotesStickyOffsets();
+      scheduleNotesStickyUpdate();
+    });
+    const topbar = mainArea.querySelector(".topbar");
+    const tagBar = content.querySelector(".notes-tag-filter-bar");
+    if (topbar) noteDateStickyResizeObserver.observe(topbar);
+    if (tagBar) noteDateStickyResizeObserver.observe(tagBar);
+  }
+  syncNotesStickyOffsets();
+  rebuildNoteDateIntersectionObserver();
+  updateNotesStickyState();
+}
+
+function bindNoteDateSheetEvents() {
+  if (noteDateSheetEventsBound) return;
+  noteDateSheetEventsBound = true;
+  const modal = document.getElementById("note-date-sheet-modal");
+  if (!modal) return;
+  const sheet = modal.querySelector(".note-date-sheet");
+  const handle = modal.querySelector("#note-date-sheet-handle");
+  const head = modal.querySelector(".note-date-sheet-head");
+  const dragTargets = [handle, head].filter(Boolean);
+  let dragStartY = 0;
+  let dragStartTime = 0;
+  let dragDeltaY = 0;
+  let dragging = false;
+
+  const startDrag = (event) => {
+    if (!OverlayStore.hasModal("note-date-sheet-modal")) return;
+    if (event.target?.closest?.("button")) return;
+    if (event.touches.length !== 1) return;
+    dragging = true;
+    dragStartY = event.touches[0].clientY;
+    dragStartTime = performance.now();
+    dragDeltaY = 0;
+    if (sheet) sheet.classList.add("is-dragging");
+  };
+  const moveDrag = (event) => {
+    if (!dragging || event.touches.length !== 1) return;
+    const rawDy = event.touches[0].clientY - dragStartY;
+    dragDeltaY = Math.max(0, rawDy);
+    if (dragDeltaY > 0 && event.cancelable) event.preventDefault();
+    if (sheet) {
+      sheet.style.transform = `translate3d(0, ${dragDeltaY}px, 0)`;
+    }
+  };
+  const endDrag = () => {
+    if (!dragging) return;
+    dragging = false;
+    const elapsed = Math.max(1, performance.now() - dragStartTime);
+    const velocity = dragDeltaY / elapsed;
+    const shouldClose = dragDeltaY > 72 || (velocity > 0.45 && dragDeltaY > 28);
+    if (sheet) {
+      sheet.classList.remove("is-dragging");
+      sheet.style.transform = "";
+    }
+    if (shouldClose) {
+      OverlayStore.popModal("note-date-sheet-modal", "swipe");
+    }
+  };
+
+  dragTargets.forEach((target) => {
+    target.addEventListener("touchstart", startDrag, { passive: true });
+    target.addEventListener("touchmove", moveDrag, { passive: false });
+    target.addEventListener("touchend", endDrag, { passive: true });
+    target.addEventListener("touchcancel", endDrag, { passive: true });
+  });
+}
+
+function pulseNoteDateGroupHead(groupEl) {
+  if (!groupEl) return;
+  const head = groupEl.querySelector(".notes-date-group-head");
+  if (!head) return;
+  content.querySelectorAll(".notes-date-group-head.is-jump-highlight").forEach((el) => {
+    el.classList.remove("is-jump-highlight");
+  });
+  void head.offsetWidth;
+  head.classList.add("is-jump-highlight");
+  if (noteDateJumpHighlightTimer) clearTimeout(noteDateJumpHighlightTimer);
+  noteDateJumpHighlightTimer = setTimeout(() => {
+    head.classList.remove("is-jump-highlight");
+    noteDateJumpHighlightTimer = null;
+  }, 460);
+}
+
+function jumpToNoteDateGroup(targetKey) {
+  if (!targetKey) return;
+  OverlayStore.popModal("note-date-sheet-modal", "select");
+  requestAnimationFrame(() => {
+    const mainArea = getNotesScrollContainer();
+    const targetEl = content.querySelector(`.notes-date-group[data-note-date-group="${CSS.escape(targetKey)}"]`);
+    if (!mainArea || !targetEl) return;
+    syncNotesStickyOffsets();
+    const mainRect = mainArea.getBoundingClientRect();
+    const groupRect = targetEl.getBoundingClientRect();
+    const distance = Math.abs(groupRect.top - mainRect.top - noteDateStickyTopPx);
+    const desiredTop = Math.max(0, mainArea.scrollTop + (groupRect.top - mainRect.top) - noteDateStickyTopPx + 1);
+    mainArea.scrollTo({ top: desiredTop, behavior: "smooth" });
+    if (noteDateJumpArrivalTimer) clearTimeout(noteDateJumpArrivalTimer);
+    const delay = Math.min(520, Math.max(160, Math.round(distance * 0.35)));
+    noteDateJumpArrivalTimer = setTimeout(() => {
+      noteDateJumpArrivalTimer = null;
+      updateNotesStickyState();
+      pulseNoteDateGroupHead(targetEl);
+    }, delay);
+  });
+}
+
+function openNoteDateDirectory(triggerKey = "") {
+  if (!NOTE_MOBILE_MQ.matches || !activeNoteDateGroups.length) return;
+  bindNoteDateSheetEvents();
+  updateNotesStickyState();
+  const modal = document.getElementById("note-date-sheet-modal");
+  const totalEl = document.getElementById("note-date-sheet-total");
+  const listEl = document.getElementById("note-date-sheet-list");
+  if (!modal || !listEl) return;
+  const activeKey = currentStickyNoteDateKey || activeNoteDateGroups[0].key;
+  noteDateSheetTriggerKey = triggerKey || activeKey;
+  if (totalEl) totalEl.textContent = `共 ${activeNoteDateGroups.length} 天`;
+  listEl.innerHTML = activeNoteDateGroups.map((g) => {
+    const isCurrent = g.key === activeKey;
+    return `<button type="button" class="note-date-sheet-row${isCurrent ? " is-current" : ""}" data-note-date-pick="${esc(g.key)}" role="option" aria-selected="${isCurrent}"><span class="note-date-sheet-row-label">${esc(g.label)}</span><span class="note-date-sheet-row-right"><span class="note-date-sheet-row-count">${g.count} 条</span>${isCurrent ? `<span class="note-date-sheet-current-badge">当前位置</span>` : ""}</span></button>`;
   }).join("");
+  listEl.querySelectorAll("[data-note-date-pick]").forEach((rowBtn) => {
+    rowBtn.addEventListener("click", () => {
+      jumpToNoteDateGroup(rowBtn.dataset.noteDatePick || "");
+    });
+  });
+  document.body.classList.add("note-date-sheet-open");
+  syncNoteDateTriggerExpanded(true);
+  OverlayStore.pushModal({
+    id: "note-date-sheet-modal",
+    type: "sheet",
+    level: "L3",
+    el: modal,
+    backdrop: true,
+    closeOnBackdrop: true,
+    backdropClass: "is-sheet-backdrop",
+    exitDurationMs: 220,
+    backdropExitMs: 180,
+    onClose: () => {
+      document.body.classList.remove("note-date-sheet-open");
+      syncNoteDateTriggerExpanded(false);
+    }
+  });
+  requestAnimationFrame(() => {
+    const currentRow = listEl.querySelector(".note-date-sheet-row.is-current");
+    if (currentRow) {
+      const targetScroll = currentRow.offsetTop - Math.max(0, (listEl.clientHeight - currentRow.offsetHeight) / 2);
+      listEl.scrollTop = Math.max(0, targetScroll);
+    } else {
+      listEl.scrollTop = 0;
+    }
+  });
+}
+
+function bindNoteDateGroupHeads(scope = content) {
+  scope?.querySelectorAll("[data-note-date-open]").forEach((btn) => {
+    if (btn.dataset.noteDateOpenBound) return;
+    btn.dataset.noteDateOpenBound = "true";
+    btn.addEventListener("click", () => {
+      if (!NOTE_MOBILE_MQ.matches) return;
+      openNoteDateDirectory(btn.dataset.noteDateOpen || "");
+    });
+  });
+}
+
+function renderGroupedNoteCards(list) {
+  const groups = groupNotesByDate(list);
+  activeNoteDateGroups = groups.map((g) => ({ key: g.key, label: g.label, count: g.items.length }));
+  if (!groups.some((g) => g.key === currentStickyNoteDateKey)) {
+    currentStickyNoteDateKey = groups[0]?.key || "";
+  }
+  return groups.map((group) => (
+    `<section class="notes-date-group" data-note-date-group="${esc(group.key)}"><div class="notes-date-sentinel" data-note-date-sentinel="${esc(group.key)}" aria-hidden="true"></div><button type="button" class="notes-date-group-head" data-note-date-open="${esc(group.key)}" aria-haspopup="dialog" aria-expanded="false"><span class="notes-date-group-title"><h3>${esc(group.label)}</h3><span class="notes-date-caret" aria-hidden="true">▾</span></span></button><div class="notes-date-group-items">${group.items.map(noteCard).join("")}</div></section>`
+  )).join("");
 }
 function showToast(message) { toastElement.textContent = message; toastElement.classList.add("visible"); clearTimeout(toastTimer); toastTimer = setTimeout(() => toastElement.classList.remove("visible"), 2400); }
 function setSyncLabel(text, state = "ok") {
@@ -1073,7 +1353,10 @@ function updateCounts() { for (const [kind] of Object.entries(names)) { if (kind
 function setView(view) {
   const nextView = names[view] ? view : "home";
   OverlayStore.closePopover("view-change");
-  if (currentView === "notes" && nextView !== "notes") void flushInlineNoteDraftAsDraft();
+  if (currentView === "notes" && nextView !== "notes") {
+    void flushInlineNoteDraftAsDraft();
+    cleanupNotesStickyTracking();
+  }
   if (nextView !== "knowledge") {
     setActiveKbId(null);
     closeSpaceOverlay();
@@ -2071,7 +2354,8 @@ function render() {
   document.querySelectorAll("[data-new]").forEach((el) => el.addEventListener("click", () => el.dataset.new === "notes" ? startNoteCapture() : openEntry(null, el.dataset.new)));
   document.querySelectorAll("[data-edit]").forEach(bindEntryCardEdit);
   document.querySelectorAll("[data-note-card]").forEach(bindNoteCardEdit);
-  bindNoteDateGroupToggles(content);
+  bindNoteDateGroupHeads(content);
+  setupNotesStickyTracking();
   document.querySelectorAll("[data-note-filter-tag]").forEach((btn) => btn.addEventListener("click", () => {
     activeNoteTagFilter = btn.dataset.noteFilterTag || "";
     document.querySelectorAll("[data-note-filter-tag]").forEach((pill) => {
@@ -2083,7 +2367,8 @@ function render() {
     if (listEl) {
       listEl.innerHTML = renderNotesListMarkup(filtered("notes"));
       listEl.querySelectorAll("[data-note-card]").forEach(bindNoteCardEdit);
-      bindNoteDateGroupToggles(listEl);
+      bindNoteDateGroupHeads(listEl);
+      setupNotesStickyTracking();
     }
   }));
   document.querySelectorAll("[data-novel-action]").forEach((el) => el.addEventListener("click", () => handleNovelAction(el.dataset.novelAction, el.dataset.id || "")));
@@ -2868,7 +3153,7 @@ function renderTagManager() {
   const lockIcon = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2.2"/><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"/></svg>`;
   const systemRemarks = {
     [DEFAULT_NOTE_TAG]: "默认选中标签",
-    [DRAFT_NOTE_TAG]: "未完成编辑/无标签"
+    [DRAFT_NOTE_TAG]: "中途退出编辑的小记 / 原有标签被删完"
   };
   const customRowsHtml = customTags.length
     ? customTags.map((tag) => {
@@ -3136,6 +3421,7 @@ function showModal(id) {
     || (id === "todo-modal" && el.classList.contains("todo-mobile-sheet"))
     || (id === "tag-manager-modal" && window.matchMedia("(max-width: 700px)").matches);
   const type = level === "L4" ? "confirm" : (isSheet ? "sheet" : "dialog");
+  const isNoteDeleteCard = id === "note-action-modal" && el.classList.contains("is-note-delete-card");
   OverlayStore.pushModal({
     id,
     type,
@@ -3143,6 +3429,7 @@ function showModal(id) {
     el,
     backdrop: true,
     closeOnBackdrop: true,
+    exitDurationMs: isNoteDeleteCard ? 150 : 0,
     onClose: () => {
       if (id === "app-confirm-modal") {
         const resolve = pendingAppConfirmResolve;
@@ -3285,12 +3572,10 @@ async function saveNoteRecord(htmlOrText, tags = [], id = "", { isDraft = false,
           oldCard.replaceWith(nextCard);
           bindNoteCardEdit(nextCard);
         } else {
-          if (noteDateAccordionActive) {
-            activeExpandedNoteDateKey = noteDateKey(entry.createdAt || entry.updatedAt);
-          }
           list.innerHTML = renderNotesListMarkup(filtered("notes"));
           list.querySelectorAll("[data-note-card]").forEach(bindNoteCardEdit);
-          bindNoteDateGroupToggles(list);
+          bindNoteDateGroupHeads(list);
+          setupNotesStickyTracking();
         }
       }
       if (!id) {
@@ -3543,74 +3828,463 @@ async function deleteEntryById(id, { skipConfirm = false, permanent = false } = 
   await deleteRemote(id);
   return true;
 }
+let noteTrashMultiSelect = false;
+let noteTrashSelectedIds = new Set();
+let noteTrashBusyIds = new Set();
+let noteTrashPreviewId = "";
+let noteTrashEventsBound = false;
+let noteTrashSuppressClick = false;
+let noteTrashSuppressTimer = null;
+
+function noteTrashPlainSummary(entry) {
+  const plain = notePlainText(entry?.content || "", Boolean(entry?.data?.richText));
+  const cleaned = plain
+    .replace(/^[☐☑]\s*/gm, "")
+    .replace(/^\s*(?:\d+[.、)）]|[-•·*])\s+/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned || String(entry?.title || "").trim() || "（无内容）";
+}
+
+function formatTrashDeletedTime(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "删除时间未知";
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const dayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const diffDays = Math.round((todayStart - dayStart) / 86400000);
+  const hhmm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  if (diffDays === 0) return `删除于 ${hhmm}`;
+  if (diffDays === 1) return `删除于 昨天 ${hhmm}`;
+  if (d.getFullYear() === now.getFullYear()) return `删除于 ${d.getMonth() + 1}月${d.getDate()}日`;
+  return `删除于 ${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
+}
+
+function noteTrashMetaLine(entry) {
+  const tag = (entry?.tags || []).find((t) => String(t || "").trim()) || DEFAULT_NOTE_TAG;
+  return `${tag} · ${formatTrashDeletedTime(entry?.data?.trashedAt)}`;
+}
+
+function syncNoteTrashChrome() {
+  const sheet = document.querySelector("#note-trash-sheet");
+  const list = trashedNotes();
+  const validIds = new Set(list.map((e) => e.id));
+  noteTrashSelectedIds = new Set([...noteTrashSelectedIds].filter((id) => validIds.has(id)));
+  if (!list.length && noteTrashMultiSelect) noteTrashMultiSelect = false;
+
+  const selectedCount = noteTrashSelectedIds.size;
+  const allSelected = list.length > 0 && selectedCount === list.length;
+
+  const countEl = document.querySelector("#note-trash-count");
+  const selectedTitleEl = document.querySelector("#note-trash-selected-title");
+  const multiBtn = document.querySelector("#note-trash-multiselect-btn");
+  const selectAllBtn = document.querySelector("#note-trash-select-all-btn");
+  const emptyBtn = document.querySelector("#note-trash-empty-btn");
+  const batchDelBtn = document.querySelector("#note-trash-batch-delete-btn");
+  const batchRestoreBtn = document.querySelector("#note-trash-batch-restore-btn");
+  const titleNormal = document.querySelector(".note-trash-title-normal");
+  const titleSelect = document.querySelector(".note-trash-title-select");
+  const headNormal = document.querySelector(".note-trash-actions-normal");
+  const headSelect = document.querySelector(".note-trash-actions-select");
+  const footerSelect = document.querySelector(".note-trash-footer-select");
+
+  if (countEl) countEl.textContent = String(list.length);
+  if (selectedTitleEl) selectedTitleEl.textContent = `已选 ${selectedCount} 项`;
+  if (multiBtn) {
+    multiBtn.hidden = !list.length;
+    multiBtn.disabled = !list.length;
+  }
+  if (selectAllBtn) selectAllBtn.textContent = allSelected ? "取消全选" : "全选";
+  if (emptyBtn) emptyBtn.hidden = !list.length;
+  if (batchDelBtn) {
+    batchDelBtn.textContent = `彻底删除 (${selectedCount})`;
+    batchDelBtn.disabled = selectedCount === 0;
+  }
+  if (batchRestoreBtn) {
+    batchRestoreBtn.textContent = `恢复 (${selectedCount})`;
+    batchRestoreBtn.disabled = selectedCount === 0;
+  }
+
+  if (sheet) {
+    sheet.classList.toggle("is-multiselect", noteTrashMultiSelect);
+  }
+  if (titleNormal) titleNormal.setAttribute("aria-hidden", String(noteTrashMultiSelect));
+  if (titleSelect) titleSelect.setAttribute("aria-hidden", String(!noteTrashMultiSelect));
+  if (headNormal) headNormal.setAttribute("aria-hidden", String(noteTrashMultiSelect));
+  if (headSelect) headSelect.setAttribute("aria-hidden", String(!noteTrashMultiSelect));
+  if (footerSelect) footerSelect.setAttribute("aria-hidden", String(!noteTrashMultiSelect));
+
+  document.querySelectorAll("#note-trash-list .note-trash-card").forEach((card) => {
+    const id = card.dataset.trashId || "";
+    const isSel = noteTrashMultiSelect && noteTrashSelectedIds.has(id);
+    card.classList.toggle("is-selected", isSel);
+    card.setAttribute("aria-selected", String(isSel));
+  });
+}
+
+function setNoteTrashMultiSelect(active) {
+  const list = trashedNotes();
+  noteTrashMultiSelect = Boolean(active) && list.length > 0;
+  if (!noteTrashMultiSelect) noteTrashSelectedIds.clear();
+  syncNoteTrashChrome();
+}
+
+function toggleNoteTrashSelection(id) {
+  if (!id) return;
+  if (noteTrashSelectedIds.has(id)) noteTrashSelectedIds.delete(id);
+  else noteTrashSelectedIds.add(id);
+  syncNoteTrashChrome();
+}
+
+function openNoteTrashPreview(id) {
+  const entry = entries.find((item) => item.id === id && item.kind === "notes" && item.data?.trashedAt);
+  if (!entry) return;
+  noteTrashPreviewId = id;
+  const metaEl = document.querySelector("#note-trash-preview-meta");
+  const bodyEl = document.querySelector("#note-trash-preview-body");
+  if (metaEl) metaEl.textContent = noteTrashMetaLine(entry);
+  if (bodyEl) bodyEl.innerHTML = noteDisplayHtml(entry) || esc(entry.title || "（无内容）");
+  const modal = document.getElementById("note-trash-preview-modal");
+  if (!modal) return;
+  OverlayStore.pushModal({
+    id: "note-trash-preview-modal",
+    type: "dialog",
+    level: "L3",
+    el: modal,
+    backdrop: true,
+    closeOnBackdrop: true,
+    backdropClass: "is-sheet-backdrop",
+    exitDurationMs: 200,
+    backdropExitMs: 180
+  });
+}
+
+function animateRemoveTrashCards(ids) {
+  const uniqueIds = [...new Set(ids)].filter(Boolean);
+  if (!uniqueIds.length) return Promise.resolve();
+  const prefersReduced = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+  const wraps = uniqueIds
+    .map((id) => document.querySelector(`#note-trash-list .note-trash-card-wrap[data-trash-wrap="${CSS.escape(id)}"]`))
+    .filter(Boolean);
+  if (!wraps.length || prefersReduced) return Promise.resolve();
+
+  wraps.forEach((wrap) => {
+    wrap.style.maxHeight = `${wrap.offsetHeight}px`;
+    void wrap.offsetHeight;
+    wrap.classList.add("is-removing");
+    wrap.style.maxHeight = "0px";
+  });
+  return new Promise((resolve) => setTimeout(resolve, 250));
+}
+
 function renderNoteTrashList() {
   const list = trashedNotes();
   const container = document.querySelector("#note-trash-list");
-  const emptyBtn = document.querySelector("#note-trash-empty-btn");
-  document.querySelector("#note-trash-subtitle").textContent = list.length ? `共 ${list.length} 条已删除小记` : "已删除小记";
-  emptyBtn.hidden = !list.length;
+  if (!container) return;
   if (!list.length) {
-    container.innerHTML = `<div class="note-trash-empty">回收箱是空的。删除的小记会暂时保存在这里，可随时恢复或彻底删除。</div>`;
+    container.innerHTML = `<div class="note-trash-empty">回收箱是空的<small>删除的小记会暂时保存在这里，30 天后自动清理</small></div>`;
+    syncNoteTrashChrome();
     return;
   }
+  const checkSvg = `<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 8.4l3 3 6.6-6.8"/></svg>`;
   container.innerHTML = list.map((entry) => {
-    const bodyHtml = noteDisplayHtml(entry) || esc(entry.title || "");
-    const tagsHtml = (entry.tags || []).map((tag) => `<i class="tag">${esc(tag)}</i>`).join("");
-    return `<article class="note-history-item"><div class="note-history-head"><span class="note-history-badge">删除于<small>${formatFullDate(entry.data.trashedAt)}</small></span><div class="note-trash-actions"><button type="button" class="note-history-restore" data-trash-restore="${esc(entry.id)}">恢复</button><button type="button" class="note-card-action danger" data-trash-delete="${esc(entry.id)}">彻底删除</button></div></div><div class="note-history-body note-card-body">${bodyHtml}</div>${tagsHtml ? `<div class="note-history-tags">${tagsHtml}</div>` : ""}</article>`;
+    const id = esc(entry.id);
+    const summary = esc(noteTrashPlainSummary(entry));
+    const meta = esc(noteTrashMetaLine(entry));
+    const isSel = noteTrashMultiSelect && noteTrashSelectedIds.has(entry.id);
+    return `<div class="note-trash-card-wrap" data-trash-wrap="${id}"><article class="note-trash-card${isSel ? " is-selected" : ""}" data-trash-id="${id}" tabindex="0" aria-selected="${isSel}"><span class="note-trash-check-slot" aria-hidden="true"><span class="note-trash-check">${checkSvg}</span></span><div class="note-trash-card-body"><p class="note-trash-card-text">${summary}</p><p class="note-trash-card-meta">${meta}</p></div><button type="button" class="note-trash-restore-btn" data-trash-restore="${id}">恢复</button></article></div>`;
   }).join("");
+
   container.querySelectorAll("[data-trash-restore]").forEach((btn) => {
-    btn.addEventListener("click", () => { void restoreTrashedNote(btn.dataset.trashRestore); });
+    btn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (noteTrashMultiSelect) return;
+      void restoreTrashedNotes([btn.dataset.trashRestore]);
+    });
   });
-  container.querySelectorAll("[data-trash-delete]").forEach((btn) => {
-    btn.addEventListener("click", () => { void permanentlyDeleteNote(btn.dataset.trashDelete); });
+
+  container.querySelectorAll(".note-trash-card").forEach((card) => {
+    const id = card.dataset.trashId || "";
+    let pressTimer = null;
+    let startX = 0;
+    let startY = 0;
+    let moved = false;
+
+    const clearPress = () => {
+      if (pressTimer) {
+        clearTimeout(pressTimer);
+        pressTimer = null;
+      }
+    };
+
+    card.addEventListener("pointerdown", (event) => {
+      if (noteTrashMultiSelect) return;
+      if (event.target?.closest?.("[data-trash-restore]")) return;
+      if (event.button && event.button !== 0) return;
+      startX = event.clientX;
+      startY = event.clientY;
+      moved = false;
+      clearPress();
+      pressTimer = setTimeout(() => {
+        pressTimer = null;
+        if (moved) return;
+        noteTrashSuppressClick = true;
+        clearTimeout(noteTrashSuppressTimer);
+        noteTrashSuppressTimer = setTimeout(() => { noteTrashSuppressClick = false; }, 450);
+        noteTrashMultiSelect = true;
+        noteTrashSelectedIds.add(id);
+        try { navigator.vibrate?.(15); } catch {}
+        syncNoteTrashChrome();
+      }, 450);
+    });
+    card.addEventListener("pointermove", (event) => {
+      if (!pressTimer) return;
+      if (Math.hypot(event.clientX - startX, event.clientY - startY) > 10) {
+        moved = true;
+        clearPress();
+      }
+    });
+    card.addEventListener("pointerup", clearPress);
+    card.addEventListener("pointercancel", clearPress);
+    card.addEventListener("pointerleave", clearPress);
+    card.addEventListener("contextmenu", (event) => {
+      if (!noteTrashMultiSelect && window.matchMedia?.("(pointer: coarse)")?.matches) {
+        event.preventDefault();
+      }
+    });
+
+    card.addEventListener("click", (event) => {
+      if (event.target?.closest?.("[data-trash-restore]")) return;
+      if (noteTrashSuppressClick) {
+        noteTrashSuppressClick = false;
+        return;
+      }
+      if (noteTrashMultiSelect) {
+        toggleNoteTrashSelection(id);
+      } else {
+        openNoteTrashPreview(id);
+      }
+    });
+  });
+
+  syncNoteTrashChrome();
+}
+
+function bindNoteTrashEvents() {
+  if (noteTrashEventsBound) return;
+  noteTrashEventsBound = true;
+
+  document.querySelector("#note-trash-multiselect-btn")?.addEventListener("click", () => {
+    setNoteTrashMultiSelect(true);
+  });
+  document.querySelector("#note-trash-done-btn")?.addEventListener("click", () => {
+    setNoteTrashMultiSelect(false);
+  });
+  document.querySelector("#note-trash-select-all-btn")?.addEventListener("click", () => {
+    const list = trashedNotes();
+    const allSelected = list.length > 0 && noteTrashSelectedIds.size === list.length;
+    noteTrashSelectedIds = allSelected ? new Set() : new Set(list.map((item) => item.id));
+    syncNoteTrashChrome();
+  });
+  document.querySelector("#note-trash-batch-restore-btn")?.addEventListener("click", () => {
+    const ids = [...noteTrashSelectedIds];
+    if (!ids.length) return;
+    void restoreTrashedNotes(ids, { exitMultiSelect: true });
+  });
+  document.querySelector("#note-trash-batch-delete-btn")?.addEventListener("click", async () => {
+    const ids = [...noteTrashSelectedIds];
+    if (!ids.length) return;
+    const confirmed = await showConfirmDialog({
+      title: `彻底删除 ${ids.length} 条小记`,
+      desc: "删除后将无法恢复，确认继续吗？",
+      confirmText: "彻底删除",
+      cancelText: "取消",
+      danger: true
+    });
+    if (!confirmed) return;
+    await permanentlyDeleteTrashedNotes(ids, { exitMultiSelect: true });
+  });
+  document.querySelector("#note-trash-empty-btn")?.addEventListener("click", async () => {
+    const list = trashedNotes();
+    if (!list.length) return;
+    const confirmed = await showConfirmDialog({
+      title: "清空小记回收箱",
+      desc: `将彻底删除回收箱中的 ${list.length} 条小记，无法恢复。`,
+      confirmText: "清空回收箱",
+      cancelText: "取消",
+      danger: true
+    });
+    if (!confirmed) return;
+    await permanentlyDeleteTrashedNotes(list.map((item) => item.id), { isEmptyAll: true, exitMultiSelect: true });
+  });
+  document.querySelector("#note-trash-preview-restore-btn")?.addEventListener("click", () => {
+    const id = noteTrashPreviewId;
+    if (!id) return;
+    OverlayStore.popModal("note-trash-preview-modal", "restore");
+    void restoreTrashedNotes([id]);
+  });
+  document.querySelector("#note-trash-preview-delete-btn")?.addEventListener("click", async () => {
+    const id = noteTrashPreviewId;
+    if (!id) return;
+    const confirmed = await showConfirmDialog({
+      title: "彻底删除这条小记",
+      desc: "删除后将无法恢复，确认继续吗？",
+      confirmText: "彻底删除",
+      cancelText: "取消",
+      danger: true
+    });
+    if (!confirmed) return;
+    OverlayStore.popModal("note-trash-preview-modal", "delete");
+    await permanentlyDeleteTrashedNotes([id]);
+  });
+
+  // Swipe-down-to-close on grab handle & non-button header area
+  const sheet = document.querySelector("#note-trash-sheet");
+  const handle = document.querySelector("#note-trash-handle");
+  const header = document.querySelector("#note-trash-header");
+  let dragStartY = 0;
+  let dragStartTime = 0;
+  let dragDeltaY = 0;
+  let dragging = false;
+
+  const startDrag = (event) => {
+    if (!OverlayStore.hasModal("note-trash-modal")) return;
+    if (event.target?.closest?.("button")) return;
+    if (event.touches.length !== 1) return;
+    dragging = true;
+    dragStartY = event.touches[0].clientY;
+    dragStartTime = performance.now();
+    dragDeltaY = 0;
+    sheet?.classList.add("is-dragging");
+  };
+  const moveDrag = (event) => {
+    if (!dragging || event.touches.length !== 1) return;
+    const rawDy = event.touches[0].clientY - dragStartY;
+    dragDeltaY = Math.max(0, rawDy);
+    if (dragDeltaY > 0 && event.cancelable) event.preventDefault();
+    if (sheet) sheet.style.transform = `translate3d(0, ${dragDeltaY}px, 0)`;
+  };
+  const endDrag = () => {
+    if (!dragging) return;
+    dragging = false;
+    const elapsed = Math.max(1, performance.now() - dragStartTime);
+    const velocity = dragDeltaY / elapsed;
+    const shouldClose = dragDeltaY > 84 || (velocity > 0.45 && dragDeltaY > 32);
+    if (sheet) {
+      sheet.classList.remove("is-dragging");
+      sheet.style.transform = "";
+    }
+    if (shouldClose) {
+      OverlayStore.popModal("note-trash-modal", "swipe");
+    }
+  };
+  [handle, header].filter(Boolean).forEach((target) => {
+    target.addEventListener("touchstart", startDrag, { passive: true });
+    target.addEventListener("touchmove", moveDrag, { passive: false });
+    target.addEventListener("touchend", endDrag, { passive: true });
+    target.addEventListener("touchcancel", endDrag, { passive: true });
   });
 }
+
 function openNoteTrashModal() {
+  bindNoteTrashEvents();
+  noteTrashMultiSelect = false;
+  noteTrashSelectedIds.clear();
   renderNoteTrashList();
-  showModal("note-trash-modal");
+  const modal = document.getElementById("note-trash-modal");
+  if (!modal) return;
+  document.body.classList.add("note-trash-sheet-open");
+  OverlayStore.pushModal({
+    id: "note-trash-modal",
+    type: "sheet",
+    level: "L3",
+    el: modal,
+    backdrop: true,
+    closeOnBackdrop: true,
+    backdropClass: "is-sheet-backdrop",
+    exitDurationMs: 240,
+    backdropExitMs: 200,
+    onClose: () => {
+      document.body.classList.remove("note-trash-sheet-open");
+      noteTrashMultiSelect = false;
+      noteTrashSelectedIds.clear();
+    }
+  });
 }
-async function restoreTrashedNote(id) {
-  const entry = entries.find((item) => item.id === id && item.kind === "notes");
-  if (!entry) return;
-  const nextData = { ...(entry.data || {}) };
-  delete nextData.trashedAt;
-  entry.data = nextData;
-  entry.updatedAt = new Date().toISOString();
-  const missingTags = (entry.tags || []).filter((tag) => tag && !noteTags.includes(tag));
-  if (missingTags.length) {
-    noteTags = normalizeNoteTags([...noteTags, ...missingTags]);
-    persistNoteTagsLocal();
-    void saveNoteTagsRemote();
-  }
-  persistLocal();
-  render();
-  renderNoteTrashList();
-  showToast("小记已恢复");
-  if (cloud && session) {
-    markPendingSync(entry.id);
-    void saveRemote(entry).then((ok) => { if (ok) clearPendingSync(entry.id); });
+
+async function restoreTrashedNotes(ids, { exitMultiSelect = false } = {}) {
+  const targets = [...new Set(ids)].filter((id) => id && !noteTrashBusyIds.has(id));
+  if (!targets.length) return;
+  targets.forEach((id) => noteTrashBusyIds.add(id));
+  try {
+    await animateRemoveTrashCards(targets);
+    const missingTags = new Set();
+    const restored = [];
+    for (const id of targets) {
+      const entry = entries.find((item) => item.id === id && item.kind === "notes");
+      if (!entry) continue;
+      const nextData = { ...(entry.data || {}) };
+      delete nextData.trashedAt;
+      entry.data = nextData;
+      entry.updatedAt = new Date().toISOString();
+      (entry.tags || []).forEach((tag) => {
+        if (tag && !noteTags.includes(tag)) missingTags.add(tag);
+      });
+      restored.push(entry);
+    }
+    if (missingTags.size) {
+      noteTags = normalizeNoteTags([...noteTags, ...missingTags]);
+      persistNoteTagsLocal();
+      void saveNoteTagsRemote();
+    }
+    if (exitMultiSelect) {
+      noteTrashMultiSelect = false;
+      noteTrashSelectedIds.clear();
+    } else {
+      targets.forEach((id) => noteTrashSelectedIds.delete(id));
+    }
+    persistLocal();
+    render();
+    renderNoteTrashList();
+    showToast(restored.length > 1 ? `已恢复 ${restored.length} 条到小记列表` : "已恢复到小记列表");
+    if (cloud && session) {
+      restored.forEach((entry) => {
+        markPendingSync(entry.id);
+        void saveRemote(entry).then((ok) => { if (ok) clearPendingSync(entry.id); });
+      });
+    }
+  } finally {
+    targets.forEach((id) => noteTrashBusyIds.delete(id));
   }
 }
-async function permanentlyDeleteNote(id) {
-  await deleteEntryById(id, { skipConfirm: true, permanent: true });
-  renderNoteTrashList();
+
+async function permanentlyDeleteTrashedNotes(ids, { isEmptyAll = false, exitMultiSelect = false } = {}) {
+  const targets = [...new Set(ids)].filter((id) => id && !noteTrashBusyIds.has(id));
+  if (!targets.length) return;
+  targets.forEach((id) => noteTrashBusyIds.add(id));
+  try {
+    await animateRemoveTrashCards(targets);
+    const deleteSet = new Set(targets);
+    targets.forEach((id) => {
+      clearPendingSync(id);
+      noteTrashSelectedIds.delete(id);
+    });
+    entries = entries.filter((item) => !deleteSet.has(item.id));
+    if (exitMultiSelect) {
+      noteTrashMultiSelect = false;
+      noteTrashSelectedIds.clear();
+    }
+    persistLocal();
+    render();
+    renderNoteTrashList();
+    showToast(isEmptyAll ? "小记回收箱已清空" : "已彻底删除");
+    for (const id of deleteSet) {
+      await deleteRemote(id);
+    }
+  } finally {
+    targets.forEach((id) => noteTrashBusyIds.delete(id));
+  }
 }
-document.querySelector("#note-trash-empty-btn").addEventListener("click", async () => {
-  const list = trashedNotes();
-  if (!list.length || !window.confirm(`确定彻底清空回收箱中的 ${list.length} 条小记？此操作无法撤销。`)) return;
-  for (const item of list) {
-    clearPendingSync(item.id);
-  }
-  const trashIds = new Set(list.map((item) => item.id));
-  entries = entries.filter((item) => !trashIds.has(item.id));
-  persistLocal();
-  render();
-  renderNoteTrashList();
-  showToast("小记回收箱已清空");
-  for (const id of trashIds) {
-    await deleteRemote(id);
-  }
-});
 async function flushActiveModalNoteEdits(id) {
   if (document.getElementById("entry-modal").hidden || !activeModalNoteState || activeModalNoteState.id !== id) return;
   const modalEditor = document.querySelector("#modal-note-content");
@@ -3679,6 +4353,10 @@ async function openNoteActionModal(action, id) {
   deleteCheckbox.checked = localStorage.getItem(NOTE_DELETE_AFTER_CONVERT_KEY) === "true";
   syncNoteActionDefaultButton();
 
+  const actionModal = document.querySelector("#note-action-modal");
+  const isNoteDeleteCard = action !== "to-todo" && action !== "to-knowledge" && entry.kind === "notes";
+  actionModal?.classList.toggle("is-note-delete-card", isNoteDeleteCard);
+
   if (action === "to-todo") {
     const listItems = parseNoteListForTodo(entry);
     eyebrowEl.textContent = "小记转化";
@@ -3700,7 +4378,7 @@ async function openNoteActionModal(action, id) {
     eyebrowEl.textContent = entry.kind === "notes" ? "移入回收箱" : "删除确认";
     titleEl.textContent = entry.kind === "notes" ? "删除这条小记" : `删除「${entry.title || "这条记录"}」`;
     descEl.textContent = entry.kind === "notes"
-      ? "删除后将移入小记回收箱，可在回收箱中恢复或彻底删除。"
+      ? "删除后将移入回收箱，\n随时可恢复或彻底删除。"
       : "删除后将从本机与云端移除，此操作无法撤销。";
     deleteWrap.hidden = true;
     confirmBtn.textContent = entry.kind === "notes" ? "移入回收箱" : "确认删除";
