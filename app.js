@@ -986,8 +986,8 @@ function noteDateGroupLabel(value) {
   const dayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const diffDays = Math.round((todayStart - dayStart) / 86400000);
   const md = `${d.getMonth() + 1}月${d.getDate()}日`;
-  if (diffDays === 0) return `今天 · ${md}`;
-  if (diffDays === 1) return `昨天 · ${md}`;
+  if (diffDays === 0) return `今天 ${md}`;
+  if (diffDays === 1) return `昨天 ${md}`;
   if (d.getFullYear() === now.getFullYear()) return md;
   return `${d.getFullYear()}年${md}`;
 }
@@ -2814,7 +2814,7 @@ function ensureModalNoteEditorBound() {
 }
 function placeCaretAtEnd(el) {
   if (!el) return;
-  el.focus();
+  try { el.focus({ preventScroll: true }); } catch { el.focus(); }
   const selection = window.getSelection();
   if (!selection) return;
   const range = document.createRange();
@@ -3413,11 +3413,21 @@ function closeMobileSidebar() {
   document.querySelector("#sidebar")?.classList.remove("open");
   document.body.classList.remove("sidebar-open");
 }
+function dismissEntryModal(reason = "exit") {
+  const modal = document.getElementById("entry-modal");
+  const popped = OverlayStore.popModal("entry-modal", reason, { skipOnClose: true });
+  if (!popped && modal && !modal.classList.contains("is-closing")) {
+    modal.hidden = true;
+  }
+}
 function showModal(id) {
   const el = document.getElementById(id);
   if (!el) return;
   const level = OverlayStore.getModalLevel(id);
-  const isSheet = (id === "entry-modal" && el.classList.contains("note-sheet-mode"))
+  const isMobileNoteSheet = id === "entry-modal"
+    && el.classList.contains("note-sheet-mode")
+    && window.matchMedia("(max-width: 700px)").matches;
+  const isSheet = isMobileNoteSheet
     || (id === "todo-modal" && el.classList.contains("todo-mobile-sheet"))
     || (id === "tag-manager-modal" && window.matchMedia("(max-width: 700px)").matches);
   const type = level === "L4" ? "confirm" : (isSheet ? "sheet" : "dialog");
@@ -3429,7 +3439,9 @@ function showModal(id) {
     el,
     backdrop: true,
     closeOnBackdrop: true,
-    exitDurationMs: isNoteDeleteCard ? 150 : 0,
+    backdropClass: isMobileNoteSheet ? "is-sheet-backdrop" : "",
+    exitDurationMs: isNoteDeleteCard ? 150 : (isMobileNoteSheet ? 220 : 0),
+    backdropExitMs: isMobileNoteSheet ? 200 : 0,
     onClose: () => {
       if (id === "app-confirm-modal") {
         const resolve = pendingAppConfirmResolve;
@@ -3561,7 +3573,7 @@ async function saveNoteRecord(htmlOrText, tags = [], id = "", { isDraft = false,
   }
   activeModalNoteState = null;
   if (!skipDomUpdate) {
-    document.getElementById("entry-modal").hidden = true;
+    dismissEntryModal("save");
     if (currentView === "notes") {
       const list = document.querySelector(".notes-list");
       if (list) {
@@ -3614,8 +3626,7 @@ async function exitEntryModal() {
       await new Promise((r) => setTimeout(r, 30));
     }
     activeModalNoteState = null;
-    OverlayStore.popModal("entry-modal", "exit", { skipOnClose: true });
-    if (modal) modal.hidden = true;
+    dismissEntryModal("exit");
     if (!state) return;
     const cleanHtml = sanitizeNoteHtml(modalEditor?.innerHTML || "");
     const tags = selectedNoteTags("note-tag-picker");
@@ -3809,7 +3820,7 @@ async function deleteEntryById(id, { skipConfirm = false, permanent = false } = 
     entry.updatedAt = now;
     persistLocal();
     syncNoteDraftsSnapshot();
-    if (!document.getElementById("entry-modal").hidden) document.getElementById("entry-modal").hidden = true;
+    dismissEntryModal("delete");
     render();
     showToast("已移入小记回收箱");
     if (cloud && session) {
@@ -3822,7 +3833,7 @@ async function deleteEntryById(id, { skipConfirm = false, permanent = false } = 
   entries = entries.filter((item) => item.id !== id);
   persistLocal();
   syncNoteDraftsSnapshot();
-  if (!document.getElementById("entry-modal").hidden) document.getElementById("entry-modal").hidden = true;
+  dismissEntryModal("delete");
   render();
   showToast("记录已彻底删除");
   await deleteRemote(id);
@@ -4340,7 +4351,7 @@ async function openNoteActionModal(action, id) {
   if (!entry) return;
   if (!document.getElementById("entry-modal").hidden) {
     activeModalNoteState = null;
-    document.getElementById("entry-modal").hidden = true;
+    dismissEntryModal("action");
   }
   pendingNoteAction = { action, id };
   const eyebrowEl = document.querySelector("#note-action-eyebrow");
@@ -4534,7 +4545,7 @@ document.querySelector("#note-history-button").addEventListener("click", async (
   const id = event.currentTarget.dataset.entryId;
   await flushActiveModalNoteEdits(id);
   activeModalNoteState = null;
-  document.getElementById("entry-modal").hidden = true;
+  dismissEntryModal("history");
   openNoteHistory(id);
 });
 document.querySelector("#note-to-todo-button").addEventListener("click", (event) => {
@@ -4743,8 +4754,8 @@ function renderMobileBottomNavSettings() {
   if (clearBtn) clearBtn.hidden = !mobileNavConfig.customTarget;
   if (hintEl) {
     hintEl.textContent = mobileNavConfig.customTarget
-      ? `当前绑定「${names[mobileNavConfig.customTarget]}」，可拖入新条目替换或下方切换：`
-      : "长按拖动上方工作空间条目到此处，或直接选择：";
+      ? `当前绑定「${names[mobileNavConfig.customTarget]}」，可在下方切换：`
+      : "选择要绑定到底部栏的模块：";
   }
   if (notePlusToggle) notePlusToggle.checked = Boolean(mobileNavConfig.showNotePlus);
   if (listEl) {
