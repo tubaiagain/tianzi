@@ -13,7 +13,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./styles.css?v=mobile-bottom-nav-12" />
+    <link rel="stylesheet" href="./styles.css?v=mobile-bottom-nav-17" />
   </head>
   <body>
     <div class="app-shell">
@@ -80,13 +80,13 @@
 
       <main class="main-area">
         <header class="topbar">
-          <button class="mobile-menu" id="mobile-menu" aria-label="打开菜单">☰</button>
-          <div class="breadcrumb"><span>我的空间</span><span class="crumb-sep">/</span><b id="crumb-current">总览</b></div>
+          <button class="mobile-menu" id="mobile-menu" aria-label="打开菜单"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+          <div class="breadcrumb"><span>我的空间</span><span class="crumb-sep">/</span><b id="crumb-current">总览</b><span class="mobile-sync-pill" id="mobile-sync-pill" aria-live="polite"><i></i><span id="mobile-sync-label">本机保存</span></span></div>
           <div class="top-actions">
             <label class="search-box"><span>⌕</span><input id="global-search" type="search" placeholder="搜索内容…" aria-label="搜索内容" /><kbd>⌘ K</kbd></label>
-            <button type="button" class="mobile-topbar-icon" id="mobile-search-toggle" aria-label="搜索">⌕</button>
+            <button type="button" class="mobile-topbar-icon" id="mobile-search-toggle" aria-label="搜索"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.8"/><path d="M16.2 16.2 20.5 20.5"/></svg></button>
             <div class="mobile-topbar-menu-wrap" id="mobile-topbar-menu-wrap">
-              <button type="button" class="mobile-topbar-icon" id="mobile-topbar-menu-btn" aria-label="更多操作" aria-expanded="false">···</button>
+              <button type="button" class="mobile-topbar-icon" id="mobile-topbar-menu-btn" aria-label="更多操作" aria-expanded="false"><svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><circle cx="5.5" cy="12" r="1.65"/><circle cx="12" cy="12" r="1.65"/><circle cx="18.5" cy="12" r="1.65"/></svg></button>
               <div class="mobile-topbar-menu" id="mobile-topbar-menu" hidden></div>
             </div>
             <button class="icon-button" id="export-button" title="导出备份" aria-label="导出备份">⇩</button>
@@ -153,7 +153,7 @@
       <section class="modal auth-modal" role="dialog" aria-modal="true" aria-labelledby="tag-manager-title">
         <header class="modal-header"><div><span class="eyebrow">小记标签</span><h2 id="tag-manager-title">创建与管理标签</h2></div><button class="close-button" data-close="tag-manager-modal" aria-label="关闭">×</button></header>
         <form id="tag-create-form" class="tag-create-form">
-          <label class="field"><span>新标签名称</span><input name="tag" maxlength="24" required placeholder="例如：灵感、生活" /></label>
+          <label class="field"><span>新标签名称</span><input name="tag" required placeholder="例如：灵感、生活" /></label>
           <button class="button primary" type="submit">添加标签</button>
         </form>
         <p class="auth-footnote">“随笔”和“草稿”是默认标签，不能删除。删除其他标签后，因此变成无标签的小记会自动转为“草稿”。</p>
@@ -372,6 +372,6 @@
       </section>
     </div>
     <div class="toast" id="toast" role="status"></div>
-    <script type="module" src="./app.js?v=mobile-bottom-nav-12"></script>
+    <script type="module" src="./app.js?v=mobile-bottom-nav-16"></script>
   </body>
 </html>

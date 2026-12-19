@@ -79,6 +79,7 @@ let supabaseModule;
 let passwordSetupPending = ["invite", "recovery"].includes(new URLSearchParams(window.location.hash.slice(1)).get("type"));
 let inlineNoteDraft = "";
 let inlineNoteTags = [];
+let activeNoteTagFilter = "";
 let activeModalNoteState = null;
 let noteModalSubmitting = false;
 let inlineNoteSubmitting = false;
@@ -204,7 +205,7 @@ function syncStoredTodoListScopeAfterLoad() {
   }
 }
 function normalizeNoteTags(tags = []) {
-  const cleaned = (Array.isArray(tags) ? tags : []).map((tag) => String(tag).trim().slice(0, 24)).filter(Boolean);
+  const cleaned = (Array.isArray(tags) ? tags : []).map((tag) => String(tag).trim()).filter(Boolean);
   return [...DEFAULT_NOTE_TAGS, ...new Set(cleaned.filter((tag) => !DEFAULT_NOTE_TAGS.includes(tag)))];
 }
 function readNoteTags() {
@@ -569,8 +570,61 @@ function sanitizeNovelHtml(html) {
   clean(root); return root.innerHTML;
 }
 function shortDate(value) { return new Intl.DateTimeFormat("zh-CN", { month: "short", day: "numeric" }).format(new Date(value)); }
+function noteDateKey(value) {
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return "unknown";
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+function noteTimeOnly(value) {
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return "";
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+function noteDateGroupLabel(value) {
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return "其他日期";
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const dayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const diffDays = Math.round((todayStart - dayStart) / 86400000);
+  const md = `${d.getMonth() + 1}月${d.getDate()}日`;
+  if (diffDays === 0) return `今天 · ${md}`;
+  if (diffDays === 1) return `昨天 · ${md}`;
+  if (d.getFullYear() === now.getFullYear()) return md;
+  return `${d.getFullYear()}年${md}`;
+}
+function renderNotesListMarkup(list) {
+  if (list.length) return renderGroupedNoteCards(list);
+  if (searchQuery) return `<div class="note-empty">没有找到相关小记。</div>`;
+  if (activeNoteTagFilter) return `<div class="note-empty">该标签下暂无小记。</div>`;
+  return `<div class="note-empty">你的小记会显示在这里。</div>`;
+}
+function renderGroupedNoteCards(list) {
+  const groups = [];
+  const groupMap = new Map();
+  list.forEach((entry) => {
+    const created = entry.createdAt || entry.updatedAt;
+    const key = noteDateKey(created);
+    let group = groupMap.get(key);
+    if (!group) {
+      group = { key, label: noteDateGroupLabel(created), items: [] };
+      groupMap.set(key, group);
+      groups.push(group);
+    }
+    group.items.push(entry);
+  });
+  return groups.map((group) => `<section class="notes-date-group" data-note-date-group="${esc(group.key)}"><div class="notes-date-group-head"><h3>${esc(group.label)}</h3><span>${group.items.length} 条</span></div><div class="notes-date-group-items">${group.items.map(noteCard).join("")}</div></section>`).join("");
+}
 function showToast(message) { toastElement.textContent = message; toastElement.classList.add("visible"); clearTimeout(toastTimer); toastTimer = setTimeout(() => toastElement.classList.remove("visible"), 2400); }
-function setSyncLabel(text, state = "ok") { document.querySelector("#sync-label").textContent = text; document.querySelector(".sync-state i").style.background = state === "busy" ? "#d39b56" : state === "error" ? "#c56f62" : "#7a9a79"; }
+function setSyncLabel(text, state = "ok") {
+  const color = state === "busy" ? "#d39b56" : state === "error" ? "#c56f62" : "#7a9a79";
+  document.querySelector("#sync-label").textContent = text;
+  document.querySelector(".sync-state i").style.background = color;
+  const mobileLabel = document.querySelector("#mobile-sync-label");
+  const mobileDot = document.querySelector("#mobile-sync-pill i");
+  if (mobileLabel) mobileLabel.textContent = text;
+  if (mobileDot) mobileDot.style.background = color;
+}
 function countForKind(kind) { return kind === "novels" ? novelBooks().length : kind === "todos" ? todoTasks().filter((task) => !task.data?.trashedAt && task.data?.status !== "completed").length : kind === "notes" ? entries.filter((entry) => entry.kind === "notes" && !entry.data?.trashedAt).length : kind === "knowledge" ? entries.filter((entry) => entry.kind === "knowledge" && !entry.data?.trashedAt && entry.data?.deletedAt == null && entry.data?.entityType !== "kb" && entry.data?.entityType !== "kb_group").length : entries.filter((entry) => entry.kind === kind).length; }
 function updateCounts() { for (const [kind] of Object.entries(names)) { if (kind === "home") continue; const el = document.querySelector(`[data-count="${kind}"]`); if (el) el.textContent = countForKind(kind); } }
 function setView(view) {
@@ -643,7 +697,14 @@ function trashedNotes() {
 }
 function filtered(kind) {
   const dateField = kind === "notes" ? (entry) => entry.createdAt || entry.updatedAt : (entry) => entry.updatedAt;
-  return entries.filter((entry) => entry.kind === kind && (kind !== "notes" || !entry.data?.trashedAt) && searchable(entry)).sort((a, b) => new Date(dateField(b)) - new Date(dateField(a)));
+  return entries.filter((entry) => {
+    if (entry.kind !== kind) return false;
+    if (kind === "notes") {
+      if (entry.data?.trashedAt) return false;
+      if (activeNoteTagFilter && !(entry.tags || []).includes(activeNoteTagFilter)) return false;
+    }
+    return searchable(entry);
+  }).sort((a, b) => new Date(dateField(b)) - new Date(dateField(a)));
 }
 function preview(text, max = 110) { const plain = String(text || "").replace(/\s+/g, " ").trim(); return esc(plain.length > max ? `${plain.slice(0, max)}…` : plain || "还没有写下内容"); }
 function currencySummary(list) {
@@ -711,7 +772,7 @@ function noteCard(entry) {
   const bodyHtml = noteDisplayHtml(entry) || esc(entry.title || "");
   const created = entry.createdAt || entry.updatedAt;
   const historyCount = noteHistorySnapshots(entry).length;
-  return `<article class="note-card" data-note-card="${esc(entry.id)}" tabindex="0"><div class="note-card-top"><div class="note-menu-wrap"><button type="button" class="note-menu-trigger" data-note-menu-toggle aria-label="小记操作菜单" aria-expanded="false">···</button><div class="note-card-menu" hidden><button type="button" class="note-card-menu-item" data-note-action="history" data-note-id="${esc(entry.id)}"><span>查看历史版本</span>${historyCount > 1 ? `<small>${historyCount}</small>` : ""}</button><button type="button" class="note-card-menu-item" data-note-action="to-todo" data-note-id="${esc(entry.id)}"><span>转为待办</span></button><button type="button" class="note-card-menu-item" data-note-action="to-knowledge" data-note-id="${esc(entry.id)}"><span>转为知识库</span></button><button type="button" class="note-card-menu-item danger" data-note-action="delete" data-note-id="${esc(entry.id)}"><span>删除</span></button></div></div><div class="note-card-body">${bodyHtml}</div><button type="button" class="note-card-expand-btn" data-note-expand hidden aria-expanded="false">展开</button></div><div class="note-card-footer"><span class="note-card-tags">${(entry.tags || []).map((tag) => `<i class="tag">${esc(tag)}</i>`).join("")}</span><time title="${esc(formatFullDate(created))}">${shortDate(created)}</time></div></article>`;
+  return `<article class="note-card" data-note-card="${esc(entry.id)}" tabindex="0"><div class="note-card-head"><time class="note-card-time-mobile" title="${esc(formatFullDate(created))}">${esc(noteTimeOnly(created))}</time><div class="note-menu-wrap"><button type="button" class="note-menu-trigger" data-note-menu-toggle aria-label="小记操作菜单" aria-expanded="false">···</button><div class="note-card-menu" hidden><button type="button" class="note-card-menu-item" data-note-action="history" data-note-id="${esc(entry.id)}"><span>查看历史版本</span>${historyCount > 1 ? `<small>${historyCount}</small>` : ""}</button><button type="button" class="note-card-menu-item" data-note-action="to-todo" data-note-id="${esc(entry.id)}"><span>转为待办</span></button><button type="button" class="note-card-menu-item" data-note-action="to-knowledge" data-note-id="${esc(entry.id)}"><span>转为知识库</span></button><button type="button" class="note-card-menu-item danger" data-note-action="delete" data-note-id="${esc(entry.id)}"><span>删除</span></button></div></div></div><div class="note-card-top"><div class="note-card-body">${bodyHtml}</div></div><div class="note-card-footer"><span class="note-card-tags">${(entry.tags || []).map((tag) => `<i class="tag">${esc(tag)}</i>`).join("")}</span><button type="button" class="note-card-expand-btn" data-note-expand hidden aria-expanded="false">展开</button><time class="note-card-time-desktop" title="${esc(formatFullDate(created))}">${shortDate(created)}</time></div></article>`;
 }
 function bindNoteCardEdit(cardEl) {
   if (!cardEl || cardEl.dataset.noteEditBound) return;
@@ -1433,8 +1494,11 @@ function renderCollection(kind) {
   const list = filtered(kind);
   if (kind === "novels") return activeNovelBookId ? renderNovelWriter(activeNovelBookId) : renderNovelShelf();
   if (kind === "notes") {
-    const noteList = list.length ? list.map(noteCard).join("") : `<div class="note-empty">${searchQuery ? "没有找到相关小记。" : "你的小记会显示在这里。"}</div>`;
-    return `${pageHeading(names.notes, descriptions.notes, "notes")}<form id="inline-note-form" class="inline-note-composer">${noteToolbarMarkup("inline-note-toolbar")}<div id="inline-note-content" class="note-rich-editor inline-note-rich-editor" contenteditable="true" role="textbox" aria-multiline="true" aria-label="小记正文" data-placeholder="此刻想记下什么？"></div><div class="inline-note-footer"><div class="inline-note-tools"><div class="note-tag-picker" id="note-tag-picker-inline"></div></div><button class="button primary" type="submit">保存小记</button></div></form><div class="notes-list">${noteList}</div>`;
+    if (activeNoteTagFilter && !noteTags.includes(activeNoteTagFilter)) activeNoteTagFilter = "";
+    const filterList = filtered("notes");
+    const filterBar = `<div class="notes-tag-filter-bar" role="tablist" aria-label="按标签筛选小记"><button type="button" class="notes-filter-pill${!activeNoteTagFilter ? " active" : ""}" data-note-filter-tag="" aria-pressed="${!activeNoteTagFilter}">全部</button>${noteTags.map((tag) => `<button type="button" class="notes-filter-pill${activeNoteTagFilter === tag ? " active" : ""}" data-note-filter-tag="${esc(tag)}" aria-pressed="${activeNoteTagFilter === tag}">${esc(tag)}</button>`).join("")}</div>`;
+    const noteList = renderNotesListMarkup(filterList);
+    return `${pageHeading(names.notes, descriptions.notes, "notes")}<form id="inline-note-form" class="inline-note-composer">${noteToolbarMarkup("inline-note-toolbar")}<div id="inline-note-content" class="note-rich-editor inline-note-rich-editor" contenteditable="true" role="textbox" aria-multiline="true" aria-label="小记正文" data-placeholder="此刻想记下什么？"></div><div class="inline-note-footer"><div class="inline-note-tools"><div class="note-tag-picker" id="note-tag-picker-inline"></div></div><button class="button primary" type="submit">保存小记</button></div></form>${filterBar}<div class="notes-list">${noteList}</div>`;
   }
   let extra = "";
   if (kind === "assets") {
@@ -1467,6 +1531,19 @@ function render() {
   document.querySelectorAll("[data-new]").forEach((el) => el.addEventListener("click", () => el.dataset.new === "notes" ? startNoteCapture() : openEntry(null, el.dataset.new)));
   document.querySelectorAll("[data-edit]").forEach(bindEntryCardEdit);
   document.querySelectorAll("[data-note-card]").forEach(bindNoteCardEdit);
+  document.querySelectorAll("[data-note-filter-tag]").forEach((btn) => btn.addEventListener("click", () => {
+    activeNoteTagFilter = btn.dataset.noteFilterTag || "";
+    document.querySelectorAll("[data-note-filter-tag]").forEach((pill) => {
+      const isActive = (pill.dataset.noteFilterTag || "") === activeNoteTagFilter;
+      pill.classList.toggle("active", isActive);
+      pill.setAttribute("aria-pressed", String(isActive));
+    });
+    const listEl = content.querySelector(".notes-list");
+    if (listEl) {
+      listEl.innerHTML = renderNotesListMarkup(filtered("notes"));
+      listEl.querySelectorAll("[data-note-card]").forEach(bindNoteCardEdit);
+    }
+  }));
   document.querySelectorAll("[data-novel-action]").forEach((el) => el.addEventListener("click", () => handleNovelAction(el.dataset.novelAction, el.dataset.id || "")));
   document.querySelectorAll("[data-novel-book]").forEach((el) => el.addEventListener("click", () => openNovelBook(el.dataset.novelBook)));
   document.querySelectorAll("[data-novel-chapter]").forEach((el) => el.addEventListener("click", async () => { clearTimeout(novelSaveTimer); clearTimeout(novelProjectSaveTimer); await saveActiveNovelChapter(); await saveActiveNovelProject(); activeNovelChapterId = el.dataset.novelChapter; novelSaveState = "已保存"; render(); }));
@@ -2062,6 +2139,31 @@ function layoutNoteTagOverflow(pickerId = "note-tag-picker") {
     openNoteTagOverflowMenu(picker, moreBtn, pickerId);
   });
 }
+let noteTagInputSizer = null;
+function syncNoteTagInputWidth(input) {
+  if (!input) return;
+  if (!noteTagInputSizer) {
+    noteTagInputSizer = document.createElement("span");
+    noteTagInputSizer.setAttribute("aria-hidden", "true");
+    noteTagInputSizer.style.cssText = "position:fixed;left:-9999px;top:0;visibility:hidden;pointer-events:none;white-space:pre;";
+    document.body.appendChild(noteTagInputSizer);
+  }
+  const style = window.getComputedStyle(input);
+  noteTagInputSizer.style.fontFamily = style.fontFamily;
+  noteTagInputSizer.style.fontSize = style.fontSize;
+  noteTagInputSizer.style.fontWeight = style.fontWeight;
+  noteTagInputSizer.style.fontStyle = style.fontStyle;
+  noteTagInputSizer.style.letterSpacing = style.letterSpacing;
+  noteTagInputSizer.textContent = input.value || input.placeholder || "";
+  const textWidth = noteTagInputSizer.getBoundingClientRect().width;
+  const chrome =
+    (parseFloat(style.paddingLeft) || 0) +
+    (parseFloat(style.paddingRight) || 0) +
+    (parseFloat(style.borderLeftWidth) || 0) +
+    (parseFloat(style.borderRightWidth) || 0) +
+    2;
+  input.style.width = `${Math.ceil(textWidth + chrome)}px`;
+}
 function selectedNoteTags(pickerId = "note-tag-picker") {
   return [...document.querySelectorAll(`#${pickerId} [aria-pressed=true]`)].map((button) => button.dataset.tag);
 }
@@ -2071,20 +2173,27 @@ function renderNoteTagPicker(selected = [], pickerId = "note-tag-picker", { auto
   closeNoteTagOverflowMenu();
   picker.dataset.autoDefaultTag = autoDefault ? "1" : "0";
   const selectedSet = new Set(selected);
-  picker.innerHTML = `${noteTags.map((tag) => `<button type="button" class="tag-choice${selectedSet.has(tag) ? " selected" : ""}" data-tag="${esc(tag)}" aria-pressed="${selectedSet.has(tag)}">${esc(tag)}</button>`).join("")}<input type="text" class="note-tag-add-input" maxlength="24" placeholder="＋ 添加标签" aria-label="输入并添加标签" />`;
+  picker.innerHTML = `${noteTags.map((tag) => `<button type="button" class="tag-choice${selectedSet.has(tag) ? " selected" : ""}" data-tag="${esc(tag)}" aria-pressed="${selectedSet.has(tag)}">${esc(tag)}</button>`).join("")}<input type="text" class="note-tag-add-input" placeholder="＋ 添加标签" aria-label="输入并添加标签" />`;
   picker.querySelectorAll("[data-tag]").forEach((button) => button.addEventListener("click", () => {
     applyNoteTagButtonToggle(picker, button, pickerId);
   }));
   const input = picker.querySelector(".note-tag-add-input");
+  const refreshInputSize = () => {
+    syncNoteTagInputWidth(input);
+    if (pickerId === "note-tag-picker") layoutNoteTagOverflow(pickerId);
+  };
   input.addEventListener("focus", () => closeNoteTagOverflowMenu());
+  input.addEventListener("input", refreshInputSize);
+  input.addEventListener("compositionend", refreshInputSize);
   input.addEventListener("keydown", (event) => {
     if (event.key === "Enter") { event.preventDefault(); input.dataset.committing = "true"; addAndSelectNoteTag(input.value, pickerId); }
   });
   input.addEventListener("blur", () => { if (input.value.trim() && input.dataset.committing !== "true") addAndSelectNoteTag(input.value, pickerId); });
-  if (pickerId === "note-tag-picker") requestAnimationFrame(() => layoutNoteTagOverflow(pickerId));
+  syncNoteTagInputWidth(input);
+  if (pickerId === "note-tag-picker") requestAnimationFrame(refreshInputSize);
 }
 async function addAndSelectNoteTag(value, pickerId) {
-  const requested = String(value || "").trim().slice(0, 24);
+  const requested = String(value || "").trim();
   if (!requested) return;
   const picker = document.getElementById(pickerId);
   const existing = noteTags.find((tag) => tag.toLocaleLowerCase() === requested.toLocaleLowerCase());
@@ -2115,6 +2224,7 @@ function renderTagManager() {
     if (!window.confirm(`删除标签“${tag}”？它也会从已有小记中移除。`)) return;
     noteTags = noteTags.filter((item) => item !== tag);
     inlineNoteTags = inlineNoteTags.filter((item) => item !== tag);
+    if (activeNoteTagFilter === tag) activeNoteTagFilter = "";
     const changed = entries.filter((entry) => entry.kind === "notes" && (entry.tags || []).includes(tag));
     for (const entry of changed) {
       entry.tags = entry.tags.filter((item) => item !== tag);
@@ -2919,23 +3029,35 @@ function persistMobileNavConfig() {
   try { localStorage.setItem(MOBILE_BOTTOM_NAV_KEY, JSON.stringify(mobileNavConfig)); } catch {}
 }
 
+const MOBILE_NAV_SVG_ICONS = {
+  daily: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.4M12 19.1v2.4M4.9 4.9l1.7 1.7M17.4 17.4l1.7 1.7M2.5 12h2.4M19.1 12h2.4M4.9 19.1l1.7-1.7M17.4 6.6l1.7-1.7"/></svg>`,
+  todos: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="m8.5 12.2 2.4 2.4 4.8-5.1"/></svg>`,
+  notes: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`,
+  knowledge: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5A2 2 0 0 1 4 3.5h5.5A2.5 2.5 0 0 1 12 6v14a2 2 0 0 0-2-2H4a2 2 0 0 1-2-2Z"/><path d="M22 5.5A2 2 0 0 0 20 3.5h-5.5A2.5 2.5 0 0 0 12 6v14a2 2 0 0 1 2-2h6a2 2 0 0 0 2-2Z"/></svg>`,
+  novels: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/><path d="m18.5 2.5 3 3L12 15l-4 1 1-4Z"/></svg>`,
+  home: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/></svg>`,
+  skills: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5Z"/></svg>`,
+  assets: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="12" rx="2.5"/><circle cx="12" cy="12" r="2.2"/></svg>`,
+  custom: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><path d="M16.75 13.75v6M13.75 16.75h6"/></svg>`
+};
+
 function getMobileNavSlotMeta(slotId) {
-  if (slotId === "daily") return { id: "daily", label: "日常", fullLabel: "日常", icon: "☀", view: "daily" };
-  if (slotId === "todos") return { id: "todos", label: "待办", fullLabel: "待办", icon: "☑", view: "todos" };
-  if (slotId === "notes") return { id: "notes", label: "小记", fullLabel: "小记", icon: "✎", view: "notes" };
-  if (slotId === "knowledge") return { id: "knowledge", label: "知识库", fullLabel: "知识库", icon: "▤", view: "knowledge" };
+  if (slotId === "daily") return { id: "daily", label: "日常", fullLabel: "日常", icon: MOBILE_NAV_SVG_ICONS.daily, view: "daily" };
+  if (slotId === "todos") return { id: "todos", label: "待办", fullLabel: "待办", icon: MOBILE_NAV_SVG_ICONS.todos, view: "todos" };
+  if (slotId === "notes") return { id: "notes", label: "小记", fullLabel: "小记", icon: MOBILE_NAV_SVG_ICONS.notes, view: "notes" };
+  if (slotId === "knowledge") return { id: "knowledge", label: "知识库", fullLabel: "知识库", icon: MOBILE_NAV_SVG_ICONS.knowledge, view: "knowledge" };
   if (mobileNavConfig.customTarget) {
     const target = mobileNavConfig.customTarget;
     return {
       id: "custom",
       label: names[target] || "自定义",
       fullLabel: `自定义 · ${names[target] || target}`,
-      icon: symbols[target] || "⊞",
+      icon: MOBILE_NAV_SVG_ICONS[target] || MOBILE_NAV_SVG_ICONS.custom,
       view: target,
       isCustom: true
     };
   }
-  return { id: "custom", label: "自定义", fullLabel: "自定义组件（未绑定）", icon: "⊞", view: "", isCustom: true, isUnbound: true };
+  return { id: "custom", label: "自定义", fullLabel: "自定义组件（未绑定）", icon: MOBILE_NAV_SVG_ICONS.custom, view: "", isCustom: true, isUnbound: true };
 }
 
 function setMobileCustomTarget(targetView, { silent = false } = {}) {
