@@ -15,7 +15,7 @@ import {
   handleKnowledgeBack,
   migrateKnowledgeEntries,
   openCreateKnowledgeBaseModal
-} from "./knowledge.js?v=overlay-store-1";
+} from "./knowledge.js?v=overlay-store-2";
 import {
   extractPastedLinkData,
   needsLinkTitleHydration,
@@ -4372,7 +4372,7 @@ function renderMobileTopbarMenu() {
 document.querySelector("#mobile-search-toggle")?.addEventListener("click", (event) => {
   event.stopPropagation();
   closeMobileSidebar();
-  closeMobileTopbarMenu();
+  OverlayStore.closePopover("search-open");
   const topbar = document.querySelector(".topbar");
   const opening = !topbar.classList.contains("search-open");
   topbar.classList.toggle("search-open", opening);

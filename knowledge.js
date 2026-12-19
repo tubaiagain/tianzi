@@ -7056,6 +7056,7 @@ export function bindKnowledgeWorkspace() {
 
     paneEl.querySelectorAll("[data-kb-toggle-read-mode]").forEach((btn) => btn.addEventListener("click", (e) => {
       e.stopPropagation();
+      OverlayStore.closePopoverIf(`kb-page-menu:${paneId}`);
       const targetPaneId = e.currentTarget.dataset.kbPaneId || paneId;
       if (targetPaneId && kbState.activePaneId !== targetPaneId) setActivePane(targetPaneId);
       kbState.readMode = !kbState.readMode;
@@ -7119,6 +7120,7 @@ export function bindKnowledgeWorkspace() {
     }
     paneEl.querySelectorAll("[data-kb-toggle-fav]").forEach((btn) => btn.addEventListener("click", (e) => {
       e.stopPropagation();
+      OverlayStore.closePopoverIf(`kb-page-menu:${paneId}`);
       const targetPaneId = e.currentTarget.dataset.kbPaneId || paneId;
       const targetDocId = e.currentTarget.dataset.kbDocId || e.currentTarget.dataset.kbToggleFav || docId;
       const targetPage = findPage(targetDocId) || page;
