@@ -47,6 +47,7 @@ const STORAGE_KEY = "shipage.entries.v1";
 const PRE_CLOUD_KEY = `${STORAGE_KEY}.pre-cloud`;
 const MODE_KEY = "shipage.mode.v1";
 const NOTE_TAGS_KEY = "tianzi.note-tags.v1";
+const NOTE_PINNED_TAGS_KEY = "tianzi.note-pinned-tags.v1";
 const NOTE_DRAFT_KEY = "tianzi.note-draft.v1";
 const NOTE_PENDING_SYNC_KEY = "tianzi.note-pending-sync.v1";
 const PENDING_DELETE_KEY = "tianzi.pending-delete.v1";
@@ -64,6 +65,7 @@ let session = null;
 let entries = readLocal();
 if (migrateKnowledgeEntries(entries)) persistLocal();
 let noteTags = readNoteTags();
+let pinnedNoteTags = readPinnedNoteTags();
 function getDefaultInitialView() {
   const stored = localStorage.getItem(DEFAULT_VIEW_KEY);
   if (stored && names[stored]) return stored;
@@ -216,6 +218,66 @@ function readNoteTags() {
   } catch { return [...DEFAULT_NOTE_TAGS]; }
 }
 function persistNoteTagsLocal() { localStorage.setItem(NOTE_TAGS_KEY, JSON.stringify(noteTags)); }
+function readPinnedNoteTags() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(NOTE_PINNED_TAGS_KEY) || "[]");
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set();
+    return parsed
+      .map((tag) => String(tag || "").trim())
+      .filter((tag) => tag && !DEFAULT_NOTE_TAGS.includes(tag) && noteTags.includes(tag) && !seen.has(tag) && seen.add(tag));
+  } catch { return []; }
+}
+function persistPinnedNoteTagsLocal() {
+  localStorage.setItem(NOTE_PINNED_TAGS_KEY, JSON.stringify(pinnedNoteTags));
+}
+function prunePinnedNoteTags() {
+  const valid = new Set(noteTags.filter((tag) => !DEFAULT_NOTE_TAGS.includes(tag)));
+  const seen = new Set();
+  pinnedNoteTags = pinnedNoteTags.filter((tag) => valid.has(tag) && !seen.has(tag) && seen.add(tag));
+  persistPinnedNoteTagsLocal();
+}
+function getNoteTagStats() {
+  const stats = new Map();
+  entries.forEach((entry) => {
+    if (entry.kind !== "notes" || entry.data?.trashedAt) return;
+    const ts = Date.parse(entry.updatedAt || entry.createdAt || "") || 0;
+    const tags = Array.isArray(entry.tags) ? [...new Set(entry.tags)] : [];
+    tags.forEach((tag) => {
+      const prev = stats.get(tag) || { count: 0, latestAt: 0 };
+      prev.count += 1;
+      if (ts > prev.latestAt) prev.latestAt = ts;
+      stats.set(tag, prev);
+    });
+  });
+  return stats;
+}
+function getOrderedCustomNoteTags(stats = getNoteTagStats()) {
+  const custom = noteTags.filter((tag) => !DEFAULT_NOTE_TAGS.includes(tag));
+  const pinnedSet = new Set(pinnedNoteTags);
+  const pinned = pinnedNoteTags.filter((tag) => custom.includes(tag));
+  const rest = custom
+    .filter((tag) => !pinnedSet.has(tag))
+    .map((tag, index) => ({ tag, index, count: stats.get(tag)?.count || 0, latestAt: stats.get(tag)?.latestAt || 0 }))
+    .sort((a, b) => (b.count - a.count) || (b.latestAt - a.latestAt) || (a.index - b.index))
+    .map((item) => item.tag);
+  return [...pinned, ...rest];
+}
+function getOrderedNoteTags(stats = getNoteTagStats()) {
+  const custom = getOrderedCustomNoteTags(stats);
+  const pinnedSet = new Set(pinnedNoteTags);
+  const pinned = custom.filter((tag) => pinnedSet.has(tag));
+  const unpinnedCustom = custom.filter((tag) => !pinnedSet.has(tag));
+  return [...pinned, ...DEFAULT_NOTE_TAGS, ...unpinnedCustom];
+}
+function refreshAllNoteTagPickers() {
+  const modalAuto = document.getElementById("note-tag-picker")?.dataset.autoDefaultTag === "1";
+  const inlineAuto = document.getElementById("note-tag-picker-inline")?.dataset.autoDefaultTag === "1";
+  const modalSelected = selectedNoteTags("note-tag-picker");
+  const inlineSelected = selectedNoteTags("note-tag-picker-inline");
+  renderNoteTagPicker(modalAuto ? [DEFAULT_NOTE_TAG] : modalSelected, "note-tag-picker", { autoDefault: modalAuto });
+  renderNoteTagPicker(inlineAuto ? [DEFAULT_NOTE_TAG] : (inlineSelected.length ? inlineSelected : inlineNoteTags), "note-tag-picker-inline", { autoDefault: inlineAuto });
+}
 function persistLocal() { localStorage.setItem(STORAGE_KEY, JSON.stringify(entries)); localStorage.setItem(MODE_KEY, cloud && session ? "cloud" : "local"); }
 function schedulePersistLocal() {
   if (localPersistFrame || localPersistTimer) return;
@@ -255,11 +317,30 @@ window.addEventListener("pageshow", (event) => {
 function configured() { return Boolean(SUPABASE_URL && SUPABASE_PUBLISHABLE_KEY); }
 function esc(value = "") { return String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]); }
 function safeReferenceUrl(value) { try { const url = new URL(value); return ["http:", "https:"].includes(url.protocol) ? url.href : ""; } catch { return ""; } }
-const NOTE_RICH_TAG_PATTERN = /<\/?(?:strong|b|em|i|s|strike|del|ul|ol|li|br|p|div|a)\b/i;
+const NOTE_RICH_TAG_PATTERN = /<\/?(?:strong|b|em|i|u|mark|s|strike|del|ul|ol|li|br|p|div|span|a)\b/i;
+function createNoteTodoItemElement(doc, text = "", done = false) {
+  const item = doc.createElement("div");
+  item.className = "note-todo-item";
+  item.setAttribute("data-todo", "1");
+  item.setAttribute("data-done", done ? "1" : "0");
+  const check = doc.createElement("span");
+  check.className = "note-todo-check";
+  check.setAttribute("data-todo-check", "1");
+  check.setAttribute("contenteditable", "false");
+  check.setAttribute("role", "checkbox");
+  check.setAttribute("aria-checked", done ? "true" : "false");
+  const label = doc.createElement("span");
+  label.className = "note-todo-text";
+  label.setAttribute("data-todo-text", "1");
+  if (text) label.textContent = text;
+  else label.appendChild(doc.createElement("br"));
+  item.append(check, label);
+  return item;
+}
 function sanitizeNoteHtml(html = "") {
   const parsed = new DOMParser().parseFromString(`<div>${html}</div>`, "text/html");
   const root = parsed.body.firstElementChild;
-  const allowed = new Set(["B", "STRONG", "I", "EM", "S", "STRIKE", "DEL", "UL", "OL", "LI", "BR", "P", "DIV", "A"]);
+  const allowed = new Set(["B", "STRONG", "I", "EM", "U", "MARK", "S", "STRIKE", "DEL", "UL", "OL", "LI", "BR", "P", "DIV", "SPAN", "A"]);
   const ignored = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"]);
   const clean = (node) => {
     [...node.childNodes].forEach((child) => {
@@ -278,12 +359,64 @@ function sanitizeNoteHtml(html = "") {
         child.replaceWith(txt);
         return;
       }
+      if (child.tagName === "DIV" && child.dataset.todo === "1") {
+        const isDone = child.dataset.done === "1";
+        [...child.attributes].forEach((attribute) => child.removeAttribute(attribute.name));
+        child.className = "note-todo-item";
+        child.setAttribute("data-todo", "1");
+        child.setAttribute("data-done", isDone ? "1" : "0");
+        clean(child);
+        if (!child.querySelector('[data-todo-check="1"]')) {
+          const check = parsed.createElement("span");
+          check.className = "note-todo-check";
+          check.setAttribute("data-todo-check", "1");
+          check.setAttribute("contenteditable", "false");
+          check.setAttribute("role", "checkbox");
+          check.setAttribute("aria-checked", isDone ? "true" : "false");
+          child.prepend(check);
+        }
+        return;
+      }
+      if (child.tagName === "SPAN" && child.dataset.todoCheck === "1") {
+        const parentDone = child.closest('[data-todo="1"]')?.dataset.done === "1";
+        [...child.attributes].forEach((attribute) => child.removeAttribute(attribute.name));
+        child.className = "note-todo-check";
+        child.setAttribute("data-todo-check", "1");
+        child.setAttribute("contenteditable", "false");
+        child.setAttribute("role", "checkbox");
+        child.setAttribute("aria-checked", parentDone ? "true" : "false");
+        child.textContent = "";
+        return;
+      }
+      if (child.tagName === "SPAN" && child.dataset.todoText === "1") {
+        [...child.attributes].forEach((attribute) => child.removeAttribute(attribute.name));
+        child.className = "note-todo-text";
+        child.setAttribute("data-todo-text", "1");
+        clean(child);
+        return;
+      }
+      if (child.tagName === "SPAN") {
+        clean(child);
+        const frag = parsed.createDocumentFragment();
+        while (child.firstChild) frag.appendChild(child.firstChild);
+        child.replaceWith(frag);
+        return;
+      }
+      if (child.tagName === "MARK") {
+        clean(child);
+        if (!child.textContent.replace(/\u200B/g, "") && !child.querySelector("a.tz-web-link")) {
+          child.remove();
+          return;
+        }
+        [...child.attributes].forEach((attribute) => child.removeAttribute(attribute.name));
+        return;
+      }
       [...child.attributes].forEach((attribute) => child.removeAttribute(attribute.name));
       clean(child);
     });
   };
   clean(root);
-  if (!root.querySelector("ul, ol, a.tz-web-link") && !root.textContent.replace(/\u200B/g, "").trim()) return "";
+  if (!root.querySelector("ul, ol, a.tz-web-link, [data-todo='1']") && !root.textContent.replace(/\u200B/g, "").trim()) return "";
   return root.innerHTML;
 }
 function notePlainText(value = "", richText = false) {
@@ -298,9 +431,12 @@ function notePlainText(value = "", richText = false) {
     node.childNodes.forEach((child) => {
       if (child.nodeType === Node.TEXT_NODE) { out += child.textContent.replace(/\u200B/g, ""); return; }
       if (child.nodeType !== Node.ELEMENT_NODE) return;
+      if (child.dataset?.todoCheck === "1") return;
       if (child.tagName === "BR") { out += "\n"; return; }
+      const isTodo = child.tagName === "DIV" && child.dataset?.todo === "1";
       const isBlock = blocks.has(child.tagName);
       if (isBlock && out && !out.endsWith("\n")) out += "\n";
+      if (isTodo) out += child.dataset.done === "1" ? "☑ " : "☐ ";
       walk(child);
       if (isBlock && out && !out.endsWith("\n")) out += "\n";
     });
@@ -323,6 +459,7 @@ function noteToolbarMarkup(id = "") {
     <button type="button" data-note-format="insertOrderedList" title="序号排列 (Ctrl/Cmd+Shift+7)" aria-label="序号排列"><svg viewBox="0 0 18 18" width="15" height="15" aria-hidden="true"><text x="1.5" y="6.2" font-size="5.5" font-weight="700" fill="currentColor">1</text><text x="1.5" y="11" font-size="5.5" font-weight="700" fill="currentColor">2</text><text x="1.5" y="15.8" font-size="5.5" font-weight="700" fill="currentColor">3</text><path d="M7.5 4.5h8M7.5 9.2h8M7.5 14h8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
     <button type="button" data-note-format="insertUnorderedList" title="点排列 (Ctrl/Cmd+Shift+8)" aria-label="点排列"><svg viewBox="0 0 18 18" width="15" height="15" aria-hidden="true"><circle cx="3.2" cy="4.5" r="1.3" fill="currentColor"/><circle cx="3.2" cy="9.2" r="1.3" fill="currentColor"/><circle cx="3.2" cy="14" r="1.3" fill="currentColor"/><path d="M7.5 4.5h8M7.5 9.2h8M7.5 14h8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
     <button type="button" data-note-format="italic" title="斜体 (Ctrl/Cmd+I)" aria-label="斜体"><i>I</i></button>
+    <button type="button" data-note-format="todo" title="待办清单 (Ctrl/Cmd+Shift+L)" aria-label="待办"><svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.6" y="2.6" width="12.8" height="12.8" rx="3"/><path d="M5.9 9.2l2.2 2.2 4.1-4.3"/></svg></button>
     <button type="button" data-note-format="strikeThrough" title="中间划线 (Ctrl/Cmd+Shift+X)" aria-label="中间划线"><s>S</s></button>
   </div>`;
 }
@@ -434,23 +571,243 @@ function bindNoteRichEditor(editor, toolbar, { onChange, onSubmitShortcut } = {}
     onRemove: removeNoteEditorLink,
     onNotify: showToast
   }));
+  const placeCaretInTodoText = (todoEl, atStart = false) => {
+    const label = todoEl?.querySelector('[data-todo-text="1"]') || todoEl;
+    if (!label) return;
+    const range = document.createRange();
+    range.selectNodeContents(label);
+    range.collapse(atStart || !label.textContent.replace(/\u200B/g, "").trim());
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  };
+  const unwrapTodoItem = (todoEl) => {
+    const label = todoEl.querySelector('[data-todo-text="1"]');
+    const line = document.createElement("div");
+    if (label && label.innerHTML && label.textContent.replace(/\u200B/g, "").trim()) {
+      line.innerHTML = label.innerHTML;
+    } else {
+      line.appendChild(document.createElement("br"));
+    }
+    todoEl.replaceWith(line);
+    const range = document.createRange();
+    range.selectNodeContents(line);
+    range.collapse(!line.textContent.trim());
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  };
+  const toggleTodoLine = () => {
+    editor.focus();
+    const sel = window.getSelection();
+    const anchor = sel?.rangeCount ? sel.anchorNode : null;
+    const anchorEl = anchor?.nodeType === Node.ELEMENT_NODE ? anchor : anchor?.parentElement;
+    const existingTodo = anchorEl?.closest('[data-todo="1"]');
+    if (existingTodo && editor.contains(existingTodo)) {
+      unwrapTodoItem(existingTodo);
+      normalizeEmptyRichEditor(editor);
+      updateToolbarState();
+      onChange?.();
+      return;
+    }
+    let block = anchorEl && anchorEl !== editor ? anchorEl.closest("div, p, li") : null;
+    if (block && block.tagName === "LI") block = null;
+    if (block && editor.contains(block) && block.parentElement === editor) {
+      const item = createNoteTodoItemElement(document, "", false);
+      const label = item.querySelector('[data-todo-text="1"]');
+      const hasContent = block.textContent.replace(/\u200B/g, "").trim() || block.querySelector("a.tz-web-link");
+      if (hasContent) label.innerHTML = block.innerHTML;
+      block.replaceWith(item);
+      placeCaretInTodoText(item, false);
+    } else if (!editor.textContent.replace(/\u200B/g, "").trim() && !editor.querySelector('[data-todo="1"], ul, ol')) {
+      editor.innerHTML = "";
+      const item = createNoteTodoItemElement(document, "", false);
+      editor.appendChild(item);
+      placeCaretInTodoText(item, true);
+    } else if (sel?.rangeCount && editor.contains(sel.getRangeAt(0).startContainer)) {
+      const range = sel.getRangeAt(0);
+      const item = createNoteTodoItemElement(document, "", false);
+      const firstChild = editor.firstChild;
+      if (firstChild && firstChild.nodeType === Node.TEXT_NODE) {
+        const label = item.querySelector('[data-todo-text="1"]');
+        label.innerHTML = "";
+        label.textContent = firstChild.nodeValue || "";
+        firstChild.replaceWith(item);
+      } else {
+        range.collapse(false);
+        range.insertNode(item);
+      }
+      placeCaretInTodoText(item, false);
+    } else {
+      const item = createNoteTodoItemElement(document, "", false);
+      editor.appendChild(item);
+      placeCaretInTodoText(item, true);
+    }
+    updateToolbarState();
+    onChange?.();
+  };
+  const exitHighlightAtCaret = () => {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount) return false;
+    const range = sel.getRangeAt(0);
+    const startEl = range.startContainer.nodeType === Node.ELEMENT_NODE ? range.startContainer : range.startContainer.parentElement;
+    const existingMark = startEl?.closest("mark");
+    if (!existingMark || !editor.contains(existingMark)) return false;
+    if (range.collapsed) {
+      const hasVisible = Boolean(existingMark.textContent.replace(/\u200B/g, "").trim() || existingMark.querySelector("a.tz-web-link"));
+      if (!hasVisible) {
+        const parent = existingMark.parentNode;
+        const placeholder = document.createTextNode("");
+        parent.replaceChild(placeholder, existingMark);
+        const r = document.createRange();
+        r.setStart(placeholder, 0);
+        r.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(r);
+      } else {
+        let after = existingMark.nextSibling;
+        if (!after || after.nodeType !== Node.TEXT_NODE) {
+          after = document.createTextNode("\u200B");
+          existingMark.after(after);
+        } else if (!after.nodeValue) {
+          after.nodeValue = "\u200B";
+        }
+        const r = document.createRange();
+        r.setStart(after, after.nodeValue.startsWith("\u200B") ? 1 : 0);
+        r.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(r);
+      }
+      return true;
+    }
+    if (existingMark.contains(range.endContainer)) {
+      const parent = existingMark.parentNode;
+      const frag = document.createDocumentFragment();
+      while (existingMark.firstChild) frag.appendChild(existingMark.firstChild);
+      const first = frag.firstChild;
+      const last = frag.lastChild;
+      parent.replaceChild(frag, existingMark);
+      if (first && last) {
+        const nextRange = document.createRange();
+        nextRange.setStartBefore(first);
+        nextRange.setEndAfter(last);
+        sel.removeAllRanges();
+        sel.addRange(nextRange);
+      }
+      return true;
+    }
+    return false;
+  };
+  const toggleHighlight = () => {
+    editor.focus();
+    let sel = window.getSelection();
+    if (!sel || !sel.rangeCount || !editor.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+      const fallbackRange = document.createRange();
+      fallbackRange.selectNodeContents(editor);
+      fallbackRange.collapse(false);
+      sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(fallbackRange);
+    }
+    const range = sel.getRangeAt(0);
+    if (exitHighlightAtCaret()) {
+      updateToolbarState();
+      onChange?.();
+      return;
+    }
+    const mark = document.createElement("mark");
+    if (range.collapsed) {
+      const zwsp = document.createTextNode("\u200B");
+      mark.appendChild(zwsp);
+      range.insertNode(mark);
+      const nextRange = document.createRange();
+      nextRange.setStart(zwsp, 1);
+      nextRange.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(nextRange);
+      updateToolbarState();
+      onChange?.();
+      return;
+    }
+    try {
+      range.surroundContents(mark);
+    } catch {
+      const contents = range.extractContents();
+      mark.appendChild(contents);
+      range.insertNode(mark);
+    }
+    const nextRange = document.createRange();
+    nextRange.selectNodeContents(mark);
+    sel.removeAllRanges();
+    sel.addRange(nextRange);
+    updateToolbarState();
+    onChange?.();
+  };
+  const isCommandActive = (command) => {
+    const sel = window.getSelection();
+    const anchor = sel?.rangeCount ? sel.anchorNode : null;
+    const anchorEl = anchor?.nodeType === Node.ELEMENT_NODE ? anchor : anchor?.parentElement;
+    if (command === "todo") return Boolean(anchorEl?.closest('[data-todo="1"]') && editor.contains(anchorEl.closest('[data-todo="1"]')));
+    if (command === "highlight") return Boolean(anchorEl?.closest("mark") && editor.contains(anchorEl.closest("mark")));
+    try { return Boolean(document.queryCommandState(command)); } catch { return false; }
+  };
+  const clearOtherActiveFormats = (keepCommand) => {
+    const inlineCmds = ["bold", "italic", "underline", "strikeThrough"];
+    inlineCmds.forEach((cmd) => {
+      if (cmd !== keepCommand && isCommandActive(cmd)) {
+        try { document.execCommand(cmd, false, null); } catch {}
+      }
+    });
+    if (keepCommand !== "highlight" && isCommandActive("highlight")) {
+      exitHighlightAtCaret();
+    }
+    if (keepCommand !== "todo" && isCommandActive("todo")) {
+      const sel = window.getSelection();
+      const anchor = sel?.rangeCount ? sel.anchorNode : null;
+      const anchorEl = anchor?.nodeType === Node.ELEMENT_NODE ? anchor : anchor?.parentElement;
+      const existingTodo = anchorEl?.closest('[data-todo="1"]');
+      if (existingTodo && editor.contains(existingTodo)) unwrapTodoItem(existingTodo);
+    }
+    ["insertOrderedList", "insertUnorderedList"].forEach((cmd) => {
+      if (cmd !== keepCommand && isCommandActive(cmd)) {
+        try { document.execCommand(cmd, false, null); } catch {}
+      }
+    });
+  };
   const updateToolbarState = () => {
     if (document.activeElement !== editor && !toolbar.contains(document.activeElement)) return;
     toolbar.querySelectorAll("[data-note-format]").forEach((button) => {
-      let active = false;
-      try { active = document.queryCommandState(button.dataset.noteFormat); } catch { active = false; }
-      button.classList.toggle("active", Boolean(active));
-      button.setAttribute("aria-pressed", String(Boolean(active)));
+      const active = isCommandActive(button.dataset.noteFormat);
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-pressed", String(active));
     });
   };
   const runFormat = (command) => {
     editor.focus();
+    const wasActive = isCommandActive(command);
+    if (!wasActive) {
+      clearOtherActiveFormats(command);
+    }
+    if (command === "todo") { toggleTodoLine(); return; }
+    if (command === "highlight") { toggleHighlight(); return; }
     try { document.execCommand("defaultParagraphSeparator", false, "div"); } catch {}
     document.execCommand(command, false, null);
     normalizeEmptyRichEditor(editor);
     updateToolbarState();
     onChange?.();
   };
+  editor.addEventListener("click", (event) => {
+    const checkEl = event.target.closest('[data-todo-check="1"]');
+    if (!checkEl || !editor.contains(checkEl)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const item = checkEl.closest('[data-todo="1"]');
+    if (!item) return;
+    const nextDone = item.dataset.done !== "1";
+    item.dataset.done = nextDone ? "1" : "0";
+    checkEl.setAttribute("aria-checked", String(nextDone));
+    onChange?.();
+  });
   toolbar.querySelectorAll("[data-note-format]").forEach((button) => {
     button.addEventListener("mousedown", (event) => event.preventDefault());
     button.addEventListener("click", () => runFormat(button.dataset.noteFormat));
@@ -523,13 +880,53 @@ function bindNoteRichEditor(editor, toolbar, { onChange, onSubmitShortcut } = {}
     }
     if (mod && !event.shiftKey && !event.altKey && key === "b") { event.preventDefault(); runFormat("bold"); return; }
     if (mod && !event.shiftKey && !event.altKey && key === "i") { event.preventDefault(); runFormat("italic"); return; }
+    if (mod && !event.shiftKey && !event.altKey && key === "u") { event.preventDefault(); runFormat("underline"); return; }
+    if (mod && event.shiftKey && key === "h") { event.preventDefault(); runFormat("highlight"); return; }
+    if (mod && event.shiftKey && key === "l") { event.preventDefault(); runFormat("todo"); return; }
     if ((mod && event.shiftKey && key === "x") || (event.altKey && event.shiftKey && key === "5")) { event.preventDefault(); runFormat("strikeThrough"); return; }
     if (mod && event.shiftKey && (key === "7" || event.code === "Digit7")) { event.preventDefault(); runFormat("insertOrderedList"); return; }
     if (mod && event.shiftKey && (key === "8" || event.code === "Digit8")) { event.preventDefault(); runFormat("insertUnorderedList"); return; }
+    if (event.key === "Backspace" && !mod && !event.altKey) {
+      const sel = window.getSelection();
+      const anchor = sel?.rangeCount ? sel.anchorNode : null;
+      const anchorEl = anchor?.nodeType === Node.ELEMENT_NODE ? anchor : anchor?.parentElement;
+      const todoEl = anchorEl?.closest('[data-todo="1"]');
+      if (todoEl && editor.contains(todoEl) && sel.isCollapsed) {
+        const label = todoEl.querySelector('[data-todo-text="1"]');
+        if (label) {
+          const r = sel.getRangeAt(0).cloneRange();
+          r.selectNodeContents(label);
+          r.setEnd(sel.getRangeAt(0).startContainer, sel.getRangeAt(0).startOffset);
+          if (!r.toString().length) {
+            event.preventDefault();
+            unwrapTodoItem(todoEl);
+            normalizeEmptyRichEditor(editor);
+            updateToolbarState();
+            onChange?.();
+            return;
+          }
+        }
+      }
+    }
     if (event.key === "Enter" && !event.shiftKey && !mod && !event.altKey) {
       const sel = window.getSelection();
       const anchor = sel?.rangeCount ? sel.anchorNode : null;
       const anchorEl = anchor?.nodeType === Node.ELEMENT_NODE ? anchor : anchor?.parentElement;
+      const todoEl = anchorEl?.closest('[data-todo="1"]');
+      if (todoEl && editor.contains(todoEl)) {
+        event.preventDefault();
+        const label = todoEl.querySelector('[data-todo-text="1"]');
+        if (!label || !label.textContent.replace(/\u200B/g, "").trim()) {
+          unwrapTodoItem(todoEl);
+        } else {
+          const nextItem = createNoteTodoItemElement(document, "", false);
+          todoEl.after(nextItem);
+          placeCaretInTodoText(nextItem, true);
+        }
+        updateToolbarState();
+        onChange?.();
+        return;
+      }
       const li = anchorEl?.closest("li");
       if (li && editor.contains(li) && isEmptyListItem(li)) {
         event.preventDefault();
@@ -599,6 +996,47 @@ function renderNotesListMarkup(list) {
   if (activeNoteTagFilter) return `<div class="note-empty">该标签下暂无小记。</div>`;
   return `<div class="note-empty">你的小记会显示在这里。</div>`;
 }
+let noteDateAccordionActive = false;
+let activeExpandedNoteDateKey = "";
+function isNoteDateGroupCollapsed(key) {
+  if (searchQuery) return false;
+  if (!noteDateAccordionActive) return false;
+  return activeExpandedNoteDateKey !== key;
+}
+function applyNoteDateGroupStates(scope = content) {
+  scope?.querySelectorAll(".notes-date-group").forEach((groupEl) => {
+    const key = groupEl.dataset.noteDateGroup || "";
+    const collapsed = isNoteDateGroupCollapsed(key);
+    groupEl.classList.toggle("is-collapsed", collapsed);
+    groupEl.classList.toggle("is-accordion-open", !searchQuery && noteDateAccordionActive && !collapsed);
+    const btn = groupEl.querySelector("[data-note-date-toggle]");
+    if (btn) btn.setAttribute("aria-expanded", String(!collapsed));
+    const itemsEl = groupEl.querySelector(".notes-date-group-items");
+    if (itemsEl) itemsEl.hidden = collapsed;
+    if (!collapsed) {
+      groupEl.querySelectorAll("[data-note-card]").forEach(updateNoteCardCollapse);
+    }
+  });
+}
+function bindNoteDateGroupToggles(scope = content) {
+  scope?.querySelectorAll("[data-note-date-toggle]").forEach((btn) => {
+    if (btn.dataset.noteDateToggleBound) return;
+    btn.dataset.noteDateToggleBound = "true";
+    btn.addEventListener("click", () => {
+      if (searchQuery) return;
+      const key = btn.dataset.noteDateToggle || "";
+      if (!noteDateAccordionActive) {
+        noteDateAccordionActive = true;
+        activeExpandedNoteDateKey = "";
+      } else if (activeExpandedNoteDateKey === key) {
+        activeExpandedNoteDateKey = "";
+      } else {
+        activeExpandedNoteDateKey = key;
+      }
+      applyNoteDateGroupStates(content);
+    });
+  });
+}
 function renderGroupedNoteCards(list) {
   const groups = [];
   const groupMap = new Map();
@@ -613,7 +1051,11 @@ function renderGroupedNoteCards(list) {
     }
     group.items.push(entry);
   });
-  return groups.map((group) => `<section class="notes-date-group" data-note-date-group="${esc(group.key)}"><div class="notes-date-group-head"><h3>${esc(group.label)}</h3><span>${group.items.length} 条</span></div><div class="notes-date-group-items">${group.items.map(noteCard).join("")}</div></section>`).join("");
+  return groups.map((group) => {
+    const collapsed = isNoteDateGroupCollapsed(group.key);
+    const accordionOpen = !searchQuery && noteDateAccordionActive && !collapsed;
+    return `<section class="notes-date-group${collapsed ? " is-collapsed" : ""}${accordionOpen ? " is-accordion-open" : ""}" data-note-date-group="${esc(group.key)}"><button type="button" class="notes-date-group-head" data-note-date-toggle="${esc(group.key)}" aria-expanded="${!collapsed}"><h3>${esc(group.label)}</h3><span class="notes-date-group-meta"><span>${group.items.length} 条</span><i class="notes-date-chevron" aria-hidden="true"></i></span></button><div class="notes-date-group-items"${collapsed ? " hidden" : ""}>${group.items.map(noteCard).join("")}</div></section>`;
+  }).join("");
 }
 function showToast(message) { toastElement.textContent = message; toastElement.classList.add("visible"); clearTimeout(toastTimer); toastTimer = setTimeout(() => toastElement.classList.remove("visible"), 2400); }
 function setSyncLabel(text, state = "ok") {
@@ -744,35 +1186,84 @@ function closeAllNoteMenus(exceptMenu = null) {
   });
 }
 const expandedNoteIds = new Set();
+function clearNoteCollapseEllipsis(cardEl) {
+  cardEl?.querySelector(".note-collapse-ellipsis")?.remove();
+}
+function placeNoteCollapseEllipsis(cardEl, bodyEl, toggleBtn) {
+  clearNoteCollapseEllipsis(cardEl);
+  const topEl = cardEl?.querySelector(".note-card-top");
+  if (!topEl || !bodyEl || !toggleBtn) return;
+  const topRect = topEl.getBoundingClientRect();
+  const bodyRect = bodyEl.getBoundingClientRect();
+  if (!bodyRect.width || !bodyRect.height) return;
+  const walker = document.createTreeWalker(bodyEl, NodeFilter.SHOW_TEXT);
+  let lastRect = null;
+  let node;
+  while ((node = walker.nextNode())) {
+    if (!node.nodeValue || !node.nodeValue.trim()) continue;
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const rects = range.getClientRects();
+    for (let i = 0; i < rects.length; i++) {
+      const r = rects[i];
+      if (r.width > 0 && r.height > 0 && r.top < bodyRect.bottom - 2) {
+        lastRect = r;
+      }
+    }
+  }
+  if (!lastRect) return;
+  const btnRect = toggleBtn.getBoundingClientRect();
+  const maxRight = btnRect.width > 0 ? (btnRect.left - topRect.left - 8) : (bodyRect.right - topRect.left - 16);
+  const left = Math.max(0, Math.min(lastRect.right - topRect.left + 2, maxRight));
+  const ellipsis = document.createElement("span");
+  ellipsis.className = "note-collapse-ellipsis";
+  ellipsis.setAttribute("aria-hidden", "true");
+  ellipsis.textContent = "......";
+  ellipsis.style.left = `${Math.round(left)}px`;
+  ellipsis.style.top = `${Math.round(lastRect.top - topRect.top)}px`;
+  ellipsis.style.height = `${Math.round(lastRect.height)}px`;
+  topEl.appendChild(ellipsis);
+}
 function updateNoteCardCollapse(cardEl) {
   const bodyEl = cardEl?.querySelector(".note-card-body");
   const toggleBtn = cardEl?.querySelector("[data-note-expand]");
   if (!bodyEl || !toggleBtn) return;
   const noteId = cardEl.dataset.noteCard || "";
-  const lineHeight = parseFloat(getComputedStyle(bodyEl).lineHeight) || 23.4;
-  const maxCollapsedHeight = lineHeight * 6;
+  const isMobile = window.matchMedia("(max-width: 700px)").matches;
+  const lineHeight = parseFloat(getComputedStyle(bodyEl).lineHeight) || (isMobile ? 21.6 : 23.4);
+  const maxLines = 6;
+  const maxCollapsedHeight = lineHeight * maxLines;
   const wasCollapsed = bodyEl.classList.contains("is-collapsed");
+  clearNoteCollapseEllipsis(cardEl);
   if (wasCollapsed) bodyEl.classList.remove("is-collapsed");
   const fullHeight = bodyEl.scrollHeight;
   const overflows = fullHeight > maxCollapsedHeight + 4;
   if (!overflows) {
     expandedNoteIds.delete(noteId);
     bodyEl.classList.remove("is-collapsed");
+    cardEl.classList.remove("has-expand", "is-expanded");
     toggleBtn.hidden = true;
     toggleBtn.setAttribute("aria-expanded", "false");
     return;
   }
   const isExpanded = expandedNoteIds.has(noteId);
   bodyEl.classList.toggle("is-collapsed", !isExpanded);
+  cardEl.classList.add("has-expand");
+  cardEl.classList.toggle("is-expanded", isExpanded);
   toggleBtn.hidden = false;
   toggleBtn.textContent = isExpanded ? "收起" : "展开";
   toggleBtn.setAttribute("aria-expanded", String(isExpanded));
+  if (isMobile && !isExpanded) {
+    placeNoteCollapseEllipsis(cardEl, bodyEl, toggleBtn);
+  }
 }
 function noteCard(entry) {
   const bodyHtml = noteDisplayHtml(entry) || esc(entry.title || "");
   const created = entry.createdAt || entry.updatedAt;
   const historyCount = noteHistorySnapshots(entry).length;
-  return `<article class="note-card" data-note-card="${esc(entry.id)}" tabindex="0"><div class="note-card-head"><time class="note-card-time-mobile" title="${esc(formatFullDate(created))}">${esc(noteTimeOnly(created))}</time><div class="note-menu-wrap"><button type="button" class="note-menu-trigger" data-note-menu-toggle aria-label="小记操作菜单" aria-expanded="false">···</button><div class="note-card-menu" hidden><button type="button" class="note-card-menu-item" data-note-action="history" data-note-id="${esc(entry.id)}"><span>查看历史版本</span>${historyCount > 1 ? `<small>${historyCount}</small>` : ""}</button><button type="button" class="note-card-menu-item" data-note-action="to-todo" data-note-id="${esc(entry.id)}"><span>转为待办</span></button><button type="button" class="note-card-menu-item" data-note-action="to-knowledge" data-note-id="${esc(entry.id)}"><span>转为知识库</span></button><button type="button" class="note-card-menu-item danger" data-note-action="delete" data-note-id="${esc(entry.id)}"><span>删除</span></button></div></div></div><div class="note-card-top"><div class="note-card-body">${bodyHtml}</div></div><div class="note-card-footer"><span class="note-card-tags">${(entry.tags || []).map((tag) => `<i class="tag">${esc(tag)}</i>`).join("")}</span><button type="button" class="note-card-expand-btn" data-note-expand hidden aria-expanded="false">展开</button><time class="note-card-time-desktop" title="${esc(formatFullDate(created))}">${shortDate(created)}</time></div></article>`;
+  const tagList = entry.tags || [];
+  const inlineTags = tagList.length ? `<span class="note-card-tags-inline"> · ${esc(tagList.join(" · "))}</span>` : "";
+  return `<article class="note-card" data-note-card="${esc(entry.id)}" tabindex="0"><div class="note-card-head"><span class="note-card-meta-mobile"><time class="note-card-time-mobile" title="${esc(formatFullDate(created))}">${esc(noteTimeOnly(created))}</time>${inlineTags}</span><div class="note-menu-wrap"><button type="button" class="note-menu-trigger" data-note-menu-toggle aria-label="小记操作菜单" aria-expanded="false"><span class="note-menu-dots-h">···</span><svg class="note-menu-dots-v" viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5.5" r="1.65"/><circle cx="12" cy="12" r="1.65"/><circle cx="12" cy="18.5" r="1.65"/></svg></button><div class="note-card-menu" hidden><button type="button" class="note-card-menu-item" data-note-action="copy" data-note-id="${esc(entry.id)}"><span>复制</span></button><button type="button" class="note-card-menu-item" data-note-action="history" data-note-id="${esc(entry.id)}"><span>查看历史版本</span>${historyCount > 1 ? `<small>${historyCount}</small>` : ""}</button><button type="button" class="note-card-menu-item" data-note-action="to-todo" data-note-id="${esc(entry.id)}"><span>转为待办</span></button><button type="button" class="note-card-menu-item" data-note-action="to-knowledge" data-note-id="${esc(entry.id)}"><span>转为知识库</span></button><button type="button" class="note-card-menu-item danger" data-note-action="delete" data-note-id="${esc(entry.id)}"><span>删除</span></button></div></div></div><div class="note-card-top"><div class="note-card-body">${bodyHtml}</div></div><div class="note-card-footer"><span class="note-card-tags">${tagList.map((tag) => `<i class="tag">${esc(tag)}</i>`).join("")}</span><button type="button" class="note-card-expand-btn" data-note-expand hidden aria-expanded="false">展开</button><time class="note-card-time-desktop" title="${esc(formatFullDate(created))}">${shortDate(created)}</time></div></article>`;
 }
 function bindNoteCardEdit(cardEl) {
   if (!cardEl || cardEl.dataset.noteEditBound) return;
@@ -782,9 +1273,28 @@ function bindNoteCardEdit(cardEl) {
   cardEl.addEventListener("contextmenu", (event) => event.preventDefault());
   cardEl.addEventListener("selectstart", (event) => event.preventDefault());
   cardEl.addEventListener("dblclick", (event) => {
-    if (event.target.closest(".note-menu-wrap, [data-note-expand], .tz-web-link")) return;
+    if (event.target.closest(".note-menu-wrap, [data-note-expand], .tz-web-link, [data-todo-check='1']")) return;
     const entry = entries.find((item) => item.id === cardEl.dataset.noteCard);
     if (entry) openEntry(entry);
+  });
+  cardEl.addEventListener("click", (event) => {
+    const checkEl = event.target.closest('[data-todo-check="1"]');
+    if (!checkEl || !cardEl.contains(checkEl)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const item = checkEl.closest('[data-todo="1"]');
+    const bodyEl = cardEl.querySelector(".note-card-body");
+    const noteId = cardEl.dataset.noteCard || "";
+    const entry = entries.find((e) => e.id === noteId);
+    if (!item || !bodyEl || !entry) return;
+    const nextDone = item.dataset.done !== "1";
+    item.dataset.done = nextDone ? "1" : "0";
+    checkEl.setAttribute("aria-checked", String(nextDone));
+    const clone = bodyEl.cloneNode(true);
+    const nextHtml = sanitizeNoteHtml(clone.innerHTML);
+    if (nextHtml) {
+      void saveNoteRecord(nextHtml, entry.tags || [], entry.id, { silent: true, skipDomUpdate: true });
+    }
   });
   bindLinkHoverScope(cardEl, () => ({
     scope: "notes",
@@ -838,12 +1348,39 @@ function bindNoteCardEdit(cardEl) {
       event.stopPropagation();
       closeAllNoteMenus();
       const { noteAction, noteId } = button.dataset;
-      if (noteAction === "history") openNoteHistory(noteId);
+      if (noteAction === "copy") void copyNoteFullText(noteId);
+      else if (noteAction === "history") openNoteHistory(noteId);
       else if (noteAction === "to-todo" || noteAction === "to-knowledge" || noteAction === "delete") {
         void openNoteActionModal(noteAction, noteId);
       }
     });
   });
+}
+async function copyNoteFullText(noteId) {
+  const entry = entries.find((item) => item.id === noteId);
+  if (!entry) return;
+  const text = notePlainText(entry.content || "", Boolean(entry.data?.richText)) || String(entry.title || "");
+  if (!text) { showToast("暂无可复制内容"); return; }
+  let copied = false;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    }
+  } catch { /* fallback below */ }
+  if (!copied) {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.cssText = "position:fixed;left:-9999px;top:0;opacity:0";
+      document.body.appendChild(ta);
+      ta.select();
+      copied = document.execCommand("copy");
+      ta.remove();
+    } catch { /* ignore */ }
+  }
+  showToast(copied ? "复制成功" : "复制失败，请手动复制");
 }
 function bindEntryCardEdit(button) {
   if (!button || button.dataset.editBound) return;
@@ -1496,7 +2033,8 @@ function renderCollection(kind) {
   if (kind === "notes") {
     if (activeNoteTagFilter && !noteTags.includes(activeNoteTagFilter)) activeNoteTagFilter = "";
     const filterList = filtered("notes");
-    const filterBar = `<div class="notes-tag-filter-bar" role="tablist" aria-label="按标签筛选小记"><button type="button" class="notes-filter-pill${!activeNoteTagFilter ? " active" : ""}" data-note-filter-tag="" aria-pressed="${!activeNoteTagFilter}">全部</button>${noteTags.map((tag) => `<button type="button" class="notes-filter-pill${activeNoteTagFilter === tag ? " active" : ""}" data-note-filter-tag="${esc(tag)}" aria-pressed="${activeNoteTagFilter === tag}">${esc(tag)}</button>`).join("")}</div>`;
+    const orderedTags = getOrderedNoteTags();
+    const filterBar = `<div class="notes-tag-filter-bar" role="tablist" aria-label="按标签筛选小记"><button type="button" class="notes-filter-pill${!activeNoteTagFilter ? " active" : ""}" data-note-filter-tag="" aria-pressed="${!activeNoteTagFilter}">全部</button>${orderedTags.map((tag) => `<button type="button" class="notes-filter-pill${activeNoteTagFilter === tag ? " active" : ""}" data-note-filter-tag="${esc(tag)}" aria-pressed="${activeNoteTagFilter === tag}">${esc(tag)}</button>`).join("")}</div>`;
     const noteList = renderNotesListMarkup(filterList);
     return `${pageHeading(names.notes, descriptions.notes, "notes")}<form id="inline-note-form" class="inline-note-composer">${noteToolbarMarkup("inline-note-toolbar")}<div id="inline-note-content" class="note-rich-editor inline-note-rich-editor" contenteditable="true" role="textbox" aria-multiline="true" aria-label="小记正文" data-placeholder="此刻想记下什么？"></div><div class="inline-note-footer"><div class="inline-note-tools"><div class="note-tag-picker" id="note-tag-picker-inline"></div></div><button class="button primary" type="submit">保存小记</button></div></form>${filterBar}<div class="notes-list">${noteList}</div>`;
   }
@@ -1531,6 +2069,7 @@ function render() {
   document.querySelectorAll("[data-new]").forEach((el) => el.addEventListener("click", () => el.dataset.new === "notes" ? startNoteCapture() : openEntry(null, el.dataset.new)));
   document.querySelectorAll("[data-edit]").forEach(bindEntryCardEdit);
   document.querySelectorAll("[data-note-card]").forEach(bindNoteCardEdit);
+  bindNoteDateGroupToggles(content);
   document.querySelectorAll("[data-note-filter-tag]").forEach((btn) => btn.addEventListener("click", () => {
     activeNoteTagFilter = btn.dataset.noteFilterTag || "";
     document.querySelectorAll("[data-note-filter-tag]").forEach((pill) => {
@@ -1542,6 +2081,7 @@ function render() {
     if (listEl) {
       listEl.innerHTML = renderNotesListMarkup(filtered("notes"));
       listEl.querySelectorAll("[data-note-card]").forEach(bindNoteCardEdit);
+      bindNoteDateGroupToggles(listEl);
     }
   }));
   document.querySelectorAll("[data-novel-action]").forEach((el) => el.addEventListener("click", () => handleNovelAction(el.dataset.novelAction, el.dataset.id || "")));
@@ -1988,6 +2528,16 @@ function openEntry(entry = null, kind = "notes") {
   document.querySelector("#entry-modal").classList.toggle("is-new-note", selectedKind === "notes" && !entry);
   const cancelBtn = document.querySelector("#entry-cancel-button");
   const submitBtn = document.querySelector("#entry-submit-button");
+  const modalToolbar = document.querySelector("#modal-note-toolbar");
+  const modalActions = document.querySelector("#entry-modal .modal-actions");
+  const isMobileNewNoteSheet = selectedKind === "notes" && !entry && window.matchMedia("(max-width: 700px)").matches;
+  if (submitBtn && modalToolbar && modalActions) {
+    if (isMobileNewNoteSheet && submitBtn.parentElement !== modalToolbar) {
+      modalToolbar.appendChild(submitBtn);
+    } else if (!isMobileNewNoteSheet && submitBtn.parentElement !== modalActions) {
+      modalActions.appendChild(submitBtn);
+    }
+  }
   if (selectedKind === "notes") {
     ensureModalNoteEditorBound();
     const modalEditor = document.querySelector("#modal-note-content");
@@ -2173,7 +2723,8 @@ function renderNoteTagPicker(selected = [], pickerId = "note-tag-picker", { auto
   closeNoteTagOverflowMenu();
   picker.dataset.autoDefaultTag = autoDefault ? "1" : "0";
   const selectedSet = new Set(selected);
-  picker.innerHTML = `${noteTags.map((tag) => `<button type="button" class="tag-choice${selectedSet.has(tag) ? " selected" : ""}" data-tag="${esc(tag)}" aria-pressed="${selectedSet.has(tag)}">${esc(tag)}</button>`).join("")}<input type="text" class="note-tag-add-input" placeholder="＋ 添加标签" aria-label="输入并添加标签" />`;
+  const orderedTags = getOrderedNoteTags();
+  picker.innerHTML = `${orderedTags.map((tag) => `<button type="button" class="tag-choice${selectedSet.has(tag) ? " selected" : ""}" data-tag="${esc(tag)}" aria-pressed="${selectedSet.has(tag)}">${esc(tag)}</button>`).join("")}<input type="text" class="note-tag-add-input" placeholder="＋ 添加标签" aria-label="输入并添加标签" />`;
   picker.querySelectorAll("[data-tag]").forEach((button) => button.addEventListener("click", () => {
     applyNoteTagButtonToggle(picker, button, pickerId);
   }));
@@ -2216,13 +2767,134 @@ async function addAndSelectNoteTag(value, pickerId) {
   if (!existing) await saveNoteTagsRemote();
   showToast(existing ? "已选择这个标签" : "标签已添加并选中");
 }
+let editingTagManagerName = "";
 function renderTagManager() {
   const list = document.querySelector("#tag-manager-list");
-  list.innerHTML = noteTags.map((tag) => `<div class="tag-manager-row"><span class="tag">${esc(tag)}</span>${DEFAULT_NOTE_TAGS.includes(tag) ? `<small>默认</small>` : `<button type="button" class="tag-delete" data-delete-tag="${esc(tag)}">删除</button>`}</div>`).join("");
+  if (!list) return;
+  prunePinnedNoteTags();
+  const countEl = document.querySelector("#tag-manager-count");
+  if (countEl) countEl.textContent = `· ${noteTags.length}个`;
+  const stats = getNoteTagStats();
+  const customTags = getOrderedCustomNoteTags(stats);
+  const pinnedSet = new Set(pinnedNoteTags);
+  const emptyTags = customTags.filter((tag) => (stats.get(tag)?.count || 0) === 0);
+  const pinIcon = (filled) => filled
+    ? `<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" style="transform:rotate(42deg)" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>`
+    : `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" style="transform:rotate(42deg)" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>`;
+  const editIcon = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4l10.2-10.2a2.1 2.1 0 0 0-3-3L5 17v3z"/><path d="M13.5 6.5l4 4"/></svg>`;
+  const trashIcon = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16"/><path d="M9 7V4.5h6V7"/><path d="M6.5 7l1 12.5h9l1-12.5"/><path d="M10 11v5M14 11v5"/></svg>`;
+  const lockIcon = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2.2"/><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"/></svg>`;
+  const systemRemarks = {
+    [DEFAULT_NOTE_TAG]: "默认选中标签",
+    [DRAFT_NOTE_TAG]: "未完成编辑/无标签"
+  };
+  const customRowsHtml = customTags.length
+    ? customTags.map((tag) => {
+        const count = stats.get(tag)?.count || 0;
+        const isPinned = pinnedSet.has(tag);
+        if (editingTagManagerName === tag) {
+          return `<div class="tag-sheet-row is-editing" data-tag-row="${esc(tag)}"><div class="tag-sheet-rename-wrap"><span class="tag-sheet-row-hash">#</span><input type="text" class="tag-sheet-rename-input" value="${esc(tag)}" data-rename-input="${esc(tag)}" aria-label="重命名标签" /></div><div class="tag-sheet-row-actions"><button type="button" class="tag-sheet-text-btn confirm" data-rename-save="${esc(tag)}">保存</button><button type="button" class="tag-sheet-text-btn" data-rename-cancel="1">取消</button></div></div>`;
+        }
+        return `<div class="tag-sheet-row" data-tag-row="${esc(tag)}"><div class="tag-sheet-row-main"><span class="tag-sheet-row-hash">#</span><span class="tag-sheet-row-name">${esc(tag)}</span><span class="tag-sheet-row-count">${count}条</span></div><div class="tag-sheet-row-actions"><button type="button" class="tag-sheet-icon-btn${isPinned ? " is-pinned" : ""}" data-pin-tag="${esc(tag)}" aria-label="${isPinned ? "取消置顶" : "置顶标签"}" title="${isPinned ? "取消置顶" : "置顶"}">${pinIcon(isPinned)}</button><button type="button" class="tag-sheet-icon-btn" data-rename-tag="${esc(tag)}" aria-label="重命名标签" title="重命名">${editIcon}</button><button type="button" class="tag-sheet-icon-btn danger" data-delete-tag="${esc(tag)}" aria-label="删除标签" title="删除">${trashIcon}</button></div></div>`;
+      }).join("")
+    : `<div class="tag-sheet-empty">暂无自定义标签，在上方输入添加</div>`;
+  const systemRowsHtml = DEFAULT_NOTE_TAGS.map((tag) => {
+    const count = stats.get(tag)?.count || 0;
+    const remark = systemRemarks[tag] || "";
+    return `<div class="tag-sheet-row is-system"><div class="tag-sheet-row-main"><span class="tag-sheet-row-hash">#</span><span class="tag-sheet-row-name">${esc(tag)}</span><span class="tag-sheet-row-count">${count}条</span>${remark ? `<small class="tag-sheet-remark">${esc(remark)}</small>` : ""}</div><span class="tag-sheet-lock" aria-label="系统默认标签">${lockIcon}</span></div>`;
+  }).join("");
+  list.innerHTML = `<section class="tag-sheet-section"><div class="tag-sheet-section-head"><span>自定义标签</span><button type="button" class="tag-sheet-clean-btn" data-clean-empty-tags="1"${emptyTags.length ? "" : " disabled"}>清理空标签 (${emptyTags.length})</button></div><div class="tag-sheet-group">${customRowsHtml}</div></section><section class="tag-sheet-section"><div class="tag-sheet-section-head"><span>系统默认</span></div><div class="tag-sheet-group">${systemRowsHtml}</div></section>`;
+  list.querySelector("[data-clean-empty-tags]")?.addEventListener("click", async () => {
+    if (!emptyTags.length) return;
+    if (!window.confirm(`清理 ${emptyTags.length} 个没有小记的空标签？`)) return;
+    const removeSet = new Set(emptyTags);
+    noteTags = noteTags.filter((item) => !removeSet.has(item));
+    pinnedNoteTags = pinnedNoteTags.filter((item) => !removeSet.has(item));
+    inlineNoteTags = inlineNoteTags.filter((item) => !removeSet.has(item));
+    if (removeSet.has(activeNoteTagFilter)) activeNoteTagFilter = "";
+    persistNoteTagsLocal();
+    persistPinnedNoteTagsLocal();
+    await saveNoteTagsRemote();
+    editingTagManagerName = "";
+    renderTagManager();
+    refreshAllNoteTagPickers();
+    render();
+    showToast(`已清理 ${emptyTags.length} 个空标签`);
+  });
+  list.querySelectorAll("[data-pin-tag]").forEach((button) => button.addEventListener("click", () => {
+    const tag = button.dataset.pinTag;
+    if (!tag || DEFAULT_NOTE_TAGS.includes(tag)) return;
+    const exists = pinnedNoteTags.includes(tag);
+    pinnedNoteTags = exists
+      ? pinnedNoteTags.filter((item) => item !== tag)
+      : [tag, ...pinnedNoteTags];
+    persistPinnedNoteTagsLocal();
+    renderTagManager();
+    refreshAllNoteTagPickers();
+    render();
+    showToast(exists ? `已取消置顶「${tag}」` : `已置顶「${tag}」`);
+  }));
+  list.querySelectorAll("[data-rename-tag]").forEach((button) => button.addEventListener("click", () => {
+    editingTagManagerName = button.dataset.renameTag || "";
+    renderTagManager();
+    const input = list.querySelector(`[data-rename-input="${CSS.escape(editingTagManagerName)}"]`);
+    if (input) { input.focus(); input.select(); }
+  }));
+  const commitRename = async (oldTag) => {
+    const input = list.querySelector(`[data-rename-input="${CSS.escape(oldTag)}"]`);
+    const nextTag = (input?.value || "").trim();
+    if (!nextTag || nextTag === oldTag) {
+      editingTagManagerName = "";
+      renderTagManager();
+      return;
+    }
+    if (noteTags.some((item) => item !== oldTag && item.toLocaleLowerCase() === nextTag.toLocaleLowerCase())) {
+      showToast("这个标签已经存在");
+      input?.focus();
+      return;
+    }
+    noteTags = noteTags.map((item) => item === oldTag ? nextTag : item);
+    pinnedNoteTags = pinnedNoteTags.map((item) => item === oldTag ? nextTag : item);
+    inlineNoteTags = inlineNoteTags.map((item) => item === oldTag ? nextTag : item);
+    if (activeNoteTagFilter === oldTag) activeNoteTagFilter = nextTag;
+    const changed = entries.filter((entry) => entry.kind === "notes" && (entry.tags || []).includes(oldTag));
+    for (const entry of changed) {
+      entry.tags = [...new Set(entry.tags.map((item) => item === oldTag ? nextTag : item))];
+      entry.updatedAt = new Date().toISOString();
+    }
+    editingTagManagerName = "";
+    persistNoteTagsLocal();
+    persistPinnedNoteTagsLocal();
+    persistLocal();
+    await saveNoteTagsRemote();
+    for (const entry of changed) await saveRemote(entry);
+    const modalPicker = document.getElementById("note-tag-picker");
+    if (modalPicker) {
+      modalPicker.querySelectorAll("[data-tag]").forEach((btn) => { if (btn.dataset.tag === oldTag) btn.dataset.tag = nextTag; });
+    }
+    renderTagManager();
+    refreshAllNoteTagPickers();
+    render();
+    showToast(`已重命名为「${nextTag}」`);
+  };
+  list.querySelectorAll("[data-rename-save]").forEach((button) => button.addEventListener("click", () => {
+    void commitRename(button.dataset.renameSave || "");
+  }));
+  list.querySelectorAll("[data-rename-cancel]").forEach((button) => button.addEventListener("click", () => {
+    editingTagManagerName = "";
+    renderTagManager();
+  }));
+  list.querySelectorAll("[data-rename-input]").forEach((input) => {
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") { event.preventDefault(); void commitRename(input.dataset.renameInput || ""); }
+      else if (event.key === "Escape") { event.preventDefault(); editingTagManagerName = ""; renderTagManager(); }
+    });
+  });
   list.querySelectorAll("[data-delete-tag]").forEach((button) => button.addEventListener("click", async () => {
     const tag = button.dataset.deleteTag;
-    if (!window.confirm(`删除标签“${tag}”？它也会从已有小记中移除。`)) return;
+    if (!window.confirm(`删除标签“${tag}”？因此变成无标签的小记会自动转为“${DRAFT_NOTE_TAG}”。`)) return;
     noteTags = noteTags.filter((item) => item !== tag);
+    pinnedNoteTags = pinnedNoteTags.filter((item) => item !== tag);
     inlineNoteTags = inlineNoteTags.filter((item) => item !== tag);
     if (activeNoteTagFilter === tag) activeNoteTagFilter = "";
     const changed = entries.filter((entry) => entry.kind === "notes" && (entry.tags || []).includes(tag));
@@ -2231,18 +2903,24 @@ function renderTagManager() {
       if (!entry.tags.length) entry.tags = [DRAFT_NOTE_TAG];
       entry.updatedAt = new Date().toISOString();
     }
-    persistNoteTagsLocal(); persistLocal();
+    persistNoteTagsLocal();
+    persistPinnedNoteTagsLocal();
+    persistLocal();
     await saveNoteTagsRemote();
     for (const entry of changed) await saveRemote(entry);
-    const modalAuto = document.getElementById("note-tag-picker")?.dataset.autoDefaultTag === "1";
-    const inlineAuto = document.getElementById("note-tag-picker-inline")?.dataset.autoDefaultTag === "1";
+    editingTagManagerName = "";
     renderTagManager();
-    renderNoteTagPicker(selectedNoteTags(), "note-tag-picker", { autoDefault: modalAuto });
-    renderNoteTagPicker(inlineAuto ? [DEFAULT_NOTE_TAG] : selectedNoteTags("note-tag-picker-inline"), "note-tag-picker-inline", { autoDefault: inlineAuto });
+    refreshAllNoteTagPickers();
     render();
+    showToast(`已删除标签「${tag}」`);
   }));
 }
-function openTagManager() { document.querySelector("#tag-create-form").reset(); renderTagManager(); showModal("tag-manager-modal"); }
+function openTagManager() {
+  editingTagManagerName = "";
+  document.querySelector("#tag-create-form").reset();
+  renderTagManager();
+  showModal("tag-manager-modal");
+}
 function makeNoteTitle(htmlOrText, date) {
   const body = notePlainText(htmlOrText, true).replace(/\s+/g, " ").trim();
   return body ? body.slice(0, 120) : `小记 · ${shortDate(date)}`;
@@ -2406,7 +3084,7 @@ async function saveNoteRecord(htmlOrText, tags = [], id = "", { isDraft = false,
   const now = new Date().toISOString();
   const finalTags = isDraft
     ? [...new Set([...(tags || []).filter((tag) => tag !== DEFAULT_NOTE_TAG), DRAFT_NOTE_TAG])]
-    : ((tags || []).length ? [...tags] : [DEFAULT_NOTE_TAG]);
+    : ((tags || []).length ? [...tags] : [DRAFT_NOTE_TAG]);
   const action = historyAction || (old ? "edit" : (isDraft ? "draft" : "create"));
   const history = buildNoteHistory(old, cleanHtml, finalTags, now, action);
   const entry = {
@@ -2434,8 +3112,17 @@ async function saveNoteRecord(htmlOrText, tags = [], id = "", { isDraft = false,
         const oldCard = list.querySelector(`[data-note-card="${CSS.escape(entry.id)}"]`);
         const cardElement = document.createElement("div"); cardElement.innerHTML = noteCard(entry);
         const nextCard = cardElement.firstElementChild;
-        if (oldCard) oldCard.replaceWith(nextCard); else { list.querySelector(".note-empty")?.remove(); list.prepend(nextCard); }
-        bindNoteCardEdit(nextCard);
+        if (oldCard) {
+          oldCard.replaceWith(nextCard);
+          bindNoteCardEdit(nextCard);
+        } else {
+          if (noteDateAccordionActive) {
+            activeExpandedNoteDateKey = noteDateKey(entry.createdAt || entry.updatedAt);
+          }
+          list.innerHTML = renderNotesListMarkup(filtered("notes"));
+          list.querySelectorAll("[data-note-card]").forEach(bindNoteCardEdit);
+          bindNoteDateGroupToggles(list);
+        }
       }
       if (!id) {
         const inlineEditor = document.querySelector("#inline-note-content");
@@ -2588,6 +3275,7 @@ async function loadNoteTagsRemote() {
     if (noteTags.length > 1) await saveNoteTagsRemote();
   }
   persistNoteTagsLocal();
+  prunePinnedNoteTags();
 }
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -2984,12 +3672,10 @@ document.querySelector("#tag-create-form").addEventListener("submit", async (eve
   if (noteTags.some((item) => item.toLocaleLowerCase() === tag.toLocaleLowerCase())) { showToast("这个标签已经存在"); return; }
   noteTags = [...noteTags, tag];
   await saveNoteTagsRemote();
-  const modalAuto = document.getElementById("note-tag-picker")?.dataset.autoDefaultTag === "1";
-  const inlineAuto = document.getElementById("note-tag-picker-inline")?.dataset.autoDefaultTag === "1";
   input.value = "";
   renderTagManager();
-  renderNoteTagPicker(selectedNoteTags(), "note-tag-picker", { autoDefault: modalAuto });
-  renderNoteTagPicker(inlineAuto ? [DEFAULT_NOTE_TAG] : inlineNoteTags, "note-tag-picker-inline", { autoDefault: inlineAuto });
+  refreshAllNoteTagPickers();
+  render();
   showToast("标签已添加");
 });
 form.elements.progress.addEventListener("input", () => { document.querySelector("#progress-value").textContent = `${form.elements.progress.value}%`; });
@@ -3919,6 +4605,8 @@ document.querySelector("#settings-clear-cache").addEventListener("click", async 
   localStorage.removeItem(TODO_TAG_FILTER_KEY);
   entries = [];
   noteTags = [...DEFAULT_NOTE_TAGS];
+  pinnedNoteTags = [];
+  persistPinnedNoteTagsLocal();
   todoListScope = "all";
   pendingStoredTodoListScope = "";
   todoView = "all";

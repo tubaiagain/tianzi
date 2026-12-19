@@ -13,7 +13,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./styles.css?v=mobile-bottom-nav-17" />
+    <link rel="stylesheet" href="./styles.css?v=mobile-bottom-nav-35" />
   </head>
   <body>
     <div class="app-shell">
@@ -122,6 +122,9 @@
                   <button type="button" data-note-format="insertOrderedList" title="序号排列 (Ctrl/Cmd+Shift+7)" aria-label="序号排列"><svg viewBox="0 0 18 18" width="15" height="15" aria-hidden="true"><text x="1.5" y="6.2" font-size="5.5" font-weight="700" fill="currentColor">1</text><text x="1.5" y="11" font-size="5.5" font-weight="700" fill="currentColor">2</text><text x="1.5" y="15.8" font-size="5.5" font-weight="700" fill="currentColor">3</text><path d="M7.5 4.5h8M7.5 9.2h8M7.5 14h8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
                   <button type="button" data-note-format="insertUnorderedList" title="点排列 (Ctrl/Cmd+Shift+8)" aria-label="点排列"><svg viewBox="0 0 18 18" width="15" height="15" aria-hidden="true"><circle cx="3.2" cy="4.5" r="1.3" fill="currentColor"/><circle cx="3.2" cy="9.2" r="1.3" fill="currentColor"/><circle cx="3.2" cy="14" r="1.3" fill="currentColor"/><path d="M7.5 4.5h8M7.5 9.2h8M7.5 14h8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
                   <button type="button" data-note-format="italic" title="斜体 (Ctrl/Cmd+I)" aria-label="斜体"><i>I</i></button>
+                  <button type="button" data-note-format="underline" title="底部划线 (Ctrl/Cmd+U)" aria-label="底部划线"><u>U</u></button>
+                  <button type="button" data-note-format="highlight" title="高亮显示 (Ctrl/Cmd+Shift+H)" aria-label="高亮显示"><svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.6 2.8l3.6 3.6-7.8 7.8-4.2.9.9-4.2 7.5-8.1z"/><path d="M2.5 16h13"/></svg></button>
+                  <button type="button" data-note-format="todo" title="待办清单 (Ctrl/Cmd+Shift+L)" aria-label="待办"><svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.6" y="2.6" width="12.8" height="12.8" rx="3"/><path d="M5.9 9.2l2.2 2.2 4.1-4.3"/></svg></button>
                   <button type="button" data-note-format="strikeThrough" title="中间划线 (Ctrl/Cmd+Shift+X)" aria-label="中间划线"><s>S</s></button>
                 </div>
                 <div id="modal-note-content" class="note-rich-editor" contenteditable="true" role="textbox" aria-multiline="true" aria-label="小记正文" data-placeholder="此刻想记下什么？"></div>
@@ -149,15 +152,24 @@
       </section>
     </div>
 
-    <div class="modal-backdrop" id="tag-manager-modal" hidden>
-      <section class="modal auth-modal" role="dialog" aria-modal="true" aria-labelledby="tag-manager-title">
-        <header class="modal-header"><div><span class="eyebrow">小记标签</span><h2 id="tag-manager-title">创建与管理标签</h2></div><button class="close-button" data-close="tag-manager-modal" aria-label="关闭">×</button></header>
-        <form id="tag-create-form" class="tag-create-form">
-          <label class="field"><span>新标签名称</span><input name="tag" required placeholder="例如：灵感、生活" /></label>
-          <button class="button primary" type="submit">添加标签</button>
+    <div class="modal-backdrop tag-manager-backdrop" id="tag-manager-modal" hidden>
+      <section class="modal tag-manager-sheet" role="dialog" aria-modal="true" aria-labelledby="tag-manager-title">
+        <div class="tag-sheet-handle" aria-hidden="true"></div>
+        <header class="tag-sheet-head">
+          <div class="tag-sheet-title-wrap">
+            <h2 id="tag-manager-title">管理标签</h2>
+            <span class="tag-sheet-count" id="tag-manager-count">· 0个</span>
+          </div>
+          <button type="button" class="tag-sheet-close" data-close="tag-manager-modal" aria-label="关闭">×</button>
+        </header>
+        <form id="tag-create-form" class="tag-sheet-create">
+          <div class="tag-sheet-input-wrap">
+            <span class="tag-sheet-hash" aria-hidden="true">#</span>
+            <input name="tag" required autocomplete="off" placeholder="输入新标签，如灵感、生活" aria-label="新标签名称" />
+          </div>
+          <button class="tag-sheet-add-btn" type="submit">添加</button>
         </form>
-        <p class="auth-footnote">“随笔”和“草稿”是默认标签，不能删除。删除其他标签后，因此变成无标签的小记会自动转为“草稿”。</p>
-        <div class="tag-manager-list" id="tag-manager-list"></div>
+        <div class="tag-sheet-scroll" id="tag-manager-list"></div>
       </section>
     </div>
 
@@ -372,6 +384,6 @@
       </section>
     </div>
     <div class="toast" id="toast" role="status"></div>
-    <script type="module" src="./app.js?v=mobile-bottom-nav-16"></script>
+    <script type="module" src="./app.js?v=mobile-bottom-nav-30"></script>
   </body>
 </html>

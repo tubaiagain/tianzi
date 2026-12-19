@@ -17,8 +17,9 @@
 
 - **Default stays normal**: Unless the user has activated rapid mode (or uncommitted rapid-mode changes are still pending sync), always follow the normal workflow above (sync docs, update bug postmortem when fixing bugs, commit, and push immediately after the change).
 - **Flexible trigger & persistent continuation**: Any clear phrasing asking to enter rapid mode — such as `快速模式`, `打开快速模式`, `进入快速模式`, `快速迭代模式`, `【快速迭代模式】`, etc. (anywhere in the message, not strictly at the beginning) — activates rapid mode. Once activated, **all subsequent turns and follow-up requests stay in rapid mode by default** until the user explicitly says `同步` (or asks to sync / restore normal mode).
-- **On entering rapid mode (auto-start local server)**:
+- **On entering rapid mode (auto-start local server & open preview)**:
   - Check whether the local preview server is already listening on port `8000`. If not, start `python -m http.server 8000` in the repository root as a background daemon so the user can preview immediately at `http://127.0.0.1:8000/`.
+  - Immediately delegate opening `http://127.0.0.1:8000/` to the `browser` subagent so the preview interface automatically opens in the right-side browser pane (and stays open for the user).
 - **During rapid mode (before the user says `同步`)**:
   1. **Implement fast with minimal overhead**: Make only the code/style changes needed for the request (when editing JS/CSS, still bump the corresponding `?v=...` query string in `index.html` if needed so previewing avoids stale cache). Keep the local preview server running at `http://127.0.0.1:8000/` (restart it if it stopped).
   2. **Defer sync & housekeeping**: Do **not** update `README.md`, `开发者须知/*` (including `天资Bug复盘与防错文档.md`), and do **not** run `git commit` or `git push` yet.
