@@ -39,3 +39,29 @@ When modifying mobile layout, CSS overflow, or touch/scroll behavior, keep the f
 - **Preserve the Flex height chain for nested scrollers**: For views with an inner scroll container (`.content` → `#kb-workspace` → `.kb-main` → `.kb-canvas-scroll`), keep `flex: 1; min-height: 0; overflow: hidden` on intermediate wrappers, `overflow-y: auto; -webkit-overflow-scrolling: touch` on the inner scroller, and `flex: none` on fixed headers (such as `.topbar`) so they are not compressed by tall content.
 - **Keep global `touchmove` guards narrow**: In any `{ passive: false }` `touchmove` listener, ignore initial micro-jitter (e.g., `±2px`) inside scrollable containers, exempt horizontal scroll containers (`overflow-x: auto / scroll`) and `input[type="range"]`, and only call `preventDefault()` when genuinely overscrolling at boundaries.
 - **Test with real touch gestures on card surfaces & bump cache versions**: Mouse wheel tests can pass even when touch scrolling is blocked on cards. When verifying mobile scroll changes, test touch drags starting directly on card/text elements, and increment `?v=...` query strings in `index.html` after CSS/JS updates.
+
+## Overlay, Portal & `z-index` governance (mandatory)
+
+All cross-region overlays (Popovers, dropdown menus, Bottom Sheets, Dialogs, Drawers, Confirm dialogs, and Toasts) MUST obey these architectural invariants to prevent stacking bleed-through, non-exclusive menus, and `z-index` arms races:
+
+- **Single source of truth (`overlay-store.js`)**: Every cross-region overlay MUST go through global `OverlayStore` (`activePopover` single-instance + `modalStack` array stack). Components MUST NOT maintain private open/close state for cross-region overlays, toggle `.modal-backdrop` via raw `.hidden = false`, or register ad-hoc document-level `click` / `Escape` / `popstate` dismiss listeners.
+- **Strict Portal & 5-tier `z-index` lock**: Mount all overlays inside top-level `body > #overlay-portal` layer roots and assign `z-index` strictly via the five `:root` tokens:
+  - `--z-l2-popover: 200` (L2 Popovers & passive tooltips in `#overlay-popover-root`)
+  - `--z-l3-backdrop: 290` (L3 shared backdrop `#overlay-backdrop`)
+  - `--z-l3-modal: 300` (L3 Dialogs / Bottom Sheets / Drawers in `#overlay-modal-root`; in-modal popovers declare `ownerModalId` and mount into `#overlay-modal-popover-root` at `300` after modal DOM order so they stay above their parent L3 modal and below L4)
+  - `--z-l4-confirm: 400` (L4 Confirm dialogs in `#overlay-confirm-root`)
+  - `--z-l5-toast: 500` (L5 Toast in `#overlay-toast-root`)
+  - Never invent ad-hoc `z-index` magic numbers (e.g., `40`, `70`, `9999`) for overlays. Keep normal page content, cards, and chrome strictly `< 100` (and transient drag ghosts `< 200`).
+- **Hard ban on list-card `z-index` elevation & duplicate template IDs**:
+  - **NEVER** nest a dropdown/popover inside a list card and elevate the card or its header wrapper with a high `z-index` (e.g., `.note-card.is-menu-open { z-index: 30 }`). Elevated cards create stacking contexts that pierce through L3 modal backdrops.
+  - **NEVER** place global-ID overlay elements (e.g., `#kb-node-menu`, `#kb-picker-popover`) inside re-rendered innerHTML workspace templates; create or fetch them lazily as Portal singletons so re-renders never produce duplicate IDs.
+- **Mutual exclusion, cascade & pre-action close**: Opening a new `activePopover` automatically replaces the previous one; pushing any modal/sheet/drawer onto `modalStack` automatically resets `activePopover = null`; clicking any menu item MUST close the popover before executing its action (and toggling UI like mobile search MUST also close any open popover).
+- **Portal positioning, style decoupling & toggle-conflict safety**:
+  - Position Portal popovers with `position: fixed` via the trigger element's `getBoundingClientRect()`, clamping to viewport edges and flipping above/below automatically when near screen boundaries.
+  - Because Portal popovers live outside their trigger's DOM subtree, **do not** scope popover CSS to ancestor selectors (e.g., `#entry-modal .note-tag-overflow-menu`) or ancestor `@container` queries—use standalone classes or sync state classes onto the popover element when opening (e.g., `.is-compact-pane`).
+  - Keep global auto-dismiss (`scroll` capture outside `activePopover.el`, outside `pointerdown` exempting `activePopover.el` and `activePopover.anchorEl`, and stack-top-first `Escape` / `popstate`) centralized in `OverlayStore` so clicking the same trigger button cleanly toggles closed without close-then-reopen flicker.
+- **Pre-merge verification checklist** (whenever adding or modifying any menu, sheet, modal, or `z-index`):
+  1. Audit `styles.css` for all `z-index` rules: zero magic numbers in overlay layers, zero dynamic `z-index` elevation on list cards.
+  2. Test cross-menu mutual exclusion (e.g., topbar `···` vs card `···`) and double-clicking the same trigger button (closes cleanly, never reopens).
+  3. Open a half-screen sheet / L3 modal / L4 confirm while a card popover is open: verify the popover resets to `null` and no card or menu pierces the blurred backdrop.
+  4. Test mobile viewport (`390×844`) bottom-edge flip, list scroll auto-dismiss, outside `pointerdown`, and stack-top-first `Escape` / `popstate`.
