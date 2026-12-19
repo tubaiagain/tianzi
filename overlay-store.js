@@ -20,6 +20,8 @@ const PORTAL_MODAL_IDS = [
   "entry-modal",
   "novel-dialog",
   "todo-modal",
+  "todo-tag-manager-modal",
+  "todo-trash-modal",
   "tag-manager-modal",
   "note-date-sheet-modal",
   "custom-slot-sheet-modal",
@@ -410,9 +412,10 @@ function syncModalDomLayers({ backdropExitMs = 0 } = {}) {
   if (needsL3Backdrop) {
     const wasHidden = portal.backdrop.hidden || portal.backdrop.classList.contains("is-closing");
     clearClosingState(portal.backdrop);
-    portal.backdrop.classList.toggle("is-sheet-backdrop", Boolean(topL3?.backdropClass === "is-sheet-backdrop"));
+    portal.backdrop.classList.toggle("is-sheet-backdrop", Boolean(topL3?.backdropClass && topL3.backdropClass.includes("is-sheet-backdrop")));
+    portal.backdrop.classList.toggle("is-blur-sheet", Boolean(topL3?.backdropClass && topL3.backdropClass.includes("is-blur-sheet")));
     portal.backdrop.hidden = false;
-    if (topL3?.backdropClass === "is-sheet-backdrop") {
+    if (topL3?.backdropClass && topL3.backdropClass.includes("is-sheet-backdrop")) {
       if (wasHidden) {
         portal.backdrop.classList.remove("is-open");
         void portal.backdrop.offsetWidth;
@@ -424,12 +427,12 @@ function syncModalDomLayers({ backdropExitMs = 0 } = {}) {
   } else if (portal.backdrop.classList.contains("is-sheet-backdrop") && backdropExitMs > 0 && !portal.backdrop.hidden) {
     scheduleHideWithExit(portal.backdrop, backdropExitMs, () => {
       if (!modalStack.some((m) => m.level === "L3" && m.backdrop !== false)) {
-        portal.backdrop.classList.remove("is-sheet-backdrop");
+        portal.backdrop.classList.remove("is-sheet-backdrop", "is-blur-sheet");
       }
     });
   } else {
     clearClosingState(portal.backdrop);
-    portal.backdrop.classList.remove("is-open", "is-sheet-backdrop");
+    portal.backdrop.classList.remove("is-open", "is-sheet-backdrop", "is-blur-sheet");
     portal.backdrop.hidden = true;
   }
 

@@ -1,5 +1,5 @@
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from "./config.js";
-import { OverlayStore } from "./overlay-store.js?v=drawer-redesign-1";
+import { OverlayStore } from "./overlay-store.js?v=todo-redesign-1";
 import {
   setKnowledgeContext,
   renderKnowledgeWorkspace,
@@ -43,7 +43,14 @@ const WORKSPACE_BINDABLE_VIEWS = ["home", "knowledge", "notes", "skills", "asset
 const NOTE_DELETE_AFTER_CONVERT_KEY = "tianzi.note-delete-after-convert.v1";
 const TODO_LIST_SCOPE_KEY = "tianzi.todo-list-scope.v1";
 const TODO_VIEW_KEY = "tianzi.todo-view.v1";
+const TODO_STATUS_FILTER_KEY = "tianzi.todo-status-filter.v1";
 const TODO_TAG_FILTER_KEY = "tianzi.todo-tag-filter.v1";
+const TODO_SORT_KEY = "tianzi.todo-sort.v1";
+const TODO_MODE_KEY = "tianzi.todo-view-mode.v1";
+const TODO_HIDE_TAG_BAR_KEY = "tianzi.todo-hide-tag-bar.v1";
+const TODO_HIDE_FILTER_BAR_KEY = "tianzi.todo-hide-filter-bar.v1";
+const TODO_TRASH_RETENTION_MS = 30 * 86400000;
+const TODO_AUTO_COMPLETE_DELAY_MS = 350;
 const STORAGE_KEY = "shipage.entries.v1";
 const PRE_CLOUD_KEY = `${STORAGE_KEY}.pre-cloud`;
 const MODE_KEY = "shipage.mode.v1";
@@ -65,6 +72,8 @@ let cloud = null;
 let session = null;
 let entries = readLocal();
 if (migrateKnowledgeEntries(entries)) persistLocal();
+const _initTodoMig = migrateTodoEntries(entries);
+if (_initTodoMig.changed) persistLocal();
 let noteTags = readNoteTags();
 let pinnedNoteTags = readPinnedNoteTags();
 function getDefaultInitialView() {
@@ -104,20 +113,44 @@ let novelDialogId = "";
 let novelFullscreen = false;
 const TODO_INBOX_ID = "inbox";
 const TODO_VALID_VIEWS = new Set(["all", "active", "completed", "today", "tomorrow", "next7", "overdue", "trash"]);
+const TODO_VALID_STATUS_FILTERS = new Set(["pending", "completed", "all"]);
+const TODO_VALID_SORTS = new Set(["time", "created", "priority", "completedAt"]);
+const TODO_VALID_MODES = new Set(["list", "board", "calendar"]);
 let todoView = readStoredTodoView();
+let todoStatusFilter = readStoredTodoStatusFilter();
 let pendingStoredTodoListScope = readStoredTodoListScope();
-let todoListScope = resolveTodoListScope(pendingStoredTodoListScope);
-if (todoListScope === pendingStoredTodoListScope) pendingStoredTodoListScope = "";
+let todoListScope = "all";
 let pendingStoredTodoTagFilterId = readStoredTodoTagFilter();
-let todoTagFilterId = resolveTodoTagFilter(pendingStoredTodoTagFilterId, todoListScope);
+let todoTagFilterId = resolveTodoTagFilter(pendingStoredTodoTagFilterId);
 if (todoTagFilterId === pendingStoredTodoTagFilterId) pendingStoredTodoTagFilterId = "";
-let todoMode = "list";
-let todoSort = "created";
+let todoMode = readStoredTodoMode();
+let todoSort = readStoredTodoSort();
+let todoHideTagBar = readStoredTodoFlag(TODO_HIDE_TAG_BAR_KEY);
+let todoHideFilterBar = readStoredTodoFlag(TODO_HIDE_FILTER_BAR_KEY);
+if (todoHideFilterBar && todoStatusFilter !== "pending") {
+  todoStatusFilter = "pending";
+  persistTodoStatusFilter("pending");
+}
 let todoWeekOffset = 0;
 let todoDialogAction = "";
 let todoDialogId = "";
 let todoDialogSubmitted = false;
+let todoDialogDraft = null;
 let todoQuickSubmitting = false;
+let todoMultiSelect = false;
+let todoSelectedIds = new Set();
+let todoSuppressClick = false;
+let todoSuppressTimer = null;
+const todoAutoCompleteTimers = new Map();
+let todoTagManagerEditingId = "";
+let todoTagManagerEventsBound = false;
+let todoTrashMultiSelect = false;
+let todoTrashSelectedIds = new Set();
+let todoTrashBusyIds = new Set();
+let todoTrashEventsBound = false;
+let todoTrashSuppressClick = false;
+let todoTrashSuppressTimer = null;
+let todoHeaderChromeBound = false;
 let todoListNameCache = new Map();
 let todoLabelNameCache = new Map();
 const TODO_REMINDER_KEY = "tianzi.todo-reminded.v1";
@@ -157,52 +190,77 @@ function persistTodoView(view = todoView) {
   const next = TODO_VALID_VIEWS.has(view) ? view : "all";
   try { localStorage.setItem(TODO_VIEW_KEY, next); } catch {}
 }
+function readStoredTodoStatusFilter() {
+  try {
+    const stored = String(localStorage.getItem(TODO_STATUS_FILTER_KEY) || "pending").trim();
+    return TODO_VALID_STATUS_FILTERS.has(stored) ? stored : "pending";
+  } catch { return "pending"; }
+}
+function persistTodoStatusFilter(status = todoStatusFilter) {
+  const next = TODO_VALID_STATUS_FILTERS.has(status) ? status : "pending";
+  try { localStorage.setItem(TODO_STATUS_FILTER_KEY, next); } catch {}
+}
+function readStoredTodoSort() {
+  try {
+    const stored = String(localStorage.getItem(TODO_SORT_KEY) || "time").trim();
+    return TODO_VALID_SORTS.has(stored) ? stored : "time";
+  } catch { return "time"; }
+}
+function persistTodoSort(sort = todoSort) {
+  const next = TODO_VALID_SORTS.has(sort) ? sort : "time";
+  try { localStorage.setItem(TODO_SORT_KEY, next); } catch {}
+}
+function readStoredTodoMode() {
+  try {
+    const stored = String(localStorage.getItem(TODO_MODE_KEY) || "list").trim();
+    return TODO_VALID_MODES.has(stored) ? stored : "list";
+  } catch { return "list"; }
+}
+function persistTodoMode(mode = todoMode) {
+  const next = TODO_VALID_MODES.has(mode) ? mode : "list";
+  try { localStorage.setItem(TODO_MODE_KEY, next); } catch {}
+}
+function readStoredTodoFlag(key) {
+  try { return localStorage.getItem(key) === "1"; }
+  catch { return false; }
+}
+function persistTodoFlag(key, value) {
+  try { localStorage.setItem(key, value ? "1" : "0"); } catch {}
+}
 function readStoredTodoTagFilter() {
   try { return String(localStorage.getItem(TODO_TAG_FILTER_KEY) || "").trim(); }
   catch { return ""; }
 }
-function isValidTodoTagFilter(tagId, scope = todoListScope) {
-  if (!tagId || tagId === "__untagged__") return true;
-  const labelScopeId = scope === "all" ? TODO_INBOX_ID : scope;
+function isValidTodoTagFilter(tagId) {
+  if (!tagId) return true;
+  if (tagId === "__untagged__") return false;
   return entries.some((entry) => (
     entry.kind === "todos"
     && entry.data?.entityType === "tag"
     && !entry.data?.trashedAt
-    && entry.data?.listId === labelScopeId
     && entry.id === tagId
   ));
 }
-function resolveTodoTagFilter(tagId, scope = todoListScope) {
-  return isValidTodoTagFilter(tagId, scope) ? tagId : "";
+function resolveTodoTagFilter(tagId) {
+  return isValidTodoTagFilter(tagId) ? tagId : "";
 }
 function persistTodoTagFilter(tagId = todoTagFilterId) {
   const next = String(tagId || "").trim();
   try { localStorage.setItem(TODO_TAG_FILTER_KEY, next); } catch {}
 }
 function syncStoredTodoListScopeAfterLoad() {
-  if (pendingStoredTodoListScope) {
-    if (isValidTodoListScope(pendingStoredTodoListScope)) {
-      todoListScope = pendingStoredTodoListScope;
-      pendingStoredTodoListScope = "";
-    } else if (!cloud || !session || lastCloudSyncAt > 0) {
-      pendingStoredTodoListScope = "";
-      todoListScope = "all";
-      persistTodoListScope("all");
-    }
-  } else if (!isValidTodoListScope(todoListScope)) {
-    todoListScope = "all";
-    persistTodoListScope("all");
-  }
+  pendingStoredTodoListScope = "";
+  todoListScope = "all";
   if (pendingStoredTodoTagFilterId) {
-    if (isValidTodoTagFilter(pendingStoredTodoTagFilterId, todoListScope)) {
+    if (isValidTodoTagFilter(pendingStoredTodoTagFilterId)) {
       todoTagFilterId = pendingStoredTodoTagFilterId;
       pendingStoredTodoTagFilterId = "";
-    } else if (!pendingStoredTodoListScope && (!cloud || !session || lastCloudSyncAt > 0)) {
+    } else if (!cloud || !session || lastCloudSyncAt > 0) {
       pendingStoredTodoTagFilterId = "";
       todoTagFilterId = "";
       persistTodoTagFilter("");
     }
-  } else if (!isValidTodoTagFilter(todoTagFilterId, todoListScope)) {
+  } else if (!isValidTodoTagFilter(todoTagFilterId)) {
     todoTagFilterId = "";
     persistTodoTagFilter("");
   }
@@ -1361,8 +1419,14 @@ function setView(view) {
     setActiveKbId(null);
     closeSpaceOverlay();
   }
+  if (currentView === "todos" && nextView !== "todos") {
+    todoMultiSelect = false;
+    todoSelectedIds.clear();
+  }
   currentView = nextView;
   document.body.classList.toggle("notes-view", currentView === "notes");
+  document.body.classList.toggle("todos-view", currentView === "todos");
+  updateTodoHeaderChrome();
   document.querySelectorAll(".nav-item").forEach((item) => item.classList.toggle("active", item.dataset.view === currentView));
   document.querySelector("#crumb-current").textContent = names[currentView];
   closeMobileSidebar();
@@ -1644,30 +1708,37 @@ function bindNoteCardEdit(cardEl) {
     });
   });
 }
+function copyPlainText(text) {
+  const value = String(text || "");
+  if (!value) return Promise.resolve(false);
+  return (async () => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(value);
+        return true;
+      }
+    } catch { /* fallback below */ }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = value;
+      ta.setAttribute("readonly", "");
+      ta.style.cssText = "position:fixed;left:-9999px;top:0;opacity:0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      return Boolean(ok);
+    } catch {
+      return false;
+    }
+  })();
+}
 async function copyNoteFullText(noteId) {
   const entry = entries.find((item) => item.id === noteId);
   if (!entry) return;
   const text = notePlainText(entry.content || "", Boolean(entry.data?.richText)) || String(entry.title || "");
   if (!text) { showToast("暂无可复制内容"); return; }
-  let copied = false;
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      copied = true;
-    }
-  } catch { /* fallback below */ }
-  if (!copied) {
-    try {
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      ta.setAttribute("readonly", "");
-      ta.style.cssText = "position:fixed;left:-9999px;top:0;opacity:0";
-      document.body.appendChild(ta);
-      ta.select();
-      copied = document.execCommand("copy");
-      ta.remove();
-    } catch { /* ignore */ }
-  }
+  const copied = await copyPlainText(text);
   showToast(copied ? "复制成功" : "复制失败，请手动复制");
 }
 function bindEntryCardEdit(button) {
@@ -1687,73 +1758,474 @@ function pageHeading(title, desc, kind = null) {
   const noteTrashCount = kind === "notes" ? trashedNotes().length : 0;
   return `<div class="page-heading"><div><span class="eyebrow">PERSONAL ARCHIVE</span><h1>${title}</h1><p>${desc}</p></div>${kind ? `<div class="heading-actions">${kind === "notes" ? `<button class="button quiet" data-note-trash>回收箱${noteTrashCount ? ` (${noteTrashCount})` : ""}</button><button class="button quiet" data-manage-tags>管理标签</button>` : `<button class="button primary" data-new="${kind}">＋ 新建记录</button>`}</div>` : ""}</div>`;
 }
+const TODO_PRIORITY_META = Object.freeze({
+  0: { label: "无优先级", short: "", color: "" },
+  1: { label: "低优先级", short: "低", color: "#5e856d" },
+  2: { label: "中优先级", short: "中", color: "#c88757" },
+  3: { label: "高优先级", short: "高", color: "#b84a39" }
+});
+const TODO_CHECK_SVG = `<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.1 8.3l3.1 3.1 6.7-6.8"/></svg>`;
+const TODO_DOTS_SVG = `<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><circle cx="6" cy="12" r="1.65"/><circle cx="12" cy="12" r="1.65"/><circle cx="18" cy="12" r="1.65"/></svg>`;
+const TODO_CALENDAR_SVG = `<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15.5" rx="3"/><path d="M16 3v4M8 3v4M3.5 10h17"/></svg>`;
+const TODO_CALENDAR_MINI_SVG = `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15.5" rx="3"/><path d="M16 3v4M8 3v4M3.5 10h17"/></svg>`;
+const TODO_SUBTASK_ICON_SVG = `<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="m8.5 12 2.4 2.4 4.8-5"/></svg>`;
+const TODO_TAG_ICON_SVG = `<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2.5 12.5V3h9.5l8.59 8.59a2 2 0 0 1 0 2.82z"/><circle cx="7.5" cy="7.5" r="1.2" fill="currentColor" stroke="none"/></svg>`;
+const TODO_FLAG_ICON_SVG = `<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 21V4"/><path d="M5 4h11l-2.2 4.5L16 13H5"/></svg>`;
+const TODO_FLAG_MINI_SVG = `<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 21V4"/><path d="M5 4h11l-2.2 4.5L16 13H5"/></svg>`;
+const TODO_SUBMIT_UP_SVG = `<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>`;
+const TODO_SUBMIT_CHECK_SVG = `<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>`;
+const TODO_TRASH_ICON_SVG = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16"/><path d="M9 7V4.5h6V7"/><path d="M6.5 7l1 12.5h9l1-12.5"/><path d="M10 11v5M14 11v5"/></svg>`;
+const TODO_MULTI_ICON_SVG = `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="m8.2 12 2.5 2.5 5.1-5.2"/></svg>`;
+const TODO_VIEW_LIST_SVG = `<svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" aria-hidden="true"><circle cx="4" cy="5.5" r="1" fill="currentColor" stroke="none"/><circle cx="4" cy="10" r="1" fill="currentColor" stroke="none"/><circle cx="4" cy="14.5" r="1" fill="currentColor" stroke="none"/><path d="M7.5 5.5h8.5M7.5 10h8.5M7.5 14.5h8.5"/></svg>`;
+const TODO_VIEW_BOARD_SVG = `<svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.8" y="3.5" width="4" height="13" rx="1.2"/><rect x="8" y="3.5" width="4" height="9" rx="1.2"/><rect x="13.2" y="3.5" width="4" height="11" rx="1.2"/></svg>`;
+const TODO_VIEW_CAL_SVG = `<svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.8" y="4.2" width="14.4" height="12.6" rx="2.2"/><path d="M6.5 2.6v3M13.5 2.6v3M2.8 8.2h14.4"/></svg>`;
+
 function todoTasks() { return entries.filter((entry) => entry.kind === "todos" && entry.data?.entityType === "task"); }
 function todoLists() { return entries.filter((entry) => entry.kind === "todos" && entry.data?.entityType === "list" && !entry.data?.trashedAt); }
-function todoLabels(listId = todoListScope === "all" ? TODO_INBOX_ID : todoListScope) { return entries.filter((entry) => entry.kind === "todos" && entry.data?.entityType === "tag" && entry.data?.listId === listId && !entry.data?.trashedAt).sort((a, b) => a.title.localeCompare(b.title, "zh-CN")); }
+function todoAllTags() {
+  return entries
+    .filter((entry) => entry.kind === "todos" && entry.data?.entityType === "tag" && !entry.data?.trashedAt && !entry.data?.mergedIntoTagId)
+    .sort((a, b) => {
+      const pinDiff = Number(Boolean(b.data?.pinned)) - Number(Boolean(a.data?.pinned));
+      if (pinDiff) return pinDiff;
+      return String(a.title || "").localeCompare(String(b.title || ""), "zh-CN");
+    });
+}
+function todoLabels() { return todoAllTags(); }
+function todoTagById(id) {
+  if (!id) return null;
+  return entries.find((entry) => entry.id === id && entry.kind === "todos" && entry.data?.entityType === "tag" && !entry.data?.trashedAt && !entry.data?.mergedIntoTagId) || null;
+}
 function todoDate(value) { if (!value) return null; const date = new Date(value); return Number.isNaN(date.getTime()) ? null : date; }
 function dateKey(date) { return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`; }
 function localDateTimeValue(value) { const date = todoDate(value); if (!date) return ""; return `${dateKey(date)}T${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`; }
 function todoListName(id) { return id === TODO_INBOX_ID ? "收集箱" : todoListNameCache.get(id) || entries.find((list) => list.id === id && list.data?.entityType === "list")?.title || "收集箱"; }
-function todoLabelName(id) { return todoLabelNameCache.get(id) || entries.find((tag) => tag.id === id && tag.data?.entityType === "tag")?.title || ""; }
-function todoDateLabel(value) { const date = todoDate(value); if (!date) return "未安排"; return new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }).format(date); }
-function todoDateClass(task) { const due = todoDate(task.data?.dueEnd || task.data?.dueStart); if (!due || task.data?.status === "completed") return ""; return due.getTime() < Date.now() ? " overdue" : ""; }
-function todoViewLabel(view) { return ({ all: "全部", active: "未完成", completed: "已完成", today: "今天", tomorrow: "明天", next7: "最近 7 天", overdue: "已过期", trash: "回收站" })[view] || "待办"; }
-function todoViewIcon(view) { return ({ all: "☷", active: "○", completed: "✓", today: "◷", tomorrow: "↗", next7: "▦", overdue: "!", trash: "⌫" })[view] || "☷"; }
-function todosForView() {
-  let tasks = todoTasks();
-  if (todoView === "trash") tasks = tasks.filter((task) => task.data?.trashedAt);
-  else {
-    tasks = tasks.filter((task) => !task.data?.trashedAt);
-    const today = new Date(); const todayKey = dateKey(today); const tomorrow = new Date(today); tomorrow.setDate(tomorrow.getDate() + 1); const tomorrowKey = dateKey(tomorrow); const afterWeek = new Date(today); afterWeek.setDate(afterWeek.getDate() + 7); const afterWeekKey = dateKey(afterWeek);
-    if (todoView === "active") tasks = tasks.filter((task) => task.data?.status !== "completed");
-    else if (todoView === "completed") tasks = tasks.filter((task) => task.data?.status === "completed");
-    else if (todoView === "today") tasks = tasks.filter((task) => task.data?.status !== "completed" && dateKey(todoDate(task.data?.dueStart || task.data?.dueEnd) || new Date(0)) === todayKey);
-    else if (todoView === "tomorrow") tasks = tasks.filter((task) => task.data?.status !== "completed" && dateKey(todoDate(task.data?.dueStart || task.data?.dueEnd) || new Date(0)) === tomorrowKey);
-    else if (todoView === "next7") tasks = tasks.filter((task) => { const due = todoDate(task.data?.dueStart || task.data?.dueEnd); return task.data?.status !== "completed" && due && dateKey(due) >= todayKey && dateKey(due) <= afterWeekKey; });
-    else if (todoView === "overdue") tasks = tasks.filter((task) => task.data?.status !== "completed" && todoDate(task.data?.dueEnd || task.data?.dueStart)?.getTime() < Date.now());
+function todoLabelName(id) { return todoLabelNameCache.get(id) || todoTagById(id)?.title || ""; }
+function todoTagName(id) { return todoLabelName(id); }
+function todoTaskTagIds(task) {
+  if (!task?.data) return [];
+  const raw = Array.isArray(task.data.tagIds)
+    ? task.data.tagIds
+    : (task.data.tagId ? [task.data.tagId] : []);
+  const seen = new Set();
+  const result = [];
+  raw.forEach((id) => {
+    const clean = String(id || "").trim();
+    if (!clean || seen.has(clean) || !todoLabelName(clean)) return;
+    seen.add(clean);
+    result.push(clean);
+  });
+  return result;
+}
+function todoTaskTagNames(task) {
+  return todoTaskTagIds(task).map((id) => todoLabelName(id)).filter(Boolean);
+}
+function todoDueValue(task) { return task?.data?.dueStart || task?.data?.dueEnd || ""; }
+function todoCompletedValue(task) { return task?.data?.completedAt || task?.updatedAt || task?.createdAt || ""; }
+function todoIsOverdue(task) {
+  if (!task || task.data?.status === "completed") return false;
+  const due = todoDate(todoDueValue(task));
+  if (!due) return false;
+  return due.getTime() < Date.now();
+}
+function todoDateLabel(value) {
+  const date = todoDate(value);
+  if (!date) return "未安排";
+  return new Intl.DateTimeFormat("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }).format(date);
+}
+function todoRelativeTimeLabel(value, { completed = false, withTimeIfNonMidnight = false } = {}) {
+  const d = todoDate(value);
+  if (!d) return "";
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const dayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const diffDays = Math.round((todayStart - dayStart) / 86400000);
+  const hhmm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  const hasTime = d.getHours() !== 0 || d.getMinutes() !== 0;
+  if (completed) {
+    if (diffDays === 0) return `今天 ${hhmm}`;
+    if (diffDays === 1) return `昨天 ${hhmm}`;
+    if (d.getFullYear() === now.getFullYear()) return `${d.getMonth() + 1}月${d.getDate()}日 ${hhmm}`;
+    return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
   }
-  if (todoListScope !== "all") tasks = tasks.filter((task) => (task.data?.listId || TODO_INBOX_ID) === todoListScope);
-  if (todoTagFilterId === "__untagged__") tasks = tasks.filter((task) => !task.data?.tagId);
-  else if (todoTagFilterId) tasks = tasks.filter((task) => task.data?.tagId === todoTagFilterId);
-  if (searchQuery) tasks = tasks.filter((task) => `${task.title} ${task.content} ${todoListName(task.data?.listId || TODO_INBOX_ID)}`.toLowerCase().includes(searchQuery.toLowerCase()));
-  return tasks.sort((a, b) => todoSort === "due" ? (todoDate(a.data?.dueStart || a.data?.dueEnd)?.getTime() || Infinity) - (todoDate(b.data?.dueStart || b.data?.dueEnd)?.getTime() || Infinity) : new Date(b.createdAt) - new Date(a.createdAt));
+  const timeSuffix = withTimeIfNonMidnight && hasTime ? ` ${hhmm}` : "";
+  if (diffDays === 0) return `今天 ${hhmm}`;
+  if (diffDays === 1) return `昨天${timeSuffix}`;
+  if (diffDays === -1) return `明天${timeSuffix}`;
+  if (d.getFullYear() === now.getFullYear()) return `${d.getMonth() + 1}月${d.getDate()}日${timeSuffix}`;
+  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日${timeSuffix}`;
+}
+function todoCompletedGroupMeta(value) {
+  const d = todoDate(value);
+  if (!d) return { key: "done:unknown", label: "较早完成", order: -1 };
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const dayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const diffDays = Math.round((todayStart - dayStart) / 86400000);
+  const key = `done:${dateKey(d)}`;
+  if (diffDays === 0) return { key, label: "今天完成", order: dayStart };
+  if (diffDays === 1) return { key, label: "昨天完成", order: dayStart };
+  if (d.getFullYear() === now.getFullYear()) return { key, label: `${d.getMonth() + 1}月${d.getDate()}日完成`, order: dayStart };
+  return { key, label: `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日完成`, order: dayStart };
+}
+function todoDateClass(task) { return todoIsOverdue(task) ? " overdue" : ""; }
+function todoStatusLabel(status) { return ({ pending: "待完成", completed: "已完成", all: "全部" })[status] || "待完成"; }
+function todoSortLabel(sort, status = todoStatusFilter) {
+  if (status === "completed") return ({ completedAt: "按完成时间", time: "按完成时间", created: "按创建时间", priority: "按优先级" })[sort] || "按完成时间";
+  return ({ time: "按时间", created: "按创建时间", priority: "按优先级", completedAt: "按时间" })[sort] || "按时间";
+}
+function todoModeIconSvg(mode) {
+  if (mode === "board") return TODO_VIEW_BOARD_SVG;
+  if (mode === "calendar") return TODO_VIEW_CAL_SVG;
+  return TODO_VIEW_LIST_SVG;
+}
+function todoViewLabel(view) { return ({ all: "全部", active: "未完成", completed: "已完成", today: "今天", tomorrow: "明天", next7: "最近 7 天", overdue: "已过期", trash: "回收站" })[view] || "待办"; }
+function trashedTodos() {
+  return todoTasks()
+    .filter((task) => Boolean(task.data?.trashedAt))
+    .sort((a, b) => new Date(b.data.trashedAt) - new Date(a.data.trashedAt));
+}
+function todoTagUsageCount(tagId) {
+  if (!tagId) return 0;
+  return todoTasks().filter((task) => !task.data?.trashedAt && todoTaskTagIds(task).includes(tagId)).length;
+}
+function migrateTodoEntries(list = entries) {
+  const now = new Date().toISOString();
+  const mutated = [];
+  const allTagsRaw = list.filter((entry) => entry.kind === "todos" && entry.data?.entityType === "tag" && !entry.data?.trashedAt && !entry.data?.mergedIntoTagId);
+  const canonicalByName = new Map();
+  const tagIdRemap = new Map();
+  const sortedTags = [...allTagsRaw].sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
+  sortedTags.forEach((tag) => {
+    const cleanTitle = String(tag.title || "").trim();
+    if (!cleanTitle) return;
+    const key = cleanTitle.toLocaleLowerCase();
+    const existing = canonicalByName.get(key);
+    if (!existing) {
+      canonicalByName.set(key, tag);
+      if (tag.data?.listId) {
+        const nextData = { ...tag.data };
+        delete nextData.listId;
+        tag.data = nextData;
+        tag.updatedAt = now;
+        mutated.push(tag);
+      }
+    } else {
+      tagIdRemap.set(tag.id, existing.id);
+      tag.data = { ...tag.data, mergedIntoTagId: existing.id, trashedAt: now };
+      tag.updatedAt = now;
+      mutated.push(tag);
+    }
+  });
+
+  const listIdToTagId = new Map();
+  const allListsRaw = list.filter((entry) => entry.kind === "todos" && entry.data?.entityType === "list" && !entry.data?.trashedAt);
+  allListsRaw.forEach((listEntry) => {
+    if (listEntry.data?.migratedAt) return;
+    const cleanTitle = String(listEntry.title || "").trim();
+    if (!cleanTitle || listEntry.id === TODO_INBOX_ID || cleanTitle === "收集箱") {
+      listEntry.data = { ...listEntry.data, migratedAt: now };
+      listEntry.updatedAt = now;
+      mutated.push(listEntry);
+      return;
+    }
+    const key = cleanTitle.toLocaleLowerCase();
+    let targetTag = canonicalByName.get(key);
+    if (!targetTag) {
+      targetTag = {
+        id: crypto.randomUUID(),
+        kind: "todos",
+        title: cleanTitle.slice(0, 40),
+        content: "",
+        tags: [],
+        data: { entityType: "tag", pinned: false },
+        createdAt: listEntry.createdAt || now,
+        updatedAt: now
+      };
+      list.push(targetTag);
+      canonicalByName.set(key, targetTag);
+      mutated.push(targetTag);
+    }
+    listIdToTagId.set(listEntry.id, targetTag.id);
+    listEntry.data = { ...listEntry.data, migratedToTagId: targetTag.id, migratedAt: now };
+    listEntry.updatedAt = now;
+    mutated.push(listEntry);
+  });
+
+  const validTagMap = new Map([...canonicalByName.values()].map((tag) => [tag.id, tag]));
+  list.filter((entry) => entry.kind === "todos" && entry.data?.entityType === "task").forEach((task) => {
+    const prevData = task.data || {};
+    const rawTagIds = Array.isArray(prevData.tagIds) ? [...prevData.tagIds] : [];
+    if (prevData.tagId) rawTagIds.push(prevData.tagId);
+    if (!prevData.listMigratedAt && prevData.listId && listIdToTagId.has(prevData.listId)) {
+      rawTagIds.push(listIdToTagId.get(prevData.listId));
+    }
+    const seen = new Set();
+    const nextTagIds = [];
+    rawTagIds.forEach((rawId) => {
+      const mapped = tagIdRemap.get(rawId) || rawId;
+      const clean = String(mapped || "").trim();
+      if (!clean || seen.has(clean) || !validTagMap.has(clean)) return;
+      seen.add(clean);
+      nextTagIds.push(clean);
+    });
+    const nextTags = [...new Set(nextTagIds.map((id) => validTagMap.get(id)?.title).filter(Boolean))];
+    const nextPriority = [0, 1, 2, 3].includes(Number(prevData.priority)) ? Number(prevData.priority) : 0;
+    const isCompleted = prevData.status === "completed";
+    const nextCompletedAt = isCompleted ? (prevData.completedAt || task.updatedAt || task.createdAt || now) : "";
+    const prevTagIdsJson = JSON.stringify(Array.isArray(prevData.tagIds) ? prevData.tagIds : null);
+    const prevTagsJson = JSON.stringify(Array.isArray(task.tags) ? task.tags : []);
+    const needsUpdate = (
+      prevTagIdsJson !== JSON.stringify(nextTagIds)
+      || prevTagsJson !== JSON.stringify(nextTags)
+      || Number(prevData.priority ?? -1) !== nextPriority
+      || (isCompleted && !prevData.completedAt)
+      || (!prevData.listMigratedAt)
+      || (prevData.tagId || "") !== (nextTagIds[0] || "")
+    );
+    if (needsUpdate) {
+      task.tags = nextTags;
+      task.data = {
+        ...prevData,
+        entityType: "task",
+        tagIds: nextTagIds,
+        tagId: nextTagIds[0] || "",
+        priority: nextPriority,
+        completedAt: nextCompletedAt,
+        listMigratedAt: prevData.listMigratedAt || now
+      };
+      task.updatedAt = now;
+      mutated.push(task);
+    }
+  });
+  return { changed: mutated.length > 0, mutated };
+}
+function purgeExpiredTrashedTodos() {
+  const cutoff = Date.now() - TODO_TRASH_RETENTION_MS;
+  const expired = todoTasks().filter((task) => {
+    if (!task.data?.trashedAt) return false;
+    const ts = new Date(task.data.trashedAt).getTime();
+    return Number.isFinite(ts) && ts <= cutoff;
+  });
+  if (!expired.length) return 0;
+  const expiredIds = new Set(expired.map((item) => item.id));
+  expiredIds.forEach((id) => {
+    clearPendingSync(id);
+    todoTrashSelectedIds.delete(id);
+    todoSelectedIds.delete(id);
+  });
+  entries = entries.filter((item) => !expiredIds.has(item.id));
+  persistLocal();
+  if (cloud && session) {
+    expiredIds.forEach((id) => { void deleteRemote(id); });
+  }
+  return expiredIds.size;
+}
+function todosScopedByTagAndSearch() {
+  const q = searchQuery.trim().toLowerCase();
+  return todoTasks().filter((task) => {
+    if (task.data?.trashedAt) return false;
+    if (todoTagFilterId && !todoTaskTagIds(task).includes(todoTagFilterId)) return false;
+    if (q) {
+      const subText = (Array.isArray(task.data?.subtasks) ? task.data.subtasks : []).map((s) => s.title || "").join(" ");
+      const tagText = todoTaskTagNames(task).join(" ");
+      const hay = `${task.title || ""} ${task.content || ""} ${tagText} ${subText}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+function sortTodoTasks(tasks, { completedMode = false } = {}) {
+  const arr = [...tasks];
+  if (completedMode) {
+    if (todoSort === "created") return arr.sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+    if (todoSort === "priority") return arr.sort((a, b) => (Number(b.data?.priority || 0) - Number(a.data?.priority || 0)) || (new Date(todoCompletedValue(b)) - new Date(todoCompletedValue(a))));
+    return arr.sort((a, b) => new Date(todoCompletedValue(b) || 0) - new Date(todoCompletedValue(a) || 0));
+  }
+  if (todoSort === "created") return arr.sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+  if (todoSort === "priority") {
+    return arr.sort((a, b) => {
+      const pDiff = Number(b.data?.priority || 0) - Number(a.data?.priority || 0);
+      if (pDiff) return pDiff;
+      const aDue = todoDate(todoDueValue(a))?.getTime() ?? Infinity;
+      const bDue = todoDate(todoDueValue(b))?.getTime() ?? Infinity;
+      if (aDue !== bDue) return aDue - bDue;
+      return new Date(b.createdAt || 0) - new Date(a.createdAt || 0);
+    });
+  }
+  return arr.sort((a, b) => {
+    const aDue = todoDate(todoDueValue(a))?.getTime() ?? Infinity;
+    const bDue = todoDate(todoDueValue(b))?.getTime() ?? Infinity;
+    if (aDue !== bDue) return aDue - bDue;
+    const pDiff = Number(b.data?.priority || 0) - Number(a.data?.priority || 0);
+    if (pDiff) return pDiff;
+    return new Date(b.createdAt || 0) - new Date(a.createdAt || 0);
+  });
+}
+function todoStatusCounts() {
+  const scoped = todosScopedByTagAndSearch();
+  const pending = scoped.filter((task) => task.data?.status !== "completed").length;
+  const completed = scoped.length - pending;
+  return { pending, completed, all: scoped.length };
+}
+function todosForView() {
+  const scoped = todosScopedByTagAndSearch();
+  if (todoStatusFilter === "pending") return sortTodoTasks(scoped.filter((t) => t.data?.status !== "completed"));
+  if (todoStatusFilter === "completed") return sortTodoTasks(scoped.filter((t) => t.data?.status === "completed"), { completedMode: true });
+  return [
+    ...sortTodoTasks(scoped.filter((t) => t.data?.status !== "completed")),
+    ...sortTodoTasks(scoped.filter((t) => t.data?.status === "completed"), { completedMode: true })
+  ];
+}
+function groupPendingTodos(tasks) {
+  const now = new Date();
+  const todayKeyStr = dateKey(now);
+  const buckets = {
+    overdue: { key: "overdue", label: "已过期", cls: "is-overdue", items: [] },
+    today: { key: "today", label: "今天", cls: "is-today", items: [] },
+    upcoming: { key: "upcoming", label: "即将到来", cls: "is-upcoming", items: [] },
+    nodate: { key: "nodate", label: "无日期", cls: "is-nodate", items: [] }
+  };
+  sortTodoTasks(tasks).forEach((task) => {
+    const due = todoDate(todoDueValue(task));
+    if (!due) buckets.nodate.items.push(task);
+    else if (due.getTime() < Date.now()) buckets.overdue.items.push(task);
+    else if (dateKey(due) === todayKeyStr) buckets.today.items.push(task);
+    else buckets.upcoming.items.push(task);
+  });
+  return [buckets.overdue, buckets.today, buckets.upcoming, buckets.nodate].filter((g) => g.items.length > 0);
+}
+function groupCompletedTodos(tasks) {
+  const map = new Map();
+  sortTodoTasks(tasks, { completedMode: true }).forEach((task) => {
+    const meta = todoCompletedGroupMeta(todoCompletedValue(task));
+    let bucket = map.get(meta.key);
+    if (!bucket) {
+      bucket = { key: meta.key, label: meta.label, cls: "is-completed-group", order: meta.order, items: [] };
+      map.set(meta.key, bucket);
+    }
+    bucket.items.push(task);
+  });
+  return [...map.values()].sort((a, b) => b.order - a.order);
 }
 function todoTaskCard(task, { draggable = false } = {}) {
   const subtasks = Array.isArray(task.data?.subtasks) ? task.data.subtasks : [];
-  const checked = subtasks.filter((item) => item.completed).length;
-  const due = task.data?.dueEnd || task.data?.dueStart;
-  return `<article class="todo-task${task.data?.status === "completed" ? " is-complete" : ""}${task.data?.trashedAt ? " is-trashed" : ""}" data-todo-task-id="${esc(task.id)}" ${draggable ? `draggable="true" data-todo-drag="${esc(task.id)}"` : ""}>
-    ${!task.data?.trashedAt ? `<button class="todo-check" data-todo-complete="${esc(task.id)}" aria-label="${task.data?.status === "completed" ? "标为未完成" : "完成任务"}">${task.data?.status === "completed" ? "✓" : ""}</button>` : ""}
-    <div class="todo-task-body"><strong>${esc(task.title)}</strong>${task.content ? `<p>${esc(task.content)}</p>` : ""}<div class="todo-task-meta"><span class="todo-task-list-name">${esc(todoListName(task.data?.listId || TODO_INBOX_ID))}</span>${task.data?.tagId && todoLabelName(task.data.tagId) ? `<span class="todo-task-tag">${esc(todoLabelName(task.data.tagId))}</span>` : ""}${due ? `<time class="${todoDateClass(task)}">◷ ${todoDateLabel(due)}</time>` : ""}</div>${subtasks.length && !task.data?.trashedAt ? `<div class="todo-subtasks">${subtasks.map((item, index) => `<button class="todo-subtask${item.completed ? " is-complete" : ""}" data-todo-subtask="${esc(task.id)}" data-subtask-index="${index}"><i>${item.completed ? "✓" : ""}</i>${esc(item.title)}</button>`).join("")}</div>` : ""}</div>
-    <div class="todo-task-actions">${task.data?.trashedAt ? `<button class="todo-icon-button" data-todo-restore="${esc(task.id)}" title="恢复">↶</button><button class="todo-icon-button danger" data-todo-purge="${esc(task.id)}" title="永久删除">×</button>` : `<button class="todo-icon-button" data-todo-edit="${esc(task.id)}" title="编辑">✎</button><button class="todo-icon-button danger" data-todo-trash="${esc(task.id)}" title="快速删除，移入回收站">⌫</button>`}</div>
-  </article>`;
+  const isComplete = task.data?.status === "completed";
+  const isSelected = todoMultiSelect && todoSelectedIds.has(task.id);
+  const priority = Number(task.data?.priority || 0);
+  const due = todoDueValue(task);
+  const isOverdue = todoIsOverdue(task);
+  const visibleTagNames = todoTaskTagIds(task)
+    .filter((id) => !todoTagFilterId || id !== todoTagFilterId)
+    .map((id) => todoLabelName(id))
+    .filter(Boolean);
+  const timeText = isComplete
+    ? todoRelativeTimeLabel(todoCompletedValue(task), { completed: true })
+    : (due ? todoRelativeTimeLabel(due, { completed: false }) : "");
+  const hasMeta = visibleTagNames.length > 0 || Boolean(timeText);
+  const noteText = String(task.content || "").replace(/\s+/g, " ").trim();
+  const subtasksHtml = subtasks.length && !task.data?.trashedAt
+    ? `<div class="todo-subtasks">${subtasks.map((item, index) => `<button type="button" class="todo-subtask${item.completed ? " is-complete" : ""}" data-todo-subtask="${esc(task.id)}" data-subtask-index="${index}" aria-pressed="${Boolean(item.completed)}"><i class="todo-subtask-check">${TODO_CHECK_SVG}</i><span>${esc(item.title)}</span></button>`).join("")}</div>`
+    : "";
+  const metaHtml = hasMeta
+    ? `<div class="todo-task-meta">${visibleTagNames.map((name) => `<span class="todo-task-tag"># ${esc(name)}</span>`).join("")}${timeText ? `<time class="${isOverdue ? "overdue" : ""}">${esc(timeText)}</time>` : ""}</div>`
+    : "";
+  return `<div class="todo-task-wrap" data-todo-wrap="${esc(task.id)}"><article class="todo-task${isComplete ? " is-complete" : ""}${isSelected ? " is-selected" : ""}${priority > 0 ? ` has-priority p-${priority}` : ""}" data-todo-task-id="${esc(task.id)}" ${draggable && !todoMultiSelect ? `draggable="true" data-todo-drag="${esc(task.id)}"` : ""}>
+    <button type="button" class="todo-select-box${isSelected ? " is-checked" : ""}" data-todo-select-toggle="${esc(task.id)}" aria-label="${isSelected ? "取消选中" : "选中任务"}" tabindex="-1">${TODO_CHECK_SVG}</button>
+    <button type="button" class="todo-check" data-todo-complete="${esc(task.id)}" aria-label="${isComplete ? "标为待完成" : "完成任务"}" aria-pressed="${isComplete}">${TODO_CHECK_SVG}</button>
+    <div class="todo-task-body">
+      <strong>${esc(task.title)}</strong>
+      ${noteText ? `<p class="todo-task-note">${esc(noteText)}</p>` : ""}
+      ${subtasksHtml}
+      ${metaHtml}
+    </div>
+    <button type="button" class="todo-card-menu-btn" data-todo-card-menu="${esc(task.id)}" aria-label="任务操作" aria-expanded="false" aria-haspopup="menu">${TODO_DOTS_SVG}</button>
+  </article></div>`;
+}
+function todoGroupedListMarkup(scopedTasks) {
+  const pendingTasks = scopedTasks.filter((t) => t.data?.status !== "completed");
+  const completedTasks = scopedTasks.filter((t) => t.data?.status === "completed");
+  let groups = [];
+  if (todoStatusFilter === "pending") groups = groupPendingTodos(pendingTasks);
+  else if (todoStatusFilter === "completed") groups = groupCompletedTodos(completedTasks);
+  else groups = [...groupPendingTodos(pendingTasks), ...groupCompletedTodos(completedTasks)];
+  if (!groups.length) {
+    if (searchQuery) return `<div class="todo-empty">没有找到相关待办。</div>`;
+    if (todoStatusFilter === "completed") return `<div class="todo-empty">暂时没有已完成的待办。</div>`;
+    if (todoTagFilterId) return `<div class="todo-empty">「# ${esc(todoTagName(todoTagFilterId))}」下暂无待完成事项。</div>`;
+    return `<div class="todo-empty">还没有待办，点击右上角 ＋ 记下要做的事吧。</div>`;
+  }
+  return groups.map((group) => `<section class="todo-group ${group.cls}" data-todo-group="${esc(group.key)}"><h3 class="todo-group-title">${esc(group.label)}</h3><div class="todo-group-items">${group.items.map((task) => todoTaskCard(task)).join("")}</div></section>`).join("");
 }
 function todoWeekMarkup(tasks) {
   const base = new Date(); base.setHours(0, 0, 0, 0); base.setDate(base.getDate() - ((base.getDay() + 6) % 7) + todoWeekOffset * 7);
-  const days = Array.from({ length: 7 }, (_, index) => { const date = new Date(base); date.setDate(base.getDate() + index); const key = dateKey(date); return `<div class="todo-calendar-day" data-todo-drop-date="${key}"><div class="todo-calendar-date">${["一", "二", "三", "四", "五", "六", "日"][index]}<b>${date.getMonth() + 1}/${date.getDate()}</b></div>${tasks.filter((task) => { const due = todoDate(task.data?.dueStart || task.data?.dueEnd); return due && dateKey(due) === key; }).map((task) => todoTaskCard(task, { draggable: true })).join("")}</div>`; }).join("");
-  return `<div class="todo-calendar-toolbar"><button class="button quiet" data-todo-week="-1">← 上周</button><strong>${base.getFullYear()}年 ${base.getMonth() + 1}月</strong><button class="button quiet" data-todo-week="1">下周 →</button></div><div class="todo-calendar">${days}</div><p class="todo-hint">拖动任务到日期上即可调整截止日期。</p>`;
+  const days = Array.from({ length: 7 }, (_, index) => {
+    const date = new Date(base); date.setDate(base.getDate() + index); const key = dateKey(date);
+    return `<div class="todo-calendar-day" data-todo-drop-date="${key}"><div class="todo-calendar-date">${["一", "二", "三", "四", "五", "六", "日"][index]}<b>${date.getMonth() + 1}/${date.getDate()}</b></div>${tasks.filter((task) => { const due = todoDate(todoDueValue(task)); return due && dateKey(due) === key; }).map((task) => todoTaskCard(task, { draggable: true })).join("")}</div>`;
+  }).join("");
+  return `<div class="todo-calendar-toolbar"><button type="button" class="button quiet" data-todo-week="-1">← 上周</button><strong>${base.getFullYear()}年 ${base.getMonth() + 1}月</strong><button type="button" class="button quiet" data-todo-week="1">下周 →</button></div><div class="todo-calendar">${days}</div><p class="todo-hint">拖动任务到日期上即可调整截止日期。</p>`;
+}
+function renderTodoMainContentMarkup() {
+  const scoped = todosScopedByTagAndSearch();
+  const tasks = todosForView();
+  if (todoMode === "calendar") return todoWeekMarkup(tasks);
+  if (todoMode === "board") {
+    return `<div class="todo-kanban">${[["pending", "待处理"], ["in_progress", "进行中"], ["completed", "已完成"]].map(([status, label]) => {
+      const colTasks = scoped.filter((task) => (task.data?.status || "pending") === status);
+      return `<section class="todo-kanban-column" data-todo-drop-status="${status}"><h4>${label}<small>${colTasks.length}</small></h4>${sortTodoTasks(colTasks, { completedMode: status === "completed" }).map((task) => todoTaskCard(task, { draggable: true })).join("") || `<div class="todo-drop-empty">拖放任务至此</div>`}</section>`;
+    }).join("")}</div>`;
+  }
+  return `<div class="todo-groups">${todoGroupedListMarkup(scoped)}</div>`;
+}
+function renderTodoTagBarInner() {
+  const tags = todoAllTags();
+  return `<button type="button" class="todo-tag-pill${!todoTagFilterId ? " active" : ""}" data-todo-tag-pill="" aria-pressed="${!todoTagFilterId}">全部</button>${tags.map((tag) => `<button type="button" class="todo-tag-pill${todoTagFilterId === tag.id ? " active" : ""}" data-todo-tag-pill="${esc(tag.id)}" aria-pressed="${todoTagFilterId === tag.id}"># ${esc(tag.title)}</button>`).join("")}`;
+}
+function renderTodoFilterBarInner() {
+  const isNonDefaultStatus = todoStatusFilter !== "pending";
+  return `<button type="button" class="todo-status-trigger${isNonDefaultStatus ? " is-non-default" : ""}" data-todo-status-toggle aria-haspopup="menu" aria-expanded="false"><span>${esc(todoStatusLabel(todoStatusFilter))}</span><svg class="todo-inline-caret" viewBox="0 0 12 12" width="10" height="10" fill="currentColor" aria-hidden="true"><path d="M2.4 4.2L6 8l3.6-3.8z"/></svg></button>
+    <div class="todo-filter-right">
+      <button type="button" class="todo-sort-trigger" data-todo-sort-toggle aria-haspopup="menu" aria-expanded="false"><span>${esc(todoSortLabel(todoSort, todoStatusFilter))}</span><svg class="todo-inline-caret" viewBox="0 0 12 12" width="10" height="10" fill="currentColor" aria-hidden="true"><path d="M2.4 4.2L6 8l3.6-3.8z"/></svg></button>
+      <button type="button" class="todo-mode-btn" data-todo-mode-toggle aria-label="切换视图" aria-haspopup="menu" aria-expanded="false" title="切换视图">${todoModeIconSvg(todoMode)}</button>
+    </div>`;
 }
 function renderTodoBoard() {
-  todoListNameCache = new Map(todoLists().map((list) => [list.id, list.title]));
   todoLabelNameCache = new Map(entries.filter((entry) => entry.kind === "todos" && entry.data?.entityType === "tag").map((tag) => [tag.id, tag.title]));
-  const allTasks = todoTasks().filter((task) => !task.data?.trashedAt && (todoListScope === "all" || (task.data?.listId || TODO_INBOX_ID) === todoListScope)); const done = allTasks.filter((task) => task.data?.status === "completed").length;
-  const tasks = todosForView();
-  const views = ["all", "active", "completed", "today", "tomorrow", "next7", "overdue", "trash"];
-  const lists = [{ id: "all", title: "全部清单" }, { id: TODO_INBOX_ID, title: "收集箱" }, ...todoLists()];
-  const labelScopeId = todoListScope === "all" ? TODO_INBOX_ID : todoListScope;
-  const listOptions = lists.map((list) => `<option value="${esc(list.id)}"${todoListScope === list.id ? " selected" : ""}>${esc(list.title)}</option>`).join("");
-  const selectedList = entries.find((entry) => entry.id === todoListScope && entry.data?.entityType === "list");
-  const labels = todoLabels();
-  const activeCount = allTasks.filter((task) => task.data?.status !== "completed").length;
-  const tagNav = labels.map((tag) => `<div class="todo-tag-nav-item"><button class="todo-filter${todoTagFilterId === tag.id ? " active" : ""}" data-todo-tag="${esc(tag.id)}"><span>•</span>${esc(tag.title)}</button><button class="todo-list-edit" data-todo-label-edit="${esc(tag.id)}" title="编辑标签">···</button></div>`).join("");
-  const untaggedButton = `<button class="todo-filter${todoTagFilterId === "__untagged__" ? " active" : ""}" data-todo-tag="__untagged__"><span>○</span>未标记</button>`;
-  const activeTagLabel = todoTagFilterId === "__untagged__" ? "未标记" : todoTagFilterId ? todoLabelName(todoTagFilterId) : "";
-  const viewMenuMarkup = `<div class="todo-view-menu-wrap"><button type="button" class="todo-view-trigger${todoTagFilterId ? " has-tag" : ""}" data-todo-view-menu-toggle aria-expanded="false" aria-haspopup="menu"><span class="todo-view-trigger-icon">${todoViewIcon(todoView)}</span><strong>${esc(todoViewLabel(todoView))}${activeTagLabel ? ` · ${esc(activeTagLabel)}` : ""}</strong><span class="todo-view-trigger-caret">▾</span></button><div class="todo-view-menu" id="todo-view-menu" role="menu" hidden><div class="todo-view-menu-section">${views.map((view) => `<button type="button" class="todo-view-menu-item${todoView === view ? " active" : ""}" data-todo-view="${view}" role="menuitem"><span>${todoViewIcon(view)}</span><b>${todoViewLabel(view)}</b><small>${view === "all" ? activeCount : view === "completed" ? done : ""}</small></button>`).join("")}</div><div class="todo-view-menu-divider"></div><div class="todo-view-menu-section"><button type="button" class="todo-view-menu-item${todoTagFilterId === "__untagged__" ? " active" : ""}" data-todo-tag="__untagged__" role="menuitem"><span>○</span><b>未标记</b></button>${labels.map((tag) => `<div class="todo-view-menu-tag-row"><button type="button" class="todo-view-menu-item${todoTagFilterId === tag.id ? " active" : ""}" data-todo-tag="${esc(tag.id)}" role="menuitem"><span>•</span><b>${esc(tag.title)}</b></button><button type="button" class="todo-list-edit" data-todo-label-edit="${esc(tag.id)}" title="编辑标签">···</button></div>`).join("")}<button type="button" class="todo-view-menu-item todo-view-menu-add-tag" data-todo-label-add role="menuitem"><span>＋</span><b>新建标签</b></button></div></div></div>`;
-  const content = todoView === "trash" && !tasks.length ? `<div class="todo-empty">回收站是空的。</div>` : todoMode === "calendar" && todoView !== "trash" ? todoWeekMarkup(tasks) : todoMode === "board" && todoView !== "trash" ? `<div class="todo-kanban">${[["pending", "待处理"], ["in_progress", "进行中"], ["completed", "已完成"]].map(([status, label]) => `<section class="todo-kanban-column" data-todo-drop-status="${status}"><h4>${label}<small>${tasks.filter((task) => (task.data?.status || "pending") === status).length}</small></h4>${tasks.filter((task) => (task.data?.status || "pending") === status).map((task) => todoTaskCard(task, { draggable: true })).join("") || `<div class="todo-drop-empty">拖放任务至此</div>`}</section>`).join("")}</div>` : tasks.length ? `<div class="todo-task-list">${tasks.map((task) => todoTaskCard(task, { draggable: todoMode !== "list" && todoView !== "trash" })).join("")}</div>` : `<div class="todo-empty">${todoView === "all" ? "还没有任务，先记下要做的事吧。" : `“${esc(todoViewLabel(todoView))}”里暂时没有任务。`}</div>`;
-  return `<section class="todo-section todo-page-section" id="todo"><div class="section-line todo-section-heading"><div class="todo-list-title"><select aria-label="切换清单" data-todo-list-scope>${listOptions}</select><small>${allTasks.length} 个任务 · ${done} 个已完成</small></div><div class="todo-heading-actions"><button class="button quiet" data-todo-list-add>＋ 新建清单</button>${selectedList ? `<button class="todo-icon-button" data-todo-list-edit="${esc(selectedList.id)}" title="修改清单">···</button>` : ""}<button class="button primary" data-todo-add>＋ 新建任务</button></div></div>
+  if (todoTagFilterId && !todoTagById(todoTagFilterId)) {
+    todoTagFilterId = "";
+    persistTodoTagFilter("");
+  }
+  const counts = todoStatusCounts();
+  const trashCount = trashedTodos().length;
+  const isMobileSelect = todoMultiSelect;
+  const selectedCount = todoSelectedIds.size;
+  const visibleTasks = todosForView();
+  const allVisibleSelected = visibleTasks.length > 0 && visibleTasks.every((t) => todoSelectedIds.has(t.id));
+  return `<section class="todo-section todo-page-section${isMobileSelect ? " is-multiselect" : ""}" id="todo">
+    <div class="todo-desktop-head">
+      <div class="todo-desktop-title"><strong>${todoTagFilterId ? `# ${esc(todoTagName(todoTagFilterId))}` : "全部待办"}</strong><small>${counts.pending} 项待完成 · ${counts.completed} 项已完成</small></div>
+      <div class="todo-desktop-actions">
+        <button type="button" class="button quiet" data-todo-trash-open>回收箱${trashCount ? ` (${trashCount})` : ""}</button>
+        <button type="button" class="button quiet" data-todo-tag-manage>标签管理</button>
+        <button type="button" class="button primary" data-todo-add>＋ 新建任务</button>
+      </div>
+    </div>
     <form class="todo-quick-form" id="todo-quick-form"><input name="quick" autocomplete="off" placeholder="快速记录，例如：明天下午3点开会" aria-label="快速创建任务"><button class="button primary" type="submit">添加</button></form>
-    <div class="todo-workspace"><aside class="todo-sidebar"><div class="todo-nav-group">${views.map((view) => `<button class="todo-filter${todoView === view ? " active" : ""}" data-todo-view="${view}"><span>${todoViewIcon(view)}</span>${todoViewLabel(view)}<small>${view === "all" ? activeCount : view === "completed" ? done : ""}</small></button>`).join("")}${untaggedButton}</div>${tagNav ? `<div class="todo-tag-nav">${tagNav}</div>` : ""}</aside>
-      <div class="todo-main"><div class="todo-toolbar">${viewMenuMarkup}<div><label class="todo-sort">排序 <select data-todo-sort><option value="created"${todoSort === "created" ? " selected" : ""}>创建时间</option><option value="due"${todoSort === "due" ? " selected" : ""}>截止时间</option></select></label><div class="todo-mode-switch"><button data-todo-mode="list" class="${todoMode === "list" ? "active" : ""}" title="列表">☷</button><button data-todo-mode="calendar" class="${todoMode === "calendar" ? "active" : ""}" title="日历">▦</button><button data-todo-mode="board" class="${todoMode === "board" ? "active" : ""}" title="看板">▤</button></div></div></div>${content}</div></div></section>`;
+    <div class="todo-tag-bar-collapse${todoHideTagBar ? " is-collapsed" : ""}" id="todo-tag-bar-collapse"><div class="todo-tag-bar-collapse-inner"><div class="todo-tag-filter-bar" id="todo-tag-filter-bar" role="tablist" aria-label="按标签筛选待办">${renderTodoTagBarInner()}</div></div></div>
+    <div class="todo-filter-bar-collapse${todoHideFilterBar ? " is-collapsed" : ""}" id="todo-filter-bar-collapse"><div class="todo-filter-bar-collapse-inner"><div class="todo-filter-bar" id="todo-filter-bar">${renderTodoFilterBarInner()}</div></div></div>
+    <div class="todo-select-bar" id="todo-select-bar" ${isMobileSelect ? "" : "hidden"}>
+      <span class="todo-select-bar-count" id="todo-select-bar-count">已选 ${selectedCount} 项</span>
+      <div class="todo-select-bar-actions">
+        <button type="button" class="todo-select-link is-green" data-todo-select-all>${allVisibleSelected ? "取消全选" : "全选"}</button>
+        <button type="button" class="todo-select-link" data-todo-select-done>完成</button>
+      </div>
+    </div>
+    <div class="todo-main-content" id="todo-main-content">${renderTodoMainContentMarkup()}</div>
+    <div class="todo-batch-bar" id="todo-batch-bar" ${isMobileSelect ? "" : "hidden"}>
+      <button type="button" class="todo-batch-btn is-complete" data-todo-batch-complete ${selectedCount ? "" : "disabled"}>标记完成 (${selectedCount})</button>
+      <button type="button" class="todo-batch-btn is-trash" data-todo-batch-trash ${selectedCount ? "" : "disabled"}>移入回收箱 (${selectedCount})</button>
+    </div>
+  </section>`;
 }
 function parseTodoQuickText(raw) {
   let title = String(raw || "").trim(); if (!title) return { title: "", dueStart: "" };
@@ -1763,64 +2235,189 @@ function parseTodoQuickText(raw) {
   let dueStart = ""; if (offset !== null || hour !== null) { const date = new Date(); date.setSeconds(0, 0); date.setDate(date.getDate() + (offset ?? 0)); date.setHours(hour ?? 9, minute, 0, 0); dueStart = date.toISOString(); }
   return { title: title.replace(/[，,。\s]+$/g, "").replace(/^[，,。\s]+/g, "").trim() || String(raw).trim(), dueStart };
 }
-function renderTodoMobileTagOptions(listId, selectedTagId) {
-  const tagChoices = todoLabels(listId);
-  return `<button type="button" class="tag-choice${!selectedTagId ? " selected" : ""}" data-todo-pick-tag="">无标签</button>${tagChoices.map((tag) => `<button type="button" class="tag-choice${selectedTagId === tag.id ? " selected" : ""}" data-todo-pick-tag="${esc(tag.id)}">${esc(tag.title)}</button>`).join("")}<span class="todo-mobile-tag-add"><input type="text" maxlength="40" placeholder="＋ 新建标签" data-todo-quick-tag-input aria-label="新建标签" /><button type="button" class="button quiet" data-todo-quick-tag-add>添加</button></span>`;
+function formatTodoSheetDueChip(iso) {
+  if (!iso) return "";
+  return todoRelativeTimeLabel(iso, { completed: false, withTimeIfNonMidnight: true }) || todoDateLabel(iso);
+}
+function findOrCreateGlobalTodoTag(rawTitle) {
+  const title = String(rawTitle || "").trim().slice(0, 40);
+  if (!title) return { entry: null, created: false };
+  const existing = todoAllTags().find((tag) => String(tag.title || "").trim().toLocaleLowerCase() === title.toLocaleLowerCase());
+  if (existing) return { entry: existing, created: false };
+  const now = new Date().toISOString();
+  const entry = {
+    id: crypto.randomUUID(),
+    kind: "todos",
+    title,
+    content: "",
+    tags: [],
+    data: { entityType: "tag", pinned: false },
+    createdAt: now,
+    updatedAt: now
+  };
+  void saveTodoEntry(entry, { renderBoard: false });
+  return { entry, created: true };
+}
+function syncTodoTagChipsDom(container) {
+  if (!container || !todoDialogDraft) return;
+  const dueChip = container.querySelector("[data-todo-draft-due-chip]");
+  const dueText = container.querySelector("[data-todo-draft-due-text]");
+  if (dueChip && dueText) {
+    const label = formatTodoSheetDueChip(todoDialogDraft.dueStart);
+    dueText.textContent = label;
+    dueChip.hidden = !label;
+  }
+  const prioChip = container.querySelector("[data-todo-draft-prio-chip]");
+  const prioText = container.querySelector("[data-todo-draft-prio-text]");
+  if (prioChip && prioText) {
+    const p = Number(todoDialogDraft.priority || 0);
+    const meta = TODO_PRIORITY_META[p] || TODO_PRIORITY_META[0];
+    prioChip.hidden = p === 0;
+    prioChip.dataset.priority = String(p);
+    prioText.textContent = meta.label;
+  }
+  const dateToolBtn = container.querySelector("[data-todo-tool='date']");
+  if (dateToolBtn) dateToolBtn.classList.toggle("is-active", Boolean(todoDialogDraft.dueStart));
+  const prioToolBtn = container.querySelector("[data-todo-tool='priority']");
+  if (prioToolBtn) prioToolBtn.classList.toggle("is-active", Number(todoDialogDraft.priority || 0) > 0);
+  const tagToolBtn = container.querySelector("[data-todo-tool='tag']");
+  if (tagToolBtn) tagToolBtn.classList.toggle("is-active", todoDialogDraft.tagIds.length > 0);
+  container.querySelectorAll("[data-todo-draft-tag]").forEach((btn) => {
+    const id = btn.dataset.todoDraftTag || "";
+    const selected = todoDialogDraft.tagIds.includes(id);
+    btn.classList.toggle("selected", selected);
+    btn.setAttribute("aria-pressed", String(selected));
+  });
+}
+function renderTodoSheetTagChipsHtml() {
+  if (!todoDialogDraft) return "";
+  const dueLabel = formatTodoSheetDueChip(todoDialogDraft.dueStart);
+  const prio = Number(todoDialogDraft.priority || 0);
+  const prioMeta = TODO_PRIORITY_META[prio] || TODO_PRIORITY_META[0];
+  const tags = todoAllTags();
+  const selectedSet = new Set(todoDialogDraft.tagIds);
+  const dueChipHtml = `<span class="todo-sheet-meta-chip is-due" data-todo-draft-due-chip${dueLabel ? "" : " hidden"}><button type="button" class="todo-sheet-meta-chip-main" data-todo-tool="date-chip">${TODO_CALENDAR_MINI_SVG}<span data-todo-draft-due-text>${esc(dueLabel)}</span></button><button type="button" class="todo-sheet-meta-chip-clear" data-todo-draft-due-clear aria-label="清除日期">×</button></span>`;
+  const prioChipHtml = `<span class="todo-sheet-meta-chip is-priority" data-todo-draft-prio-chip data-priority="${prio}"${prio > 0 ? "" : " hidden"}><button type="button" class="todo-sheet-meta-chip-main" data-todo-tool="priority-chip">${TODO_FLAG_MINI_SVG}<span data-todo-draft-prio-text>${esc(prioMeta.label)}</span></button><button type="button" class="todo-sheet-meta-chip-clear" data-todo-draft-prio-clear aria-label="清除优先级">×</button></span>`;
+  const tagChipsHtml = tags.map((tag) => `<button type="button" class="todo-sheet-tag-pill${selectedSet.has(tag.id) ? " selected" : ""}" data-todo-draft-tag="${esc(tag.id)}" aria-pressed="${selectedSet.has(tag.id)}"># ${esc(tag.title)}</button>`).join("");
+  return `${dueChipHtml}${prioChipHtml}${tagChipsHtml}<input type="text" class="todo-sheet-tag-add-input" data-todo-draft-tag-input maxlength="40" placeholder="＋ 添加标签" aria-label="输入并添加标签" />`;
+}
+function renderTodoSheetSubtasksHtml() {
+  if (!todoDialogDraft) return "";
+  return todoDialogDraft.subtasks.map((item, idx) => `<div class="todo-sheet-subtask-row${item.completed ? " is-complete" : ""}" data-subtask-row-id="${esc(item.id)}">
+    <button type="button" class="todo-sheet-subtask-check" data-todo-draft-subtask-toggle="${esc(item.id)}" aria-label="${item.completed ? "取消完成子任务" : "标记子任务完成"}" aria-pressed="${Boolean(item.completed)}">${TODO_CHECK_SVG}</button>
+    <input type="text" class="todo-sheet-subtask-input" data-todo-draft-subtask-input="${esc(item.id)}" data-subtask-idx="${idx}" maxlength="160" value="${esc(item.title)}" placeholder="输入子任务…" enterkeyhint="next" autocomplete="off" />
+    <button type="button" class="todo-sheet-subtask-remove" data-todo-draft-subtask-remove="${esc(item.id)}" aria-label="移除子任务">×</button>
+  </div>`).join("");
+}
+function renderTodoSheetFields(fields) {
+  if (!fields || !todoDialogDraft) return;
+  const isNew = todoDialogDraft.isNew;
+  const prio = Number(todoDialogDraft.priority || 0);
+  fields.innerHTML = `<div class="todo-sheet-body">
+    <input type="text" name="title" class="todo-sheet-title-input" maxlength="120" value="${esc(todoDialogDraft.title)}" placeholder="要完成什么？" autocomplete="off" enterkeyhint="done" />
+    <textarea name="content" class="todo-sheet-note-input" rows="1" maxlength="4000" placeholder="补充说明（可选）">${esc(todoDialogDraft.content)}</textarea>
+    <div class="todo-sheet-subtasks" id="todo-sheet-subtasks">
+      <div class="todo-sheet-subtasks-list" id="todo-sheet-subtasks-list">${renderTodoSheetSubtasksHtml()}</div>
+      <div class="todo-sheet-subtask-add-row">
+        <span class="todo-sheet-subtask-check is-ghost" aria-hidden="true"></span>
+        <input type="text" class="todo-sheet-subtask-add-input" data-todo-draft-subtask-new maxlength="160" placeholder="＋ 添加子任务" autocomplete="off" enterkeyhint="next" aria-label="添加子任务" />
+      </div>
+    </div>
+    <div class="todo-sheet-chips" id="todo-sheet-chips">${renderTodoSheetTagChipsHtml()}</div>
+    <div class="todo-sheet-toolbar">
+      <div class="todo-sheet-tools">
+        <button type="button" class="todo-sheet-tool-btn${todoDialogDraft.dueStart ? " is-active" : ""}" data-todo-tool="date" aria-label="设置日期时间" title="日期时间">${TODO_CALENDAR_SVG}</button>
+        <button type="button" class="todo-sheet-tool-btn" data-todo-tool="subtask" aria-label="添加子任务" title="子任务">${TODO_SUBTASK_ICON_SVG}</button>
+        <button type="button" class="todo-sheet-tool-btn${todoDialogDraft.tagIds.length ? " is-active" : ""}" data-todo-tool="tag" aria-label="添加标签" title="标签">${TODO_TAG_ICON_SVG}</button>
+        <button type="button" class="todo-sheet-tool-btn${prio > 0 ? " is-active" : ""}" data-todo-tool="priority" aria-label="设置优先级" title="优先级">${TODO_FLAG_ICON_SVG}</button>
+        ${!isNew ? `<button type="button" class="todo-sheet-tool-btn is-danger" data-todo-tool="trash" aria-label="移入回收箱" title="移入回收箱">${TODO_TRASH_ICON_SVG}</button>` : ""}
+      </div>
+      <button type="submit" class="todo-sheet-submit-btn" aria-label="${isNew ? "创建待办" : "保存修改"}" title="${isNew ? "创建待办" : "保存修改"}">${isNew ? TODO_SUBMIT_UP_SVG : TODO_SUBMIT_CHECK_SVG}</button>
+    </div>
+  </div>`;
+  const noteArea = fields.querySelector(".todo-sheet-note-input");
+  if (noteArea) autoGrowTodoTextarea(noteArea);
+  const tagInput = fields.querySelector("[data-todo-draft-tag-input]");
+  if (tagInput) syncNoteTagInputWidth(tagInput);
+}
+function autoGrowTodoTextarea(el) {
+  if (!el) return;
+  el.style.height = "auto";
+  el.style.height = `${Math.min(130, Math.max(24, el.scrollHeight))}px`;
+}
+function renderTodoDesktopFields(fields) {
+  if (!fields || !todoDialogDraft) return;
+  const tags = todoAllTags();
+  const selectedSet = new Set(todoDialogDraft.tagIds);
+  fields.innerHTML = `<label class="field"><span>任务名称</span><input name="title" required maxlength="120" value="${esc(todoDialogDraft.title)}" placeholder="要完成什么？" /></label>
+    <label class="field"><span>补充说明</span><textarea name="content" rows="3" maxlength="4000" placeholder="补充说明（可选）">${esc(todoDialogDraft.content)}</textarea></label>
+    <div class="todo-form-inline">
+      <label class="field"><span>状态</span><select name="status"><option value="pending"${todoDialogDraft.status !== "completed" && todoDialogDraft.status !== "in_progress" ? " selected" : ""}>待处理</option><option value="in_progress"${todoDialogDraft.status === "in_progress" ? " selected" : ""}>进行中</option><option value="completed"${todoDialogDraft.status === "completed" ? " selected" : ""}>已完成</option></select></label>
+      <label class="field"><span>优先级</span><select name="priority"><option value="0"${todoDialogDraft.priority === 0 ? " selected" : ""}>无优先级</option><option value="1"${todoDialogDraft.priority === 1 ? " selected" : ""}>低优先级</option><option value="2"${todoDialogDraft.priority === 2 ? " selected" : ""}>中优先级</option><option value="3"${todoDialogDraft.priority === 3 ? " selected" : ""}>高优先级</option></select></label>
+    </div>
+    <div class="todo-form-inline">
+      <label class="field"><span>截止日期 / 时间</span><input name="dueStart" type="datetime-local" value="${esc(localDateTimeValue(todoDialogDraft.dueStart))}" /></label>
+      <label class="field"><span>提醒时间</span><input name="remindAt" type="datetime-local" value="${esc(localDateTimeValue(todoDialogDraft.remindAt))}" /></label>
+    </div>
+    <div class="field"><span>标签 <small>可多选</small></span><div class="todo-sheet-chips is-desktop" id="todo-sheet-chips">${tags.map((tag) => `<button type="button" class="todo-sheet-tag-pill${selectedSet.has(tag.id) ? " selected" : ""}" data-todo-draft-tag="${esc(tag.id)}" aria-pressed="${selectedSet.has(tag.id)}"># ${esc(tag.title)}</button>`).join("")}<input type="text" class="todo-sheet-tag-add-input" data-todo-draft-tag-input maxlength="40" placeholder="＋ 添加标签" aria-label="输入并添加标签" /></div></div>
+    <div class="field"><span>子任务</span><div class="todo-sheet-subtasks is-desktop" id="todo-sheet-subtasks"><div class="todo-sheet-subtasks-list" id="todo-sheet-subtasks-list">${renderTodoSheetSubtasksHtml()}</div><div class="todo-sheet-subtask-add-row"><span class="todo-sheet-subtask-check is-ghost" aria-hidden="true"></span><input type="text" class="todo-sheet-subtask-add-input" data-todo-draft-subtask-new maxlength="160" placeholder="＋ 添加子任务（回车连续新增）" autocomplete="off" /></div></div></div>`;
+  const tagInput = fields.querySelector("[data-todo-draft-tag-input]");
+  if (tagInput) syncNoteTagInputWidth(tagInput);
 }
 function openTodoDialog(action = "task", id = "") {
-  todoDialogAction = action; todoDialogId = id; todoDialogSubmitted = false; const record = entries.find((entry) => entry.id === id && entry.kind === "todos"); const fields = document.querySelector("#todo-form-fields");
+  todoDialogAction = "task";
+  todoDialogId = id;
+  todoDialogSubmitted = false;
+  const record = id ? entries.find((entry) => entry.id === id && entry.kind === "todos" && entry.data?.entityType === "task") : null;
+  const fields = document.querySelector("#todo-form-fields");
   const modalBackdrop = document.querySelector("#todo-modal");
+  if (!fields || !modalBackdrop) return;
   const isMobileTodo = window.matchMedia("(max-width: 760px)").matches;
-  modalBackdrop?.classList.toggle("todo-mobile-sheet", isMobileTodo && action === "task");
-  if (action === "list") {
-    document.querySelector("#todo-modal-title").textContent = record ? "编辑清单" : "新建清单";
-    fields.innerHTML = `<label class="field"><span>清单名称</span><input name="title" required maxlength="60" placeholder="例如：工作、生活、购物" value="${esc(record?.title || "")}" /></label><div class="todo-form-inline"><label class="field"><span>图标</span><input name="icon" maxlength="2" value="${esc(record?.data?.icon || "•")}" /></label><label class="field"><span>颜色</span><input name="color" type="color" value="${/^#[0-9a-f]{6}$/i.test(record?.data?.color || "") ? record.data.color : "#6f8b72"}" /></label></div>${record ? `<button type="button" class="button quiet todo-delete-list" data-todo-list-delete="${esc(id)}">删除清单并将任务移入收集箱</button>` : ""}`;
-  } else if (action === "tag") {
-    document.querySelector("#todo-modal-title").textContent = record ? "编辑标签" : "新建标签";
-    fields.innerHTML = `<label class="field"><span>标签名称</span><input name="title" required maxlength="40" value="${esc(record?.title || "")}" placeholder="例如：重要、等待中" /></label>${record ? `<button type="button" class="button quiet todo-delete-list" data-todo-label-delete="${esc(id)}">删除标签并取消任务标签</button>` : `<small class="todo-hint">标签仅用于“${esc(todoListName(todoListScope === "all" ? TODO_INBOX_ID : todoListScope))}”。</small>`}`;
-  } else if (isMobileTodo) {
-    document.querySelector("#todo-modal-title").textContent = record ? "编辑任务" : "新建任务";
-    const listId = record?.data?.listId || (todoListScope === "all" ? TODO_INBOX_ID : todoListScope);
-    const selectedTagId = record?.data?.tagId || "";
-    const selectedTagTitle = selectedTagId ? todoLabelName(selectedTagId) : "";
-    const dueStartLocal = localDateTimeValue(record?.data?.dueStart);
-    const dueText = dueStartLocal ? todoDateLabel(dueStartLocal) : "";
-    const subtasks = Array.isArray(record?.data?.subtasks) ? record.data.subtasks : [];
-    fields.innerHTML = `<input type="hidden" name="listId" value="${esc(listId)}" /><input type="hidden" name="tagId" value="${esc(selectedTagId)}" />
-      <label class="field"><span>任务</span><input name="title" required maxlength="120" value="${esc(record?.title || "")}" placeholder="要完成什么？" autocomplete="off" enterkeyhint="done" /></label>
-      <label class="field"><span>子任务（每行一项）</span><textarea name="subtasks" rows="2" placeholder="例如：准备材料">${esc(subtasks.map((item) => item.title).join("\n"))}</textarea></label>
-      <label class="field"><span>备注</span><textarea name="content" rows="2" maxlength="4000" placeholder="补充说明（可选）">${esc(record?.content || "")}</textarea></label>
-      <div class="todo-mobile-meta-bar">
-        <button type="button" class="todo-meta-icon-btn${selectedTagTitle ? " is-active" : ""}" data-todo-tag-toggle aria-expanded="false" aria-label="标签" title="标签">
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><circle cx="7.5" cy="7.5" r="1.2" fill="currentColor" stroke="none"/></svg>
-          <span class="todo-meta-icon-value" data-todo-tag-chip${selectedTagTitle ? "" : " hidden"}>${esc(selectedTagTitle)}</span>
-        </button>
-        <div class="todo-mobile-due-wrap">
-          <label class="todo-meta-icon-btn todo-meta-due-btn${dueText ? " is-active" : ""}" aria-label="截止日期时间" title="截止日期时间">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="3"/><path d="M16 2v4M8 2v4M3 10h18"/><path d="M12 14v3l2 1"/></svg>
-            <span class="todo-meta-icon-value" data-todo-due-label${dueText ? "" : " hidden"}>${esc(dueText)}</span>
-            <input name="dueStart" type="datetime-local" class="todo-meta-due-input" value="${esc(dueStartLocal)}" aria-label="截止日期时间" />
-          </label>
-          <button type="button" class="todo-meta-due-clear" data-todo-due-clear aria-label="清除截止日期时间"${dueText ? "" : " hidden"}>×</button>
-        </div>
-      </div>
-      <div class="todo-mobile-tag-panel" id="todo-mobile-tag-panel" hidden>${renderTodoMobileTagOptions(listId, selectedTagId)}</div>`;
-  } else {
-    document.querySelector("#todo-modal-title").textContent = record ? "编辑任务" : "新建任务";
-    const listId = record?.data?.listId || (todoListScope === "all" ? TODO_INBOX_ID : todoListScope);
-    const tagChoices = todoLabels(listId);
-    const subtasks = Array.isArray(record?.data?.subtasks) ? record.data.subtasks : [];
-    fields.innerHTML = `<input type="hidden" name="listId" value="${esc(listId)}" /><label class="field"><span>任务名称</span><input name="title" required maxlength="120" value="${esc(record?.title || "")}" placeholder="要完成什么？" /></label><label class="field"><span>备注 / 描述</span><textarea name="content" rows="3" maxlength="4000" placeholder="补充说明（可选）">${esc(record?.content || "")}</textarea></label><div class="todo-form-inline"><label class="field"><span>所属标签</span><select name="tagId"><option value="">不添加标签</option>${tagChoices.map((tag) => `<option value="${esc(tag.id)}"${record?.data?.tagId === tag.id ? " selected" : ""}>${esc(tag.title)}</option>`).join("")}</select></label><label class="field"><span>状态</span><select name="status"><option value="pending"${(record?.data?.status || "pending") === "pending" ? " selected" : ""}>待处理</option><option value="in_progress"${record?.data?.status === "in_progress" ? " selected" : ""}>进行中</option><option value="completed"${record?.data?.status === "completed" ? " selected" : ""}>已完成</option></select></label></div><div class="todo-form-inline"><label class="field"><span>截止日期 / 时间</span><input name="dueStart" type="datetime-local" value="${esc(localDateTimeValue(record?.data?.dueStart))}" /></label><label class="field"><span>结束时间（可选）</span><input name="dueEnd" type="datetime-local" value="${esc(localDateTimeValue(record?.data?.dueEnd))}" /></label></div><label class="field"><span>提醒时间</span><input name="remindAt" type="datetime-local" value="${esc(localDateTimeValue(record?.data?.remindAt))}" /><small>网站或安卓应用打开时会检查并提示。</small></label><label class="field"><span>子任务（每行一项）</span><textarea name="subtasks" rows="3" placeholder="例如：准备材料">${esc(subtasks.map((item) => item.title).join("\n"))}</textarea></label>`;
-  }
+  modalBackdrop.classList.toggle("todo-sheet-mode", isMobileTodo);
+  modalBackdrop.classList.toggle("todo-mobile-sheet", isMobileTodo);
+
+  const initialTagIds = record
+    ? [...todoTaskTagIds(record)]
+    : (todoTagFilterId && todoTagById(todoTagFilterId) ? [todoTagFilterId] : []);
+  const initialSubtasks = record && Array.isArray(record.data?.subtasks)
+    ? record.data.subtasks.map((item) => ({
+        id: item.id || crypto.randomUUID(),
+        title: String(item.title || ""),
+        completed: Boolean(item.completed)
+      }))
+    : [];
+  todoDialogDraft = {
+    isNew: !record,
+    id: record?.id || "",
+    title: record?.title || "",
+    content: record?.content || "",
+    dueStart: record?.data?.dueStart || "",
+    dueEnd: record?.data?.dueEnd || "",
+    remindAt: record?.data?.remindAt || "",
+    priority: [0, 1, 2, 3].includes(Number(record?.data?.priority)) ? Number(record.data.priority) : 0,
+    tagIds: initialTagIds,
+    subtasks: initialSubtasks,
+    status: record?.data?.status || "pending"
+  };
+
+  const titleEl = document.querySelector("#todo-modal-title");
+  if (titleEl) titleEl.textContent = record ? "编辑待办" : "新建待办";
+  if (isMobileTodo) renderTodoSheetFields(fields);
+  else renderTodoDesktopFields(fields);
+
   showModal("todo-modal");
-  const focusInput = fields.querySelector('input[name="title"]') || fields.querySelector('input:not([type="hidden"])');
+  const focusInput = fields.querySelector('input[name="title"]');
   if (focusInput) {
     focusInput.focus({ preventScroll: true });
     if (typeof focusInput.setSelectionRange === "function" && focusInput.value) {
       const len = focusInput.value.length;
       focusInput.setSelectionRange(len, len);
     }
-    setTimeout(() => { if (document.activeElement !== focusInput && !modalBackdrop?.hidden) focusInput.focus({ preventScroll: true }); }, 40);
+    setTimeout(() => {
+      if (document.activeElement !== focusInput && !modalBackdrop.hidden) {
+        focusInput.focus({ preventScroll: true });
+      }
+    }, 60);
   }
 }
 function todoIso(value) { if (!value) return ""; const date = new Date(value); return Number.isNaN(date.getTime()) ? "" : date.toISOString(); }
@@ -1831,83 +2428,1258 @@ function saveTodoEntry(entry, { renderBoard = true } = {}) {
   if (index >= 0) entries[index] = entry; else entries.unshift(entry);
   schedulePersistLocal();
   if (renderBoard) render();
+  else updateCounts();
   void saveRemote(entry);
   return Promise.resolve(true);
 }
 function closeTodoViewMenu() {
   OverlayStore.closePopoverIf("todo-view-menu");
 }
-function updateTodoSummary() {
-  const visible = todoTasks().filter((task) => !task.data?.trashedAt && (todoListScope === "all" || (task.data?.listId || TODO_INBOX_ID) === todoListScope));
-  const done = visible.filter((task) => task.data?.status === "completed").length;
-  const small = document.querySelector(".todo-section-heading .todo-list-title small");
-  if (small) small.textContent = `${visible.length} 个任务 · ${done} 个已完成`;
-  const activeCount = visible.filter((task) => task.data?.status !== "completed").length;
-  document.querySelectorAll('[data-todo-view="all"] small').forEach((el) => { el.textContent = activeCount; });
-  document.querySelectorAll('[data-todo-view="completed"] small').forEach((el) => { el.textContent = done; });
+function syncTodoDesktopSummary() {
+  const counts = todoStatusCounts();
+  const small = document.querySelector(".todo-desktop-title small");
+  if (small) small.textContent = `${counts.pending} 项待完成 · ${counts.completed} 项已完成`;
+  const trashBtn = document.querySelector("[data-todo-trash-open]");
+  if (trashBtn) {
+    const tc = trashedTodos().length;
+    trashBtn.textContent = `回收箱${tc ? ` (${tc})` : ""}`;
+  }
   updateCounts();
 }
-function patchTodoCompletionCard(task) {
-  const card = document.querySelector(`.todo-task [data-todo-complete="${CSS.escape(task.id)}"]`)?.closest(".todo-task");
-  if (!card || todoMode === "board") { render(); return; }
-  const complete = task.data?.status === "completed";
-  card.classList.toggle("is-complete", complete);
-  const button = card.querySelector("[data-todo-complete]");
-  if (button) { button.textContent = complete ? "✓" : ""; button.setAttribute("aria-label", complete ? "标为未完成" : "完成任务"); }
-  const listMatches = todoListScope === "all" || (task.data?.listId || TODO_INBOX_ID) === todoListScope;
-  const tagMatches = !todoTagFilterId || (todoTagFilterId === "__untagged__" ? !task.data?.tagId : task.data?.tagId === todoTagFilterId);
-  const searchMatches = !searchQuery || `${task.title} ${task.content} ${todoListName(task.data?.listId || TODO_INBOX_ID)}`.toLowerCase().includes(searchQuery.toLowerCase());
-  const completed = task.data?.status === "completed";
-  const statusMatches = todoView === "all" || todoView === "trash" || (todoView === "active" ? !completed : todoView === "completed" ? completed : !completed);
-  const stillMatches = listMatches && tagMatches && searchMatches && statusMatches;
-  if (!stillMatches) {
-    card.remove();
-    const list = document.querySelector(".todo-task-list");
-    if (list && !list.children.length) list.innerHTML = `<div class="todo-empty">“${esc(todoViewLabel(todoView))}”里暂时没有任务。</div>`;
+function updateTodoHeaderChrome() {
+  const isTodos = currentView === "todos";
+  const headerTagMode = isTodos && todoHideTagBar;
+  document.body.classList.toggle("todos-view", isTodos);
+  document.body.classList.toggle("todo-header-tag-mode", headerTagMode);
+  const titleBtn = document.getElementById("mobile-todo-tag-title-btn");
+  const titleText = document.getElementById("mobile-todo-tag-title-text");
+  if (titleBtn && titleText) {
+    titleBtn.hidden = !headerTagMode;
+    if (headerTagMode) {
+      const label = todoTagFilterId ? `# ${todoTagName(todoTagFilterId)}` : "全部待办";
+      titleText.textContent = label || "全部待办";
+    }
   }
-  updateTodoSummary();
 }
-async function removeTodoList(id) {
-  const list = entries.find((item) => item.id === id && item.data?.entityType === "list");
-  if (!list || !window.confirm(`删除“${list.title}”？其中任务会移入收集箱。`)) return;
-  const tags = todoLabels(id); const tagIds = new Set(tags.map((tag) => tag.id));
-  entries = entries.filter((item) => item.id !== id && !tagIds.has(item.id));
+function refreshTodoListRegion() {
+  const mainEl = document.getElementById("todo-main-content");
+  if (mainEl) {
+    mainEl.innerHTML = renderTodoMainContentMarkup();
+    bindTodoListInteractions(mainEl);
+  }
+  const tagBar = document.getElementById("todo-tag-filter-bar");
+  if (tagBar) {
+    tagBar.innerHTML = renderTodoTagBarInner();
+    bindTodoTagBarClicks(tagBar);
+  }
+  const filterBar = document.getElementById("todo-filter-bar");
+  if (filterBar) {
+    filterBar.innerHTML = renderTodoFilterBarInner();
+    bindTodoFilterBarClicks(filterBar);
+  }
+  syncTodoDesktopSummary();
+  syncTodoMultiSelectChrome();
+  updateTodoHeaderChrome();
+}
+function setTodoHideTagBar(next) {
+  todoHideTagBar = Boolean(next);
+  persistTodoFlag(TODO_HIDE_TAG_BAR_KEY, todoHideTagBar);
+  const wrap = document.getElementById("todo-tag-bar-collapse");
+  if (wrap) wrap.classList.toggle("is-collapsed", todoHideTagBar);
+  updateTodoHeaderChrome();
+}
+function setTodoHideFilterBar(next) {
+  todoHideFilterBar = Boolean(next);
+  persistTodoFlag(TODO_HIDE_FILTER_BAR_KEY, todoHideFilterBar);
+  const wrap = document.getElementById("todo-filter-bar-collapse");
+  if (wrap) wrap.classList.toggle("is-collapsed", todoHideFilterBar);
+  // 防呆保护：隐藏筛选与排序时，若不在默认「待完成」视图，自动切回待完成
+  if (todoHideFilterBar && todoStatusFilter !== "pending") {
+    todoStatusFilter = "pending";
+    persistTodoStatusFilter("pending");
+    refreshTodoListRegion();
+    showToast("已切回待完成视图");
+  }
+}
+function cancelTodoAutoComplete(taskId) {
+  const timer = todoAutoCompleteTimers.get(taskId);
+  if (timer) {
+    clearTimeout(timer);
+    todoAutoCompleteTimers.delete(taskId);
+  }
+}
+function animateCollapseTodoCard(taskId) {
+  const wrap = document.querySelector(`#todo .todo-task-wrap[data-todo-wrap="${CSS.escape(taskId)}"]`);
+  const prefersReduced = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+  if (!wrap || prefersReduced) return Promise.resolve();
+  return new Promise((resolve) => {
+    wrap.style.maxHeight = `${wrap.offsetHeight}px`;
+    void wrap.offsetHeight;
+    wrap.classList.add("is-collapsing");
+    wrap.style.maxHeight = "0px";
+    setTimeout(resolve, 245);
+  });
+}
+function pulseCheckboxEl(el) {
+  if (!el) return;
+  el.classList.remove("is-just-checked");
+  void el.offsetWidth;
+  el.classList.add("is-just-checked");
+  setTimeout(() => el.classList.remove("is-just-checked"), 260);
+}
+function removeEmptyTodoGroupDom(wrapEl) {
+  if (!wrapEl) return;
+  const group = wrapEl.closest(".todo-group");
+  wrapEl.remove();
+  if (group && !group.querySelector(".todo-task-wrap")) {
+    group.remove();
+  }
+  const container = document.querySelector("#todo .todo-groups");
+  if (container && !container.querySelector(".todo-group")) {
+    container.innerHTML = renderTodoMainContentMarkup().replace(/^<div class="todo-groups">|<\/div>$/g, "");
+  }
+}
+async function handleTodoParentToggle(taskId) {
+  const task = entries.find((item) => item.id === taskId && item.kind === "todos" && item.data?.entityType === "task" && !item.data?.trashedAt);
+  if (!task) return;
+  cancelTodoAutoComplete(taskId);
+  const nextComplete = task.data?.status !== "completed";
+  const now = new Date().toISOString();
+  // 规则 3 & 4：仅修改总待办 status 与 completedAt，严禁修改子待办原始 completed 布尔值
+  task.data = {
+    ...task.data,
+    status: nextComplete ? "completed" : "pending",
+    completedAt: nextComplete ? now : ""
+  };
+  task.updatedAt = now;
+  await saveTodoEntry(task, { renderBoard: false });
+
+  const card = document.querySelector(`#todo .todo-task[data-todo-task-id="${CSS.escape(taskId)}"]`);
+  const wrap = card?.closest(".todo-task-wrap");
+  if (card) {
+    card.classList.toggle("is-complete", nextComplete);
+    const btn = card.querySelector("[data-todo-complete]");
+    if (btn) {
+      btn.setAttribute("aria-pressed", String(nextComplete));
+      btn.setAttribute("aria-label", nextComplete ? "标为待完成" : "完成任务");
+      pulseCheckboxEl(btn);
+    }
+  }
+  const leavesCurrentListView = todoMode === "list" && (
+    (todoStatusFilter === "pending" && nextComplete)
+    || (todoStatusFilter === "completed" && !nextComplete)
+  );
+  if (leavesCurrentListView && wrap) {
+    await new Promise((r) => setTimeout(r, 140));
+    await animateCollapseTodoCard(taskId);
+    removeEmptyTodoGroupDom(wrap);
+    syncTodoDesktopSummary();
+  } else {
+    refreshTodoListRegion();
+  }
+}
+async function handleTodoSubtaskToggle(taskId, index, btnEl) {
+  const task = entries.find((item) => item.id === taskId && item.kind === "todos" && item.data?.entityType === "task" && !item.data?.trashedAt);
+  if (!task || !Array.isArray(task.data?.subtasks) || !task.data.subtasks[index]) return;
+  const now = new Date().toISOString();
+  const subtasks = task.data.subtasks.map((item) => ({ ...item }));
+  const parentWasCompleted = task.data?.status === "completed";
+
+  if (parentWasCompleted) {
+    // 规则 2：撤销任意一条子待办 -> 总待办立即撤销回待完成
+    cancelTodoAutoComplete(taskId);
+    subtasks[index].completed = false;
+    task.data = { ...task.data, status: "pending", completedAt: "", subtasks };
+    task.updatedAt = now;
+    await saveTodoEntry(task, { renderBoard: false });
+    const card = btnEl?.closest(".todo-task") || document.querySelector(`#todo .todo-task[data-todo-task-id="${CSS.escape(taskId)}"]`);
+    if (btnEl) {
+      btnEl.classList.remove("is-complete");
+      btnEl.setAttribute("aria-pressed", "false");
+    }
+    if (card) card.classList.remove("is-complete");
+    if (todoMode === "list" && todoStatusFilter === "completed") {
+      await animateCollapseTodoCard(taskId);
+      const wrap = document.querySelector(`#todo .todo-task-wrap[data-todo-wrap="${CSS.escape(taskId)}"]`);
+      removeEmptyTodoGroupDom(wrap);
+      syncTodoDesktopSummary();
+    } else {
+      refreshTodoListRegion();
+    }
+    return;
+  }
+
+  // 待完成状态下切换子待办
+  const nextSubDone = !subtasks[index].completed;
+  subtasks[index].completed = nextSubDone;
+  task.data = { ...task.data, subtasks };
+  task.updatedAt = now;
+  await saveTodoEntry(task, { renderBoard: false });
+
+  const domBtn = btnEl || document.querySelector(`#todo [data-todo-subtask="${CSS.escape(taskId)}"][data-subtask-index="${index}"]`);
+  if (domBtn) {
+    domBtn.classList.toggle("is-complete", nextSubDone);
+    domBtn.setAttribute("aria-pressed", String(nextSubDone));
+    if (nextSubDone) pulseCheckboxEl(domBtn.querySelector(".todo-subtask-check"));
+  }
+
+  // 规则 1：子待办全部勾满 -> 350ms 缓冲后自动完成总待办；缓冲期内取消则中止
+  const allDone = subtasks.length > 0 && subtasks.every((item) => Boolean(item.completed));
+  if (allDone) {
+    cancelTodoAutoComplete(taskId);
+    const timer = setTimeout(async () => {
+      todoAutoCompleteTimers.delete(taskId);
+      const latest = entries.find((item) => item.id === taskId && item.kind === "todos" && item.data?.entityType === "task" && !item.data?.trashedAt);
+      if (!latest || latest.data?.status === "completed") return;
+      const latestSubs = Array.isArray(latest.data?.subtasks) ? latest.data.subtasks : [];
+      if (!latestSubs.length || !latestSubs.every((item) => Boolean(item.completed))) return;
+      const doneAt = new Date().toISOString();
+      latest.data = { ...latest.data, status: "completed", completedAt: doneAt };
+      latest.updatedAt = doneAt;
+      await saveTodoEntry(latest, { renderBoard: false });
+      const card = document.querySelector(`#todo .todo-task[data-todo-task-id="${CSS.escape(taskId)}"]`);
+      if (card) {
+        card.classList.add("is-complete");
+        pulseCheckboxEl(card.querySelector("[data-todo-complete]"));
+      }
+      if (todoMode === "list" && todoStatusFilter === "pending") {
+        await new Promise((r) => setTimeout(r, 120));
+        await animateCollapseTodoCard(taskId);
+        const wrap = document.querySelector(`#todo .todo-task-wrap[data-todo-wrap="${CSS.escape(taskId)}"]`);
+        removeEmptyTodoGroupDom(wrap);
+        syncTodoDesktopSummary();
+      } else {
+        refreshTodoListRegion();
+      }
+    }, TODO_AUTO_COMPLETE_DELAY_MS);
+    todoAutoCompleteTimers.set(taskId, timer);
+  } else {
+    cancelTodoAutoComplete(taskId);
+  }
+}
+async function trashTodoTasks(ids, { exitMulti = false } = {}) {
+  const uniqueIds = [...new Set(ids)].filter(Boolean);
+  if (!uniqueIds.length) return;
+  const now = new Date().toISOString();
   const changed = [];
-  for (const task of todoTasks()) if (task.data?.listId === id) { task.data = { ...task.data, listId: TODO_INBOX_ID, tagId: "" }; task.updatedAt = new Date().toISOString(); changed.push(task); }
-  todoListScope = "all"; todoTagFilterId = ""; todoView = "all";
-  pendingStoredTodoListScope = ""; pendingStoredTodoTagFilterId = "";
-  persistTodoListScope("all"); persistTodoTagFilter(""); persistTodoView("all");
-  persistLocal(); closeModal("todo-modal"); render();
-  for (const task of changed) void saveRemote(task);
-  if (cloud && session) { await deleteRemote(id); for (const tag of tags) await deleteRemote(tag.id); }
-  showToast("清单已删除，任务已移入收集箱");
+  uniqueIds.forEach((id) => {
+    cancelTodoAutoComplete(id);
+    const task = entries.find((item) => item.id === id && item.kind === "todos" && item.data?.entityType === "task");
+    if (!task) return;
+    task.data = { ...task.data, trashedAt: now };
+    task.updatedAt = now;
+    changed.push(task);
+  });
+  if (!changed.length) return;
+  if (exitMulti) {
+    todoMultiSelect = false;
+    todoSelectedIds.clear();
+  } else {
+    uniqueIds.forEach((id) => todoSelectedIds.delete(id));
+  }
+  await Promise.all(changed.map((t) => animateCollapseTodoCard(t.id)));
+  persistLocal();
+  changed.forEach((t) => {
+    recordEntryMutation(t.id);
+    if (cloud && session) {
+      markPendingSync(t.id);
+      void saveRemote(t);
+    }
+  });
+  refreshTodoListRegion();
+  showToast(changed.length > 1 ? `已将 ${changed.length} 条移入回收箱` : "已移入回收箱");
 }
-async function removeTodoLabel(id) {
-  const tag = entries.find((item) => item.id === id && item.data?.entityType === "tag");
-  if (!tag) return;
-  const changed = []; entries = entries.filter((item) => item.id !== id);
-  for (const task of todoTasks()) if (task.data?.tagId === id) { task.data = { ...task.data, tagId: "" }; task.updatedAt = new Date().toISOString(); changed.push(task); }
-  todoTagFilterId = ""; pendingStoredTodoTagFilterId = ""; persistTodoTagFilter(""); persistLocal(); closeModal("todo-modal"); render();
-  for (const task of changed) void saveRemote(task);
-  if (cloud && session) await deleteRemote(id);
-  showToast("标签已删除，相关任务已取消标签");
+function formatTodoClipboardText(task) {
+  const lines = [String(task.title || "").trim()];
+  if (task.content) lines.push(String(task.content).trim());
+  const subs = Array.isArray(task.data?.subtasks) ? task.data.subtasks : [];
+  subs.forEach((s) => {
+    const doneMark = (task.data?.status === "completed" || s.completed) ? "✓" : " ";
+    lines.push(`[${doneMark}] ${s.title}`);
+  });
+  const due = todoDueValue(task);
+  if (due) lines.push(`截止：${todoDateLabel(due)}`);
+  return lines.filter(Boolean).join("\n");
+}
+function syncTodoMultiSelectChrome() {
+  const section = document.getElementById("todo");
+  if (!section) return;
+  const visible = todosForView();
+  const validIds = new Set(visible.map((t) => t.id));
+  todoSelectedIds = new Set([...todoSelectedIds].filter((id) => validIds.has(id)));
+  const count = todoSelectedIds.size;
+  const allSelected = visible.length > 0 && count === visible.length;
+  section.classList.toggle("is-multiselect", todoMultiSelect);
+  const bar = document.getElementById("todo-select-bar");
+  const batchBar = document.getElementById("todo-batch-bar");
+  if (bar) bar.hidden = !todoMultiSelect;
+  if (batchBar) batchBar.hidden = !todoMultiSelect;
+  const countEl = document.getElementById("todo-select-bar-count");
+  if (countEl) countEl.textContent = `已选 ${count} 项`;
+  const allBtn = section.querySelector("[data-todo-select-all]");
+  if (allBtn) allBtn.textContent = allSelected ? "取消全选" : "全选";
+  const completeBtn = section.querySelector("[data-todo-batch-complete]");
+  if (completeBtn) {
+    completeBtn.textContent = `标记完成 (${count})`;
+    completeBtn.disabled = count === 0;
+  }
+  const trashBtn = section.querySelector("[data-todo-batch-trash]");
+  if (trashBtn) {
+    trashBtn.textContent = `移入回收箱 (${count})`;
+    trashBtn.disabled = count === 0;
+  }
+  section.querySelectorAll(".todo-task[data-todo-task-id]").forEach((card) => {
+    const id = card.dataset.todoTaskId || "";
+    const sel = todoMultiSelect && todoSelectedIds.has(id);
+    card.classList.toggle("is-selected", sel);
+    const box = card.querySelector(".todo-select-box");
+    if (box) box.classList.toggle("is-checked", sel);
+  });
+}
+function setTodoMultiSelect(active, initialId = "") {
+  OverlayStore.closePopover("multi-select");
+  todoMultiSelect = Boolean(active);
+  if (todoMultiSelect) {
+    todoSelectedIds = new Set(initialId ? [initialId] : []);
+  } else {
+    todoSelectedIds.clear();
+  }
+  syncTodoMultiSelectChrome();
+}
+function toggleTodoSelection(id) {
+  if (!id) return;
+  if (todoSelectedIds.has(id)) todoSelectedIds.delete(id);
+  else todoSelectedIds.add(id);
+  syncTodoMultiSelectChrome();
+}
+function openTodoHeaderTagMenu(anchorEl) {
+  if (!anchorEl) return;
+  OverlayStore.togglePopover("todo-header-tag-menu", () => {
+    const tags = todoAllTags();
+    const totalPending = todoTasks().filter((t) => !t.data?.trashedAt && t.data?.status !== "completed").length;
+    const menu = document.createElement("div");
+    menu.className = "todo-dropdown-menu todo-popover-anim";
+    menu.setAttribute("role", "menu");
+    const rowHtml = (id, label, count, active) => `<button type="button" class="todo-dropdown-item${active ? " active" : ""}" data-header-tag-pick="${esc(id)}" role="menuitem"><span class="todo-dropdown-item-label">${esc(label)}</span><span class="todo-dropdown-item-meta">${count}</span>${active ? `<span class="todo-dropdown-check">${TODO_CHECK_SVG}</span>` : ""}</button>`;
+    menu.innerHTML = [
+      rowHtml("", "全部待办", totalPending, !todoTagFilterId),
+      ...tags.map((tag) => {
+        const cnt = todoTasks().filter((t) => !t.data?.trashedAt && t.data?.status !== "completed" && todoTaskTagIds(t).includes(tag.id)).length;
+        return rowHtml(tag.id, `# ${tag.title}`, cnt, todoTagFilterId === tag.id);
+      })
+    ].join("");
+    menu.querySelectorAll("[data-header-tag-pick]").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        OverlayStore.closePopover("select");
+        todoTagFilterId = btn.dataset.headerTagPick || "";
+        pendingStoredTodoTagFilterId = "";
+        persistTodoTagFilter(todoTagFilterId);
+        refreshTodoListRegion();
+      });
+    });
+    OverlayStore.openPopover({
+      id: "todo-header-tag-menu",
+      type: "todo-header-tag-menu",
+      el: menu,
+      anchorEl,
+      placement: "bottom-start",
+      offset: 8,
+      removeOnClose: true
+    });
+  });
+}
+function openTodoStatusMenu(anchorEl) {
+  if (!anchorEl) return;
+  OverlayStore.togglePopover("todo-status-menu", () => {
+    const counts = todoStatusCounts();
+    const menu = document.createElement("div");
+    menu.className = "todo-dropdown-menu todo-status-dropdown todo-popover-anim";
+    menu.setAttribute("role", "menu");
+    const options = [
+      { key: "pending", label: "待完成", count: counts.pending },
+      { key: "completed", label: "已完成", count: counts.completed },
+      { key: "all", label: "全部", count: counts.all }
+    ];
+    menu.innerHTML = options.map((opt) => {
+      const active = todoStatusFilter === opt.key;
+      return `<button type="button" class="todo-dropdown-item${active ? " active" : ""}" data-status-pick="${opt.key}" role="menuitem"><span class="todo-dropdown-item-label">${opt.label}</span><span class="todo-dropdown-item-meta">${opt.count}</span>${active ? `<span class="todo-dropdown-check">${TODO_CHECK_SVG}</span>` : ""}</button>`;
+    }).join("");
+    menu.querySelectorAll("[data-status-pick]").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        OverlayStore.closePopover("select");
+        const nextStatus = btn.dataset.statusPick || "pending";
+        if (nextStatus !== todoStatusFilter) {
+          todoStatusFilter = nextStatus;
+          persistTodoStatusFilter(todoStatusFilter);
+          if (todoStatusFilter === "completed" && todoSort === "time") {
+            todoSort = "completedAt";
+            persistTodoSort(todoSort);
+          } else if (todoStatusFilter === "pending" && todoSort === "completedAt") {
+            todoSort = "time";
+            persistTodoSort(todoSort);
+          }
+          refreshTodoListRegion();
+        }
+      });
+    });
+    OverlayStore.openPopover({
+      id: "todo-status-menu",
+      type: "todo-status-menu",
+      el: menu,
+      anchorEl,
+      placement: "bottom-start",
+      offset: 6,
+      removeOnClose: true
+    });
+  });
+}
+function openTodoSortMenu(anchorEl) {
+  if (!anchorEl) return;
+  OverlayStore.togglePopover("todo-sort-menu", () => {
+    const isCompleted = todoStatusFilter === "completed";
+    const options = isCompleted
+      ? [
+          { key: "completedAt", label: "按完成时间" },
+          { key: "created", label: "按创建时间" },
+          { key: "priority", label: "按优先级" }
+        ]
+      : [
+          { key: "time", label: "按时间" },
+          { key: "created", label: "按创建时间" },
+          { key: "priority", label: "按优先级" }
+        ];
+    const currentKey = isCompleted && todoSort === "time" ? "completedAt" : (!isCompleted && todoSort === "completedAt" ? "time" : todoSort);
+    const menu = document.createElement("div");
+    menu.className = "todo-dropdown-menu todo-popover-anim";
+    menu.setAttribute("role", "menu");
+    menu.innerHTML = options.map((opt) => {
+      const active = currentKey === opt.key;
+      return `<button type="button" class="todo-dropdown-item${active ? " active" : ""}" data-sort-pick="${opt.key}" role="menuitem"><span class="todo-dropdown-item-label">${opt.label}</span>${active ? `<span class="todo-dropdown-check">${TODO_CHECK_SVG}</span>` : ""}</button>`;
+    }).join("");
+    menu.querySelectorAll("[data-sort-pick]").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        OverlayStore.closePopover("select");
+        todoSort = btn.dataset.sortPick || "time";
+        persistTodoSort(todoSort);
+        refreshTodoListRegion();
+      });
+    });
+    OverlayStore.openPopover({
+      id: "todo-sort-menu",
+      type: "todo-sort-menu",
+      el: menu,
+      anchorEl,
+      placement: "bottom-end",
+      offset: 6,
+      removeOnClose: true
+    });
+  });
+}
+function openTodoModeMenu(anchorEl) {
+  if (!anchorEl) return;
+  OverlayStore.togglePopover("todo-mode-menu", () => {
+    const options = [
+      { key: "list", label: "列表", icon: TODO_VIEW_LIST_SVG },
+      { key: "board", label: "看板", icon: TODO_VIEW_BOARD_SVG },
+      { key: "calendar", label: "日历", icon: TODO_VIEW_CAL_SVG }
+    ];
+    const menu = document.createElement("div");
+    menu.className = "todo-dropdown-menu todo-popover-anim";
+    menu.setAttribute("role", "menu");
+    menu.innerHTML = options.map((opt) => {
+      const active = todoMode === opt.key;
+      return `<button type="button" class="todo-dropdown-item${active ? " active" : ""}" data-mode-pick="${opt.key}" role="menuitem"><span class="todo-dropdown-icon">${opt.icon}</span><span class="todo-dropdown-item-label">${opt.label}</span>${active ? `<span class="todo-dropdown-check">${TODO_CHECK_SVG}</span>` : ""}</button>`;
+    }).join("");
+    menu.querySelectorAll("[data-mode-pick]").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        OverlayStore.closePopover("select");
+        todoMode = btn.dataset.modePick || "list";
+        persistTodoMode(todoMode);
+        refreshTodoListRegion();
+      });
+    });
+    OverlayStore.openPopover({
+      id: "todo-mode-menu",
+      type: "todo-mode-menu",
+      el: menu,
+      anchorEl,
+      placement: "bottom-end",
+      offset: 6,
+      removeOnClose: true
+    });
+  });
+}
+function openTodoCardMenu(taskId, anchorEl) {
+  if (!taskId || !anchorEl) return;
+  const task = entries.find((item) => item.id === taskId && item.kind === "todos" && item.data?.entityType === "task");
+  if (!task) return;
+  OverlayStore.togglePopover(`todo-card-menu:${taskId}`, () => {
+    const menu = document.createElement("div");
+    menu.className = "todo-dropdown-menu todo-card-popover todo-popover-anim";
+    menu.setAttribute("role", "menu");
+    menu.innerHTML = `<button type="button" class="todo-dropdown-item" data-todo-card-action="edit" role="menuitem"><span class="todo-dropdown-item-label">编辑</span></button>
+      <button type="button" class="todo-dropdown-item" data-todo-card-action="copy" role="menuitem"><span class="todo-dropdown-item-label">复制文本</span></button>
+      <button type="button" class="todo-dropdown-item danger" data-todo-card-action="trash" role="menuitem"><span class="todo-dropdown-item-label">移入回收箱</span></button>`;
+    menu.querySelectorAll("[data-todo-card-action]").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        OverlayStore.closePopover("action");
+        const act = btn.dataset.todoCardAction;
+        if (act === "edit") openTodoDialog("task", taskId);
+        else if (act === "copy") {
+          void copyPlainText(formatTodoClipboardText(task)).then((ok) => showToast(ok ? "复制成功" : "复制失败，请手动复制"));
+        } else if (act === "trash") {
+          void trashTodoTasks([taskId]);
+        }
+      });
+    });
+    OverlayStore.openPopover({
+      id: `todo-card-menu:${taskId}`,
+      type: "todo-card-menu",
+      el: menu,
+      anchorEl,
+      placement: "bottom-end",
+      offset: 4,
+      removeOnClose: true
+    });
+  });
+}
+function openTodoSheetDatePopover(anchorEl, fieldsContainer) {
+  if (!anchorEl || !todoDialogDraft) return;
+  OverlayStore.togglePopover("todo-sheet-date-popover", () => {
+    const pop = document.createElement("div");
+    pop.className = "todo-sheet-popover todo-popover-anim";
+    const mkPreset = (daysOffset, hour, minute = 0) => {
+      const d = new Date();
+      d.setSeconds(0, 0);
+      d.setDate(d.getDate() + daysOffset);
+      d.setHours(hour, minute, 0, 0);
+      return d.toISOString();
+    };
+    const nextMondayOffset = ((8 - new Date().getDay()) % 7) || 7;
+    const curLocal = localDateTimeValue(todoDialogDraft.dueStart);
+    pop.innerHTML = `<div class="todo-sheet-pop-list">
+      <button type="button" class="todo-dropdown-item" data-date-preset="${mkPreset(0, 18, 0)}"><span class="todo-dropdown-item-label">今天 18:00</span></button>
+      <button type="button" class="todo-dropdown-item" data-date-preset="${mkPreset(1, 9, 0)}"><span class="todo-dropdown-item-label">明天 09:00</span></button>
+      <button type="button" class="todo-dropdown-item" data-date-preset="${mkPreset(nextMondayOffset, 9, 0)}"><span class="todo-dropdown-item-label">下周一 09:00</span></button>
+      <label class="todo-sheet-pop-custom"><span>自定义时间</span><input type="datetime-local" data-date-custom value="${esc(curLocal)}" /></label>
+      ${todoDialogDraft.dueStart ? `<button type="button" class="todo-dropdown-item danger" data-date-preset=""><span class="todo-dropdown-item-label">清除日期</span></button>` : ""}
+    </div>`;
+    pop.querySelectorAll("[data-date-preset]").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        todoDialogDraft.dueStart = btn.dataset.datePreset || "";
+        OverlayStore.closePopover("select");
+        syncTodoTagChipsDom(fieldsContainer);
+      });
+    });
+    const customInput = pop.querySelector("[data-date-custom]");
+    customInput?.addEventListener("change", () => {
+      todoDialogDraft.dueStart = todoIso(customInput.value);
+      syncTodoTagChipsDom(fieldsContainer);
+      OverlayStore.closePopover("select");
+    });
+    OverlayStore.openPopover({
+      id: "todo-sheet-date-popover",
+      type: "todo-sheet-date-popover",
+      el: pop,
+      anchorEl,
+      ownerModalId: "todo-modal",
+      placement: "top-start",
+      offset: 8,
+      removeOnClose: true
+    });
+  });
+}
+function openTodoSheetPriorityPopover(anchorEl, fieldsContainer) {
+  if (!anchorEl || !todoDialogDraft) return;
+  OverlayStore.togglePopover("todo-sheet-priority-popover", () => {
+    const pop = document.createElement("div");
+    pop.className = "todo-sheet-popover todo-popover-anim";
+    const items = [
+      { value: 3, label: "高优先级", color: "#b84a39" },
+      { value: 2, label: "中优先级", color: "#c88757" },
+      { value: 1, label: "低优先级", color: "#5e856d" },
+      { value: 0, label: "无优先级", color: "#9ca29b" }
+    ];
+    pop.innerHTML = `<div class="todo-sheet-pop-list">${items.map((item) => {
+      const active = Number(todoDialogDraft.priority || 0) === item.value;
+      return `<button type="button" class="todo-dropdown-item${active ? " active" : ""}" data-prio-pick="${item.value}"><span class="todo-prio-dot" style="background:${item.color}"></span><span class="todo-dropdown-item-label">${item.label}</span>${active ? `<span class="todo-dropdown-check">${TODO_CHECK_SVG}</span>` : ""}</button>`;
+    }).join("")}</div>`;
+    pop.querySelectorAll("[data-prio-pick]").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        todoDialogDraft.priority = Number(btn.dataset.prioPick || 0);
+        OverlayStore.closePopover("select");
+        syncTodoTagChipsDom(fieldsContainer);
+      });
+    });
+    OverlayStore.openPopover({
+      id: "todo-sheet-priority-popover",
+      type: "todo-sheet-priority-popover",
+      el: pop,
+      anchorEl,
+      ownerModalId: "todo-modal",
+      placement: "top-start",
+      offset: 8,
+      removeOnClose: true
+    });
+  });
+}
+
+/* ---- Todo Tag Manager Bottom Sheet ---- */
+function renderTodoTagManager() {
+  const listEl = document.getElementById("todo-tag-manager-list");
+  if (!listEl) return;
+  const tags = todoAllTags();
+  const countEl = document.getElementById("todo-tag-manager-count");
+  if (countEl) countEl.textContent = `· ${tags.length}个`;
+  const usageMap = new Map(tags.map((t) => [t.id, todoTagUsageCount(t.id)]));
+  const emptyTags = tags.filter((t) => (usageMap.get(t.id) || 0) === 0);
+  const pinIcon = (filled) => filled
+    ? `<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" style="transform:rotate(42deg)" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>`
+    : `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" style="transform:rotate(42deg)" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>`;
+  const editIcon = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h4l10.2-10.2a2.1 2.1 0 0 0-3-3L5 17v3z"/><path d="M13.5 6.5l4 4"/></svg>`;
+  const rowsHtml = tags.length
+    ? tags.map((tag) => {
+        const count = usageMap.get(tag.id) || 0;
+        const isPinned = Boolean(tag.data?.pinned);
+        if (todoTagManagerEditingId === tag.id) {
+          return `<div class="tag-sheet-row is-editing"><div class="tag-sheet-rename-wrap"><span class="tag-sheet-row-hash">#</span><input type="text" class="tag-sheet-rename-input" maxlength="40" value="${esc(tag.title)}" data-todo-rename-input="${esc(tag.id)}" aria-label="重命名标签" /></div><div class="tag-sheet-row-actions"><button type="button" class="tag-sheet-text-btn confirm" data-todo-rename-save="${esc(tag.id)}">保存</button><button type="button" class="tag-sheet-text-btn" data-todo-rename-cancel="1">取消</button></div></div>`;
+        }
+        return `<div class="tag-sheet-row"><div class="tag-sheet-row-main"><span class="tag-sheet-row-hash">#</span><span class="tag-sheet-row-name">${esc(tag.title)}</span><span class="tag-sheet-row-count">${count}条</span></div><div class="tag-sheet-row-actions"><button type="button" class="tag-sheet-icon-btn${isPinned ? " is-pinned" : ""}" data-todo-pin-tag="${esc(tag.id)}" aria-label="${isPinned ? "取消置顶" : "置顶标签"}" title="${isPinned ? "取消置顶" : "置顶"}">${pinIcon(isPinned)}</button><button type="button" class="tag-sheet-icon-btn" data-todo-rename-tag="${esc(tag.id)}" aria-label="重命名标签" title="重命名">${editIcon}</button><button type="button" class="tag-sheet-icon-btn danger" data-todo-delete-tag="${esc(tag.id)}" aria-label="删除标签" title="删除">${TODO_TRASH_ICON_SVG}</button></div></div>`;
+      }).join("")
+    : `<div class="tag-sheet-empty">暂无标签，在上方输入添加</div>`;
+  const cleanBtnHtml = emptyTags.length
+    ? `<button type="button" class="tag-sheet-clean-btn" data-todo-clean-empty-tags="1">清理空标签 (${emptyTags.length})</button>`
+    : "";
+  listEl.innerHTML = `<section class="tag-sheet-section"><div class="tag-sheet-section-head"><span>全部待办标签</span>${cleanBtnHtml}</div><div class="tag-sheet-group">${rowsHtml}</div></section>`;
+
+  listEl.querySelector("[data-todo-clean-empty-tags]")?.addEventListener("click", async () => {
+    if (!emptyTags.length) return;
+    const confirmed = await showConfirmDialog({
+      title: `清理 ${emptyTags.length} 个空标签？`,
+      desc: "以下标签当前没有任何待办使用：",
+      tags: emptyTags.map((t) => t.title),
+      confirmText: "确认清理",
+      cancelText: "取消",
+      danger: true
+    });
+    if (!confirmed) return;
+    const removeIds = new Set(emptyTags.map((t) => t.id));
+    entries = entries.filter((item) => !removeIds.has(item.id));
+    if (removeIds.has(todoTagFilterId)) {
+      todoTagFilterId = "";
+      persistTodoTagFilter("");
+    }
+    persistLocal();
+    if (cloud && session) {
+      removeIds.forEach((id) => { void deleteRemote(id); });
+    }
+    todoTagManagerEditingId = "";
+    renderTodoTagManager();
+    if (currentView === "todos") refreshTodoListRegion();
+    showToast(`已清理 ${emptyTags.length} 个空标签`);
+  });
+  listEl.querySelectorAll("[data-todo-pin-tag]").forEach((btn) => btn.addEventListener("click", () => {
+    const tag = todoTagById(btn.dataset.todoPinTag || "");
+    if (!tag) return;
+    const nextPinned = !tag.data?.pinned;
+    tag.data = { ...tag.data, pinned: nextPinned };
+    tag.updatedAt = new Date().toISOString();
+    void saveTodoEntry(tag, { renderBoard: false });
+    renderTodoTagManager();
+    if (currentView === "todos") refreshTodoListRegion();
+    showToast(nextPinned ? `已置顶「${tag.title}」` : `已取消置顶「${tag.title}」`);
+  }));
+  listEl.querySelectorAll("[data-todo-rename-tag]").forEach((btn) => btn.addEventListener("click", () => {
+    todoTagManagerEditingId = btn.dataset.todoRenameTag || "";
+    renderTodoTagManager();
+    const input = listEl.querySelector(`[data-todo-rename-input="${CSS.escape(todoTagManagerEditingId)}"]`);
+    if (input) { input.focus(); input.select(); }
+  }));
+  const commitRename = async (tagId) => {
+    const tag = todoTagById(tagId);
+    const input = listEl.querySelector(`[data-todo-rename-input="${CSS.escape(tagId)}"]`);
+    const nextTitle = String(input?.value || "").trim().slice(0, 40);
+    if (!tag || !nextTitle || nextTitle === tag.title) {
+      todoTagManagerEditingId = "";
+      renderTodoTagManager();
+      return;
+    }
+    if (todoAllTags().some((item) => item.id !== tagId && item.title.toLocaleLowerCase() === nextTitle.toLocaleLowerCase())) {
+      showToast("这个标签已经存在");
+      input?.focus();
+      return;
+    }
+    const oldTitle = tag.title;
+    const now = new Date().toISOString();
+    tag.title = nextTitle;
+    tag.updatedAt = now;
+    todoLabelNameCache.set(tag.id, nextTitle);
+    const changed = [tag];
+    todoTasks().forEach((task) => {
+      if (todoTaskTagIds(task).includes(tag.id)) {
+        task.tags = [...new Set(todoTaskTagIds(task).map((id) => (id === tag.id ? nextTitle : todoLabelName(id))).filter(Boolean))];
+        task.updatedAt = now;
+        changed.push(task);
+      }
+    });
+    todoTagManagerEditingId = "";
+    persistLocal();
+    changed.forEach((item) => {
+      recordEntryMutation(item.id);
+      if (cloud && session) { markPendingSync(item.id); void saveRemote(item); }
+    });
+    renderTodoTagManager();
+    if (currentView === "todos") refreshTodoListRegion();
+    showToast(`「${oldTitle}」已重命名为「${nextTitle}」`);
+  };
+  listEl.querySelectorAll("[data-todo-rename-save]").forEach((btn) => btn.addEventListener("click", () => {
+    void commitRename(btn.dataset.todoRenameSave || "");
+  }));
+  listEl.querySelectorAll("[data-todo-rename-cancel]").forEach((btn) => btn.addEventListener("click", () => {
+    todoTagManagerEditingId = "";
+    renderTodoTagManager();
+  }));
+  listEl.querySelectorAll("[data-todo-rename-input]").forEach((input) => {
+    input.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") { ev.preventDefault(); void commitRename(input.dataset.todoRenameInput || ""); }
+      else if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); todoTagManagerEditingId = ""; renderTodoTagManager(); }
+    });
+  });
+  listEl.querySelectorAll("[data-todo-delete-tag]").forEach((btn) => btn.addEventListener("click", async () => {
+    const tagId = btn.dataset.todoDeleteTag || "";
+    const tag = todoTagById(tagId);
+    if (!tag) return;
+    const confirmed = await showConfirmDialog({
+      title: `删除标签「${tag.title}」？`,
+      desc: "删除后，关联任务仅移除此标签，任务本身不会被删除。",
+      confirmText: "删除标签",
+      cancelText: "取消",
+      danger: true
+    });
+    if (!confirmed) return;
+    const now = new Date().toISOString();
+    const changed = [];
+    todoTasks().forEach((task) => {
+      const ids = todoTaskTagIds(task);
+      if (!ids.includes(tagId)) return;
+      const nextIds = ids.filter((id) => id !== tagId);
+      task.data = { ...task.data, tagIds: nextIds, tagId: nextIds[0] || "" };
+      task.tags = nextIds.map((id) => todoLabelName(id)).filter(Boolean);
+      task.updatedAt = now;
+      changed.push(task);
+    });
+    entries = entries.filter((item) => item.id !== tagId);
+    todoLabelNameCache.delete(tagId);
+    if (todoTagFilterId === tagId) {
+      todoTagFilterId = "";
+      persistTodoTagFilter("");
+    }
+    persistLocal();
+    if (cloud && session) {
+      await deleteRemote(tagId);
+      changed.forEach((task) => { markPendingSync(task.id); void saveRemote(task); });
+    }
+    todoTagManagerEditingId = "";
+    renderTodoTagManager();
+    if (currentView === "todos") refreshTodoListRegion();
+    showToast(`已删除标签「${tag.title}」`);
+  }));
+}
+function bindTodoTagManagerEvents() {
+  if (todoTagManagerEventsBound) return;
+  todoTagManagerEventsBound = true;
+  document.getElementById("todo-tag-create-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const input = event.currentTarget.elements.tag;
+    const title = String(input?.value || "").trim().slice(0, 40);
+    if (!title) return;
+    const { created } = findOrCreateGlobalTodoTag(title);
+    if (!created) {
+      showToast("这个标签已经存在");
+      return;
+    }
+    input.value = "";
+    renderTodoTagManager();
+    if (currentView === "todos") refreshTodoListRegion();
+    showToast("标签已添加");
+  });
+}
+function openTodoTagManager() {
+  bindTodoTagManagerEvents();
+  todoTagManagerEditingId = "";
+  document.getElementById("todo-tag-create-form")?.reset();
+  renderTodoTagManager();
+  showModal("todo-tag-manager-modal");
+}
+
+/* ---- Todo Trash Bottom Sheet (30-day auto purge) ---- */
+function todoTrashMetaLine(task) {
+  const tagNames = todoTaskTagNames(task);
+  const tagPart = tagNames.length ? `# ${tagNames[0]} · ` : "";
+  return `${tagPart}${formatTrashDeletedTime(task?.data?.trashedAt)}`;
+}
+function syncTodoTrashChrome() {
+  const sheet = document.getElementById("todo-trash-sheet");
+  const list = trashedTodos();
+  const validIds = new Set(list.map((t) => t.id));
+  todoTrashSelectedIds = new Set([...todoTrashSelectedIds].filter((id) => validIds.has(id)));
+  if (!list.length && todoTrashMultiSelect) todoTrashMultiSelect = false;
+  const selCount = todoTrashSelectedIds.size;
+  const allSelected = list.length > 0 && selCount === list.length;
+
+  const countEl = document.getElementById("todo-trash-count");
+  const selectedTitleEl = document.getElementById("todo-trash-selected-title");
+  const multiBtn = document.getElementById("todo-trash-multiselect-btn");
+  const selectAllBtn = document.getElementById("todo-trash-select-all-btn");
+  const emptyBtn = document.getElementById("todo-trash-empty-btn");
+  const batchDelBtn = document.getElementById("todo-trash-batch-delete-btn");
+  const batchRestoreBtn = document.getElementById("todo-trash-batch-restore-btn");
+  if (countEl) countEl.textContent = String(list.length);
+  if (selectedTitleEl) selectedTitleEl.textContent = `已选 ${selCount} 项`;
+  if (multiBtn) { multiBtn.hidden = !list.length; multiBtn.disabled = !list.length; }
+  if (selectAllBtn) selectAllBtn.textContent = allSelected ? "取消全选" : "全选";
+  if (emptyBtn) emptyBtn.hidden = !list.length;
+  if (batchDelBtn) { batchDelBtn.textContent = `彻底删除 (${selCount})`; batchDelBtn.disabled = selCount === 0; }
+  if (batchRestoreBtn) { batchRestoreBtn.textContent = `恢复 (${selCount})`; batchRestoreBtn.disabled = selCount === 0; }
+  if (sheet) {
+    sheet.classList.toggle("is-multiselect", todoTrashMultiSelect);
+    sheet.querySelector(".note-trash-title-normal")?.setAttribute("aria-hidden", String(todoTrashMultiSelect));
+    sheet.querySelector(".note-trash-title-select")?.setAttribute("aria-hidden", String(!todoTrashMultiSelect));
+    sheet.querySelector(".note-trash-actions-normal")?.setAttribute("aria-hidden", String(todoTrashMultiSelect));
+    sheet.querySelector(".note-trash-actions-select")?.setAttribute("aria-hidden", String(!todoTrashMultiSelect));
+    sheet.querySelector(".note-trash-footer-select")?.setAttribute("aria-hidden", String(!todoTrashMultiSelect));
+  }
+  document.querySelectorAll("#todo-trash-list .note-trash-card").forEach((card) => {
+    const id = card.dataset.todoTrashId || "";
+    const isSel = todoTrashMultiSelect && todoTrashSelectedIds.has(id);
+    card.classList.toggle("is-selected", isSel);
+    card.setAttribute("aria-selected", String(isSel));
+  });
+}
+function animateRemoveTodoTrashCards(ids) {
+  const uniqueIds = [...new Set(ids)].filter(Boolean);
+  if (!uniqueIds.length) return Promise.resolve();
+  const prefersReduced = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+  const wraps = uniqueIds
+    .map((id) => document.querySelector(`#todo-trash-list .note-trash-card-wrap[data-todo-trash-wrap="${CSS.escape(id)}"]`))
+    .filter(Boolean);
+  if (!wraps.length || prefersReduced) return Promise.resolve();
+  wraps.forEach((wrap) => {
+    wrap.style.maxHeight = `${wrap.offsetHeight}px`;
+    void wrap.offsetHeight;
+    wrap.classList.add("is-removing");
+    wrap.style.maxHeight = "0px";
+  });
+  return new Promise((resolve) => setTimeout(resolve, 250));
+}
+async function restoreTrashedTodos(ids, { exitMultiSelect = false } = {}) {
+  const targets = [...new Set(ids)].filter((id) => id && !todoTrashBusyIds.has(id));
+  if (!targets.length) return;
+  targets.forEach((id) => todoTrashBusyIds.add(id));
+  try {
+    await animateRemoveTodoTrashCards(targets);
+    const restored = [];
+    const now = new Date().toISOString();
+    targets.forEach((id) => {
+      const task = entries.find((item) => item.id === id && item.kind === "todos" && item.data?.entityType === "task");
+      if (!task) return;
+      const nextData = { ...(task.data || {}) };
+      delete nextData.trashedAt;
+      task.data = nextData;
+      task.updatedAt = now;
+      restored.push(task);
+    });
+    if (exitMultiSelect) {
+      todoTrashMultiSelect = false;
+      todoTrashSelectedIds.clear();
+    } else {
+      targets.forEach((id) => todoTrashSelectedIds.delete(id));
+    }
+    persistLocal();
+    if (currentView === "todos") refreshTodoListRegion();
+    else updateCounts();
+    renderTodoTrashList();
+    showToast(restored.length > 1 ? `已恢复 ${restored.length} 条待办` : "已恢复到待办列表");
+    if (cloud && session) {
+      restored.forEach((task) => {
+        markPendingSync(task.id);
+        void saveRemote(task).then((ok) => { if (ok) clearPendingSync(task.id); });
+      });
+    }
+  } finally {
+    targets.forEach((id) => todoTrashBusyIds.delete(id));
+  }
+}
+async function permanentlyDeleteTrashedTodos(ids, { isEmptyAll = false, exitMultiSelect = false } = {}) {
+  const targets = [...new Set(ids)].filter((id) => id && !todoTrashBusyIds.has(id));
+  if (!targets.length) return;
+  targets.forEach((id) => todoTrashBusyIds.add(id));
+  try {
+    await animateRemoveTodoTrashCards(targets);
+    const delSet = new Set(targets);
+    targets.forEach((id) => {
+      clearPendingSync(id);
+      todoTrashSelectedIds.delete(id);
+    });
+    entries = entries.filter((item) => !delSet.has(item.id));
+    if (exitMultiSelect) {
+      todoTrashMultiSelect = false;
+      todoTrashSelectedIds.clear();
+    }
+    persistLocal();
+    if (currentView === "todos") refreshTodoListRegion();
+    else updateCounts();
+    renderTodoTrashList();
+    showToast(isEmptyAll ? "待办回收箱已清空" : "已彻底删除");
+    for (const id of delSet) {
+      await deleteRemote(id);
+    }
+  } finally {
+    targets.forEach((id) => todoTrashBusyIds.delete(id));
+  }
+}
+function renderTodoTrashList() {
+  const list = trashedTodos();
+  const container = document.getElementById("todo-trash-list");
+  if (!container) return;
+  if (!list.length) {
+    container.innerHTML = `<div class="note-trash-empty">回收箱是空的<small>删除的待办会暂时保存在这里，30 天后自动清理</small></div>`;
+    syncTodoTrashChrome();
+    return;
+  }
+  container.innerHTML = list.map((task) => {
+    const id = esc(task.id);
+    const meta = esc(todoTrashMetaLine(task));
+    const isSel = todoTrashMultiSelect && todoTrashSelectedIds.has(task.id);
+    return `<div class="note-trash-card-wrap" data-todo-trash-wrap="${id}"><article class="note-trash-card${isSel ? " is-selected" : ""}" data-todo-trash-id="${id}" tabindex="0" aria-selected="${isSel}"><span class="note-trash-check-slot" aria-hidden="true"><span class="note-trash-check">${TODO_CHECK_SVG}</span></span><div class="note-trash-card-body"><p class="note-trash-card-text">${esc(task.title || "（无标题）")}</p><p class="note-trash-card-meta">${meta}</p></div><button type="button" class="note-trash-restore-btn" data-todo-trash-restore="${id}">恢复</button></article></div>`;
+  }).join("");
+  container.querySelectorAll("[data-todo-trash-restore]").forEach((btn) => {
+    btn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (todoTrashMultiSelect) return;
+      void restoreTrashedTodos([btn.dataset.todoTrashRestore]);
+    });
+  });
+  container.querySelectorAll(".note-trash-card").forEach((card) => {
+    const id = card.dataset.todoTrashId || "";
+    let pressTimer = null;
+    let startX = 0;
+    let startY = 0;
+    let moved = false;
+    const clearPress = () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } };
+    card.addEventListener("pointerdown", (event) => {
+      if (todoTrashMultiSelect || event.target?.closest?.("[data-todo-trash-restore]") || (event.button && event.button !== 0)) return;
+      startX = event.clientX; startY = event.clientY; moved = false; clearPress();
+      pressTimer = setTimeout(() => {
+        pressTimer = null;
+        if (moved) return;
+        todoTrashSuppressClick = true;
+        clearTimeout(todoTrashSuppressTimer);
+        todoTrashSuppressTimer = setTimeout(() => { todoTrashSuppressClick = false; }, 450);
+        todoTrashMultiSelect = true;
+        todoTrashSelectedIds.add(id);
+        try { navigator.vibrate?.(15); } catch {}
+        syncTodoTrashChrome();
+      }, 450);
+    });
+    card.addEventListener("pointermove", (event) => {
+      if (!pressTimer) return;
+      if (Math.hypot(event.clientX - startX, event.clientY - startY) > 10) { moved = true; clearPress(); }
+    });
+    card.addEventListener("pointerup", clearPress);
+    card.addEventListener("pointercancel", clearPress);
+    card.addEventListener("pointerleave", clearPress);
+    card.addEventListener("click", (event) => {
+      if (event.target?.closest?.("[data-todo-trash-restore]")) return;
+      if (todoTrashSuppressClick) { todoTrashSuppressClick = false; return; }
+      if (todoTrashMultiSelect) {
+        if (todoTrashSelectedIds.has(id)) todoTrashSelectedIds.delete(id);
+        else todoTrashSelectedIds.add(id);
+        syncTodoTrashChrome();
+      }
+    });
+  });
+  syncTodoTrashChrome();
+}
+function bindTodoTrashEvents() {
+  if (todoTrashEventsBound) return;
+  todoTrashEventsBound = true;
+  document.getElementById("todo-trash-multiselect-btn")?.addEventListener("click", () => {
+    todoTrashMultiSelect = trashedTodos().length > 0;
+    syncTodoTrashChrome();
+  });
+  document.getElementById("todo-trash-done-btn")?.addEventListener("click", () => {
+    todoTrashMultiSelect = false;
+    todoTrashSelectedIds.clear();
+    syncTodoTrashChrome();
+  });
+  document.getElementById("todo-trash-select-all-btn")?.addEventListener("click", () => {
+    const list = trashedTodos();
+    const allSel = list.length > 0 && todoTrashSelectedIds.size === list.length;
+    todoTrashSelectedIds = allSel ? new Set() : new Set(list.map((t) => t.id));
+    syncTodoTrashChrome();
+  });
+  document.getElementById("todo-trash-batch-restore-btn")?.addEventListener("click", () => {
+    const ids = [...todoTrashSelectedIds];
+    if (ids.length) void restoreTrashedTodos(ids, { exitMultiSelect: true });
+  });
+  document.getElementById("todo-trash-batch-delete-btn")?.addEventListener("click", async () => {
+    const ids = [...todoTrashSelectedIds];
+    if (!ids.length) return;
+    const confirmed = await showConfirmDialog({
+      title: `彻底删除 ${ids.length} 条待办`,
+      desc: "删除后将无法恢复，确认继续吗？",
+      confirmText: "彻底删除",
+      cancelText: "取消",
+      danger: true
+    });
+    if (!confirmed) return;
+    await permanentlyDeleteTrashedTodos(ids, { exitMultiSelect: true });
+  });
+  document.getElementById("todo-trash-empty-btn")?.addEventListener("click", async () => {
+    const list = trashedTodos();
+    if (!list.length) return;
+    const confirmed = await showConfirmDialog({
+      title: "清空待办回收箱",
+      desc: `将彻底删除回收箱中的 ${list.length} 条待办，无法恢复。`,
+      confirmText: "清空回收箱",
+      cancelText: "取消",
+      danger: true
+    });
+    if (!confirmed) return;
+    await permanentlyDeleteTrashedTodos(list.map((t) => t.id), { isEmptyAll: true, exitMultiSelect: true });
+  });
+  const sheet = document.getElementById("todo-trash-sheet");
+  const handle = document.getElementById("todo-trash-handle");
+  const header = document.getElementById("todo-trash-header");
+  let dragStartY = 0; let dragStartTime = 0; let dragDeltaY = 0; let dragging = false;
+  const startDrag = (event) => {
+    if (!OverlayStore.hasModal("todo-trash-modal") || event.target?.closest?.("button") || event.touches.length !== 1) return;
+    dragging = true; dragStartY = event.touches[0].clientY; dragStartTime = performance.now(); dragDeltaY = 0;
+    sheet?.classList.add("is-dragging");
+  };
+  const moveDrag = (event) => {
+    if (!dragging || event.touches.length !== 1) return;
+    dragDeltaY = Math.max(0, event.touches[0].clientY - dragStartY);
+    if (dragDeltaY > 0 && event.cancelable) event.preventDefault();
+    if (sheet) sheet.style.transform = `translate3d(0, ${dragDeltaY}px, 0)`;
+  };
+  const endDrag = () => {
+    if (!dragging) return;
+    dragging = false;
+    const velocity = dragDeltaY / Math.max(1, performance.now() - dragStartTime);
+    const shouldClose = dragDeltaY > 84 || (velocity > 0.45 && dragDeltaY > 32);
+    if (sheet) { sheet.classList.remove("is-dragging"); sheet.style.transform = ""; }
+    if (shouldClose) OverlayStore.popModal("todo-trash-modal", "swipe");
+  };
+  [handle, header].filter(Boolean).forEach((target) => {
+    target.addEventListener("touchstart", startDrag, { passive: true });
+    target.addEventListener("touchmove", moveDrag, { passive: false });
+    target.addEventListener("touchend", endDrag, { passive: true });
+    target.addEventListener("touchcancel", endDrag, { passive: true });
+  });
+}
+function openTodoTrashModal() {
+  bindTodoTrashEvents();
+  purgeExpiredTrashedTodos();
+  todoTrashMultiSelect = false;
+  todoTrashSelectedIds.clear();
+  renderTodoTrashList();
+  const modal = document.getElementById("todo-trash-modal");
+  if (!modal) return;
+  document.body.classList.add("note-trash-sheet-open");
+  OverlayStore.pushModal({
+    id: "todo-trash-modal",
+    type: "sheet",
+    level: "L3",
+    el: modal,
+    backdrop: true,
+    closeOnBackdrop: true,
+    backdropClass: "is-sheet-backdrop",
+    exitDurationMs: 240,
+    backdropExitMs: 200,
+    onClose: () => {
+      document.body.classList.remove("note-trash-sheet-open");
+      todoTrashMultiSelect = false;
+      todoTrashSelectedIds.clear();
+    }
+  });
+}
+
+/* ---- Todo Binding Helpers ---- */
+function bindTodoTagBarClicks(tagBar) {
+  tagBar?.querySelectorAll("[data-todo-tag-pill]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      todoTagFilterId = btn.dataset.todoTagPill || "";
+      pendingStoredTodoTagFilterId = "";
+      persistTodoTagFilter(todoTagFilterId);
+      refreshTodoListRegion();
+    });
+  });
+}
+function bindTodoFilterBarClicks(filterBar) {
+  filterBar?.querySelector("[data-todo-status-toggle]")?.addEventListener("click", (event) => {
+    event.stopPropagation();
+    openTodoStatusMenu(event.currentTarget);
+  });
+  filterBar?.querySelector("[data-todo-sort-toggle]")?.addEventListener("click", (event) => {
+    event.stopPropagation();
+    openTodoSortMenu(event.currentTarget);
+  });
+  filterBar?.querySelector("[data-todo-mode-toggle]")?.addEventListener("click", (event) => {
+    event.stopPropagation();
+    openTodoModeMenu(event.currentTarget);
+  });
+}
+function bindTodoListInteractions(scope) {
+  if (!scope) return;
+  scope.querySelectorAll("[data-todo-complete]").forEach((btn) => {
+    btn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (todoMultiSelect) {
+        toggleTodoSelection(btn.dataset.todoComplete || "");
+        return;
+      }
+      void handleTodoParentToggle(btn.dataset.todoComplete || "");
+    });
+  });
+  scope.querySelectorAll("[data-todo-subtask]").forEach((btn) => {
+    btn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (todoMultiSelect) {
+        toggleTodoSelection(btn.dataset.todoSubtask || "");
+        return;
+      }
+      void handleTodoSubtaskToggle(btn.dataset.todoSubtask || "", Number(btn.dataset.subtaskIndex), btn);
+    });
+  });
+  scope.querySelectorAll("[data-todo-card-menu]").forEach((btn) => {
+    btn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      openTodoCardMenu(btn.dataset.todoCardMenu || "", btn);
+    });
+  });
+  scope.querySelectorAll("[data-todo-select-toggle]").forEach((btn) => {
+    btn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      toggleTodoSelection(btn.dataset.todoSelectToggle || "");
+    });
+  });
+  scope.querySelectorAll(".todo-task[data-todo-task-id]").forEach((card) => {
+    const taskId = card.dataset.todoTaskId || "";
+    let pressTimer = null;
+    let startX = 0;
+    let startY = 0;
+    let moved = false;
+    const clearPress = () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } };
+    card.addEventListener("pointerdown", (event) => {
+      if (todoMultiSelect) return;
+      if (event.target?.closest?.("button, input, textarea, select")) return;
+      if (event.button && event.button !== 0) return;
+      startX = event.clientX; startY = event.clientY; moved = false; clearPress();
+      pressTimer = setTimeout(() => {
+        pressTimer = null;
+        if (moved) return;
+        todoSuppressClick = true;
+        clearTimeout(todoSuppressTimer);
+        todoSuppressTimer = setTimeout(() => { todoSuppressClick = false; }, 450);
+        try { navigator.vibrate?.(15); } catch {}
+        setTodoMultiSelect(true, taskId);
+      }, 450);
+    });
+    card.addEventListener("pointermove", (event) => {
+      if (!pressTimer) return;
+      if (Math.hypot(event.clientX - startX, event.clientY - startY) > 10) { moved = true; clearPress(); }
+    });
+    card.addEventListener("pointerup", clearPress);
+    card.addEventListener("pointercancel", clearPress);
+    card.addEventListener("pointerleave", clearPress);
+    card.addEventListener("contextmenu", (event) => {
+      if (!todoMultiSelect && window.matchMedia?.("(pointer: coarse)")?.matches) {
+        event.preventDefault();
+      }
+    });
+    card.addEventListener("click", (event) => {
+      if (event.target?.closest?.("[data-todo-complete], [data-todo-subtask], [data-todo-card-menu], [data-todo-select-toggle]")) return;
+      if (todoSuppressClick) { todoSuppressClick = false; return; }
+      if (todoMultiSelect) {
+        toggleTodoSelection(taskId);
+        return;
+      }
+      openTodoDialog("task", taskId);
+    });
+  });
+  scope.querySelectorAll("[data-todo-week]").forEach((btn) => btn.addEventListener("click", () => {
+    todoWeekOffset += Number(btn.dataset.todoWeek);
+    refreshTodoListRegion();
+  }));
+  scope.querySelectorAll("[data-todo-drag]").forEach((el) => el.addEventListener("dragstart", (event) => {
+    event.dataTransfer.setData("text/plain", el.dataset.todoDrag);
+    event.dataTransfer.effectAllowed = "move";
+  }));
+  scope.querySelectorAll("[data-todo-drop-date], [data-todo-drop-status]").forEach((el) => {
+    el.addEventListener("dragover", (event) => { event.preventDefault(); el.classList.add("drag-over"); });
+    el.addEventListener("dragleave", () => el.classList.remove("drag-over"));
+    el.addEventListener("drop", async (event) => {
+      event.preventDefault();
+      el.classList.remove("drag-over");
+      const task = entries.find((item) => item.id === event.dataTransfer.getData("text/plain") && item.kind === "todos");
+      if (!task) return;
+      const now = new Date().toISOString();
+      if (el.dataset.todoDropDate) {
+        const oldStart = todoDate(task.data?.dueStart);
+        const oldEnd = todoDate(task.data?.dueEnd);
+        const source = oldStart || oldEnd;
+        const time = `${String(source ? source.getHours() : 9).padStart(2, "0")}:${String(source ? source.getMinutes() : 0).padStart(2, "0")}:00`;
+        const moved = new Date(`${el.dataset.todoDropDate}T${time}`);
+        if (oldStart) {
+          const duration = oldEnd ? oldEnd.getTime() - oldStart.getTime() : 0;
+          task.data = { ...task.data, dueStart: moved.toISOString(), dueEnd: oldEnd ? new Date(moved.getTime() + duration).toISOString() : "" };
+        } else if (oldEnd) task.data = { ...task.data, dueEnd: moved.toISOString() };
+        else task.data = { ...task.data, dueStart: moved.toISOString() };
+      } else {
+        const nextStatus = el.dataset.todoDropStatus || "pending";
+        task.data = { ...task.data, status: nextStatus, completedAt: nextStatus === "completed" ? (task.data?.completedAt || now) : "" };
+      }
+      task.updatedAt = now;
+      await saveTodoEntry(task, { renderBoard: false });
+      refreshTodoListRegion();
+    });
+  });
+}
+function bindTodoHeaderChrome() {
+  if (todoHeaderChromeBound) return;
+  todoHeaderChromeBound = true;
+  document.getElementById("mobile-todo-add")?.addEventListener("click", (event) => {
+    event.stopPropagation();
+    OverlayStore.closePopover("todo-add");
+    openTodoDialog("task");
+  });
+  document.getElementById("mobile-todo-tag-title-btn")?.addEventListener("click", (event) => {
+    event.stopPropagation();
+    closeMobileSidebar();
+    document.querySelector(".topbar")?.classList.remove("search-open");
+    openTodoHeaderTagMenu(event.currentTarget);
+  });
 }
 function bindTodo() {
-  if (!window.__tianziTodoDeleteActionsBound) {
-    window.__tianziTodoDeleteActionsBound = true;
-    let noteCollapseResizeRaf = 0;
-window.addEventListener("resize", () => {
-  if (currentView !== "notes" || noteCollapseResizeRaf) return;
-  noteCollapseResizeRaf = requestAnimationFrame(() => {
-    noteCollapseResizeRaf = 0;
-    document.querySelectorAll("[data-note-card]").forEach(updateNoteCardCollapse);
-  });
-});
-document.addEventListener("click", (event) => {
-      const listDelete = event.target.closest("[data-todo-list-delete]");
-      const tagDelete = event.target.closest("[data-todo-label-delete]");
-      if (listDelete) void removeTodoList(listDelete.dataset.todoListDelete);
-      if (tagDelete) void removeTodoLabel(tagDelete.dataset.todoLabelDelete);
+  bindTodoHeaderChrome();
+  if (!window.__tianziTodoNoteCollapseResizeBound) {
+    window.__tianziTodoNoteCollapseResizeBound = true;
+    let raf = 0;
+    window.addEventListener("resize", () => {
+      if (currentView !== "notes" || raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        document.querySelectorAll("[data-note-card]").forEach(updateNoteCardCollapse);
+      });
     });
   }
   if (!window.__tianziTodoQuickSubmitBound) {
@@ -1924,13 +3696,34 @@ document.addEventListener("click", (event) => {
       const submitButton = quick.querySelector('button[type="submit"]');
       if (submitButton) submitButton.disabled = true;
       const now = new Date().toISOString();
-      const taskId = crypto.randomUUID();
-      const listId = todoListScope === "all" ? TODO_INBOX_ID : todoListScope;
-      const selectedTag = todoLabels(listId).some((tag) => tag.id === todoTagFilterId) ? todoTagFilterId : "";
-      const entry = { id: taskId, kind: "todos", title: parsed.title.slice(0, 120), content: "", tags: [], data: { entityType: "task", status: "pending", listId, tagId: selectedTag, dueStart: parsed.dueStart, dueEnd: "", remindAt: "", subtasks: [] }, createdAt: now, updatedAt: now };
+      const tagIds = todoTagFilterId && todoTagById(todoTagFilterId) ? [todoTagFilterId] : [];
+      const tagNames = tagIds.map((id) => todoLabelName(id)).filter(Boolean);
+      const entry = {
+        id: crypto.randomUUID(),
+        kind: "todos",
+        title: parsed.title.slice(0, 120),
+        content: "",
+        tags: tagNames,
+        data: {
+          entityType: "task",
+          status: "pending",
+          priority: 0,
+          tagIds,
+          tagId: tagIds[0] || "",
+          completedAt: "",
+          dueStart: parsed.dueStart,
+          dueEnd: "",
+          remindAt: "",
+          subtasks: [],
+          listMigratedAt: now
+        },
+        createdAt: now,
+        updatedAt: now
+      };
       try {
-        await saveTodoEntry(entry);
+        await saveTodoEntry(entry, { renderBoard: false });
         quick.reset();
+        refreshTodoListRegion();
         showToast("任务已添加");
       } catch (error) {
         showToast(`保存失败：${error.message || "请重试"}`);
@@ -1943,338 +3736,320 @@ document.addEventListener("click", (event) => {
       }
     });
   }
-  const fieldsContainer = document.querySelector("#todo-form-fields");
-  if (fieldsContainer && !window.__tianziTodoMobileModalBound) {
-    window.__tianziTodoMobileModalBound = true;
-    const syncTodoDueUi = () => {
-      const dueInput = fieldsContainer.querySelector(".todo-meta-due-input");
-      const dueBtn = fieldsContainer.querySelector(".todo-meta-due-btn");
-      const dueLabel = fieldsContainer.querySelector("[data-todo-due-label]");
-      const dueClear = fieldsContainer.querySelector("[data-todo-due-clear]");
-      if (!dueInput || !dueBtn || !dueLabel || !dueClear) return;
-      const text = dueInput.value ? todoDateLabel(dueInput.value) : "";
-      dueLabel.textContent = text;
-      dueLabel.hidden = !text;
-      dueClear.hidden = !text;
-      dueBtn.classList.toggle("is-active", Boolean(text));
-    };
-    const applyTodoMobileTag = (tagId, tagTitle) => {
-      const hiddenInput = fieldsContainer.querySelector('input[name="tagId"]');
-      const toggleBtn = fieldsContainer.querySelector("[data-todo-tag-toggle]");
-      const chip = fieldsContainer.querySelector("[data-todo-tag-chip]");
-      const panel = fieldsContainer.querySelector("#todo-mobile-tag-panel");
-      if (hiddenInput) hiddenInput.value = tagId;
-      if (chip) {
-        chip.textContent = tagTitle;
-        chip.hidden = !tagTitle;
+
+  const fieldsContainer = document.getElementById("todo-form-fields");
+  if (fieldsContainer && !window.__tianziTodoModalFieldsBound) {
+    window.__tianziTodoModalFieldsBound = true;
+    const appendInlineSubtask = (rawTitle = "", { focus = true } = {}) => {
+      if (!todoDialogDraft) return;
+      const clean = String(rawTitle || "").trim().slice(0, 160);
+      const newItem = { id: crypto.randomUUID(), title: clean, completed: false };
+      todoDialogDraft.subtasks.push(newItem);
+      const listEl = fieldsContainer.querySelector("#todo-sheet-subtasks-list");
+      if (listEl) {
+        listEl.innerHTML = renderTodoSheetSubtasksHtml();
+        if (focus) {
+          const inp = listEl.querySelector(`[data-todo-draft-subtask-input="${CSS.escape(newItem.id)}"]`);
+          inp?.focus({ preventScroll: true });
+        }
       }
-      if (toggleBtn) {
-        toggleBtn.classList.toggle("is-active", Boolean(tagTitle));
-        toggleBtn.setAttribute("aria-expanded", "false");
-      }
-      panel?.querySelectorAll("[data-todo-pick-tag]").forEach((btn) => {
-        btn.classList.toggle("selected", btn.dataset.todoPickTag === tagId);
-      });
-      if (panel) panel.hidden = true;
     };
-    const addTodoMobileQuickTag = async () => {
-      const input = fieldsContainer.querySelector("[data-todo-quick-tag-input]");
-      const listInput = fieldsContainer.querySelector('input[name="listId"]');
-      const panel = fieldsContainer.querySelector("#todo-mobile-tag-panel");
-      if (!input || !listInput || !panel) return;
-      const title = input.value.trim().slice(0, 40);
+    const commitNewTagFromSheet = (rawValue) => {
+      if (!todoDialogDraft) return;
+      const title = String(rawValue || "").trim().slice(0, 40);
       if (!title) return;
-      const listId = listInput.value || TODO_INBOX_ID;
-      const existing = todoLabels(listId).find((tag) => tag.title.toLocaleLowerCase() === title.toLocaleLowerCase());
-      if (existing) {
-        panel.innerHTML = renderTodoMobileTagOptions(listId, existing.id);
-        applyTodoMobileTag(existing.id, existing.title);
+      const { entry, created } = findOrCreateGlobalTodoTag(title);
+      if (!entry) return;
+      if (!todoDialogDraft.tagIds.includes(entry.id)) todoDialogDraft.tagIds.push(entry.id);
+      const chipsWrap = fieldsContainer.querySelector("#todo-sheet-chips");
+      if (chipsWrap) {
+        chipsWrap.innerHTML = renderTodoSheetTagChipsHtml();
+        const tagInput = chipsWrap.querySelector("[data-todo-draft-tag-input]");
+        if (tagInput) syncNoteTagInputWidth(tagInput);
+      }
+      syncTodoTagChipsDom(fieldsContainer);
+      showToast(created ? "标签已添加并选中" : "已选中标签");
+    };
+
+    fieldsContainer.addEventListener("click", (event) => {
+      if (!todoDialogDraft) return;
+      const tagBtn = event.target.closest("[data-todo-draft-tag]");
+      if (tagBtn) {
+        const id = tagBtn.dataset.todoDraftTag || "";
+        if (todoDialogDraft.tagIds.includes(id)) {
+          todoDialogDraft.tagIds = todoDialogDraft.tagIds.filter((item) => item !== id);
+        } else {
+          todoDialogDraft.tagIds.push(id);
+        }
+        syncTodoTagChipsDom(fieldsContainer);
         return;
       }
-      const now = new Date().toISOString();
-      const entry = { id: crypto.randomUUID(), kind: "todos", title, content: "", tags: [], data: { entityType: "tag", listId }, createdAt: now, updatedAt: now };
-      await saveTodoEntry(entry, { renderBoard: false });
-      panel.innerHTML = renderTodoMobileTagOptions(listId, entry.id);
-      applyTodoMobileTag(entry.id, entry.title);
-      showToast("标签已创建");
-    };
-    fieldsContainer.addEventListener("click", (event) => {
-      const tagToggle = event.target.closest("[data-todo-tag-toggle]");
-      if (tagToggle) {
-        const panel = fieldsContainer.querySelector("#todo-mobile-tag-panel");
-        if (panel) {
-          panel.hidden = !panel.hidden;
-          tagToggle.setAttribute("aria-expanded", String(!panel.hidden));
+      if (event.target.closest("[data-todo-draft-due-clear]")) {
+        todoDialogDraft.dueStart = "";
+        syncTodoTagChipsDom(fieldsContainer);
+        return;
+      }
+      if (event.target.closest("[data-todo-draft-prio-clear]")) {
+        todoDialogDraft.priority = 0;
+        syncTodoTagChipsDom(fieldsContainer);
+        return;
+      }
+      const subToggle = event.target.closest("[data-todo-draft-subtask-toggle]");
+      if (subToggle) {
+        const sid = subToggle.dataset.todoDraftSubtaskToggle || "";
+        const item = todoDialogDraft.subtasks.find((s) => s.id === sid);
+        if (item) {
+          item.completed = !item.completed;
+          subToggle.setAttribute("aria-pressed", String(item.completed));
+          subToggle.closest(".todo-sheet-subtask-row")?.classList.toggle("is-complete", item.completed);
+          if (item.completed) pulseCheckboxEl(subToggle);
         }
         return;
       }
-      const pickTag = event.target.closest("[data-todo-pick-tag]");
-      if (pickTag) {
-        const tagId = pickTag.dataset.todoPickTag || "";
-        const tagTitle = tagId ? pickTag.textContent.trim() : "";
-        applyTodoMobileTag(tagId, tagTitle);
+      const subRemove = event.target.closest("[data-todo-draft-subtask-remove]");
+      if (subRemove) {
+        const sid = subRemove.dataset.todoDraftSubtaskRemove || "";
+        todoDialogDraft.subtasks = todoDialogDraft.subtasks.filter((s) => s.id !== sid);
+        const listEl = fieldsContainer.querySelector("#todo-sheet-subtasks-list");
+        if (listEl) listEl.innerHTML = renderTodoSheetSubtasksHtml();
         return;
       }
-      if (event.target.closest("[data-todo-quick-tag-add]")) {
-        void addTodoMobileQuickTag();
-        return;
-      }
-      if (event.target.closest("[data-todo-due-clear]")) {
-        const dueInput = fieldsContainer.querySelector(".todo-meta-due-input");
-        if (dueInput) dueInput.value = "";
-        syncTodoDueUi();
-        return;
-      }
-      const dueInput = event.target.closest(".todo-meta-due-input");
-      if (dueInput) {
-        try { dueInput.showPicker?.(); } catch {}
+      const toolBtn = event.target.closest("[data-todo-tool]");
+      if (toolBtn) {
+        const tool = toolBtn.dataset.todoTool;
+        if (tool === "date" || tool === "date-chip") {
+          event.stopPropagation();
+          openTodoSheetDatePopover(toolBtn, fieldsContainer);
+        } else if (tool === "priority" || tool === "priority-chip") {
+          event.stopPropagation();
+          openTodoSheetPriorityPopover(toolBtn, fieldsContainer);
+        } else if (tool === "subtask") {
+          const addInput = fieldsContainer.querySelector("[data-todo-draft-subtask-new]");
+          addInput?.focus({ preventScroll: true });
+        } else if (tool === "tag") {
+          const tagInput = fieldsContainer.querySelector("[data-todo-draft-tag-input]");
+          if (tagInput) {
+            tagInput.scrollIntoView({ behavior: "smooth", inline: "end", block: "nearest" });
+            tagInput.focus({ preventScroll: true });
+          }
+        } else if (tool === "trash" && todoDialogDraft.id) {
+          const targetId = todoDialogDraft.id;
+          closeModal("todo-modal");
+          void trashTodoTasks([targetId]);
+        }
       }
     });
+
     fieldsContainer.addEventListener("input", (event) => {
-      if (event.target.matches(".todo-meta-due-input")) syncTodoDueUi();
+      if (!todoDialogDraft) return;
+      const t = event.target;
+      if (t.matches('input[name="title"]')) todoDialogDraft.title = t.value;
+      else if (t.matches('textarea[name="content"]')) {
+        todoDialogDraft.content = t.value;
+        autoGrowTodoTextarea(t);
+      } else if (t.matches("[data-todo-draft-subtask-input]")) {
+        const sid = t.dataset.todoDraftSubtaskInput || "";
+        const item = todoDialogDraft.subtasks.find((s) => s.id === sid);
+        if (item) item.title = t.value;
+      } else if (t.matches("[data-todo-draft-tag-input]")) {
+        syncNoteTagInputWidth(t);
+      } else if (t.matches('input[name="dueStart"]')) {
+        todoDialogDraft.dueStart = todoIso(t.value);
+      } else if (t.matches('input[name="remindAt"]')) {
+        todoDialogDraft.remindAt = todoIso(t.value);
+      }
     });
+
     fieldsContainer.addEventListener("change", (event) => {
-      if (event.target.matches(".todo-meta-due-input")) syncTodoDueUi();
+      if (!todoDialogDraft) return;
+      const t = event.target;
+      if (t.matches('select[name="priority"]')) todoDialogDraft.priority = Number(t.value || 0);
+      else if (t.matches('select[name="status"]')) todoDialogDraft.status = t.value || "pending";
+      else if (t.matches('input[name="dueStart"]')) todoDialogDraft.dueStart = todoIso(t.value);
+      else if (t.matches('input[name="remindAt"]')) todoDialogDraft.remindAt = todoIso(t.value);
     });
+
     fieldsContainer.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" && !event.isComposing && !event.repeat && event.target.matches('input[name="title"]')) {
+      if (!todoDialogDraft) return;
+      const t = event.target;
+      const isEnter = event.key === "Enter" || event.keyCode === 13;
+      if (!isEnter) return;
+      if (t.matches("[data-todo-draft-subtask-new]")) {
         event.preventDefault();
         event.stopPropagation();
-        if (!todoDialogSubmitted && document.querySelector("#todo-form")?.dataset.submitting !== "true") {
-          document.querySelector("#todo-form")?.requestSubmit();
-        }
+        if (event.isComposing || event.repeat) return;
+        const val = t.value.trim();
+        if (!val) return;
+        t.value = "";
+        appendInlineSubtask(val, { focus: false });
+        t.focus({ preventScroll: true });
         return;
       }
-      if (event.key === "Enter" && !event.isComposing && event.target.matches("[data-todo-quick-tag-input]")) {
+      if (t.matches("[data-todo-draft-subtask-input]")) {
         event.preventDefault();
-        void addTodoMobileQuickTag();
-      }
-    });
-  }
-  if (!window.__tianziTodoInlineEditBound) {
-    window.__tianziTodoInlineEditBound = true;
-    const startTodoInlineEdit = (cardEl, field = "title") => {
-      if (!cardEl || cardEl.classList.contains("is-trashed") || cardEl.dataset.inlineEditing === "true") return;
-      const taskId = cardEl.dataset.todoTaskId;
-      const task = entries.find((item) => item.id === taskId && item.kind === "todos" && !item.data?.trashedAt);
-      if (!task) return;
-      const bodyEl = cardEl.querySelector(".todo-task-body");
-      if (!bodyEl) return;
-      const isContent = field === "content";
-      const targetEl = isContent ? bodyEl.querySelector(":scope > p") : bodyEl.querySelector(":scope > strong");
-      if (!targetEl) return;
-      cardEl.dataset.inlineEditing = "true";
-      const wasDraggable = cardEl.getAttribute("draggable") === "true";
-      if (wasDraggable) cardEl.setAttribute("draggable", "false");
-      const editor = document.createElement(isContent ? "textarea" : "input");
-      editor.className = isContent ? "todo-inline-edit-textarea" : "todo-inline-edit-input";
-      if (!isContent) {
-        editor.type = "text";
-        editor.maxLength = 120;
-        editor.value = task.title || "";
-        editor.setAttribute("aria-label", "修改待办标题");
-      } else {
-        editor.maxLength = 4000;
-        editor.rows = Math.max(2, Math.min(6, String(task.content || "").split("\n").length));
-        editor.value = task.content || "";
-        editor.setAttribute("aria-label", "修改待办备注");
-      }
-      targetEl.replaceWith(editor);
-      editor.focus({ preventScroll: true });
-      if (typeof editor.setSelectionRange === "function") {
-        const len = editor.value.length;
-        editor.setSelectionRange(len, len);
-      }
-      let finished = false;
-      const onOutsidePointerDown = (event) => {
-        if (event.target === editor || editor.contains(event.target)) return;
-        editor.blur();
-      };
-      document.addEventListener("pointerdown", onOutsidePointerDown, true);
-      const finish = (commit) => {
-        if (finished) return;
-        finished = true;
-        document.removeEventListener("pointerdown", onOutsidePointerDown, true);
-        delete cardEl.dataset.inlineEditing;
-        if (wasDraggable) cardEl.setAttribute("draggable", "true");
-        const raw = editor.value.trim();
-        const nextVal = isContent ? raw : (raw ? raw.slice(0, 120) : (task.title || ""));
-        const prevVal = isContent ? (task.content || "") : (task.title || "");
-        const changed = commit && nextVal !== prevVal && (isContent || Boolean(nextVal));
-        if (changed) {
-          if (isContent) task.content = nextVal;
-          else task.title = nextVal;
-          task.updatedAt = new Date().toISOString();
-          void saveTodoEntry(task, { renderBoard: false });
-          if (searchQuery) {
-            render();
-            return;
-          }
-          updateCounts();
-        }
-        const finalVal = changed ? nextVal : prevVal;
-        if (isContent && !finalVal) {
-          editor.remove();
+        event.stopPropagation();
+        if (event.isComposing || event.repeat) return;
+        const sid = t.dataset.todoDraftSubtaskInput || "";
+        const idx = todoDialogDraft.subtasks.findIndex((s) => s.id === sid);
+        if (idx >= 0 && idx < todoDialogDraft.subtasks.length - 1) {
+          const next = todoDialogDraft.subtasks[idx + 1];
+          fieldsContainer.querySelector(`[data-todo-draft-subtask-input="${CSS.escape(next.id)}"]`)?.focus({ preventScroll: true });
         } else {
-          const restored = document.createElement(isContent ? "p" : "strong");
-          restored.textContent = finalVal;
-          editor.replaceWith(restored);
+          const addInput = fieldsContainer.querySelector("[data-todo-draft-subtask-new]");
+          addInput?.focus({ preventScroll: true });
         }
-        if (window.matchMedia("(max-width: 700px)").matches && (window.scrollX || window.scrollY)) {
-          window.scrollTo(0, 0);
-          requestAnimationFrame(() => window.scrollTo(0, 0));
-        }
-      };
-      editor.addEventListener("blur", () => finish(true));
-      editor.addEventListener("keydown", (event) => {
-        if (event.key === "Escape") {
-          event.preventDefault();
-          event.stopPropagation();
-          finish(false);
-        } else if (event.key === "Enter" && !event.isComposing && (!isContent || event.ctrlKey || event.metaKey)) {
-          event.preventDefault();
-          event.stopPropagation();
-          finish(true);
-        }
-      });
-      editor.addEventListener("click", (event) => event.stopPropagation());
-      editor.addEventListener("dblclick", (event) => event.stopPropagation());
-    };
-    const isTodoEditIgnoredTarget = (target) => Boolean(
-      target?.closest?.("button, a, input, textarea, select, .todo-check, .todo-subtask, .todo-task-actions")
-    );
-    document.addEventListener("dblclick", (event) => {
-      const card = event.target?.closest?.("#todo .todo-task[data-todo-task-id]");
-      if (!card || isTodoEditIgnoredTarget(event.target)) return;
-      const field = event.target.closest(".todo-task-body > p") ? "content" : "title";
-      startTodoInlineEdit(card, field);
-    });
-    let lastTodoTapAt = 0;
-    let lastTodoTapCardId = "";
-    let lastTodoTapX = 0;
-    let lastTodoTapY = 0;
-    let todoTouchStart = null;
-    document.addEventListener("touchstart", (event) => {
-      const card = event.target?.closest?.("#todo .todo-task[data-todo-task-id]");
-      if (!card || event.touches.length !== 1 || isTodoEditIgnoredTarget(event.target)) {
-        todoTouchStart = null;
         return;
       }
-      todoTouchStart = { x: event.touches[0].clientX, y: event.touches[0].clientY, cardId: card.dataset.todoTaskId };
-    }, { passive: true });
-    document.addEventListener("touchend", (event) => {
-      if (!todoTouchStart || event.changedTouches.length !== 1) {
-        todoTouchStart = null;
+      if (t.matches("[data-todo-draft-tag-input]")) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.isComposing || event.repeat) return;
+        const val = t.value.trim();
+        if (!val) return;
+        t.dataset.committing = "true";
+        t.value = "";
+        commitNewTagFromSheet(val);
         return;
       }
-      const t = event.changedTouches[0];
-      const moved = Math.hypot(t.clientX - todoTouchStart.x, t.clientY - todoTouchStart.y);
-      const startCardId = todoTouchStart.cardId;
-      todoTouchStart = null;
-      const card = event.target?.closest?.("#todo .todo-task[data-todo-task-id]");
-      if (moved > 12 || !card || card.dataset.todoTaskId !== startCardId || isTodoEditIgnoredTarget(event.target)) {
-        lastTodoTapAt = 0;
-        return;
+      if (t.matches('input[name="title"]')) {
+        if (event.isComposing || event.repeat) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (!todoDialogSubmitted && document.getElementById("todo-form")?.dataset.submitting !== "true") {
+          const submitBtn = document.querySelector('#todo-form button[type="submit"]');
+          document.getElementById("todo-form")?.requestSubmit(submitBtn || undefined);
+        }
       }
-      const now = Date.now();
-      if (now - lastTodoTapAt <= 320 && lastTodoTapCardId === startCardId && Math.hypot(t.clientX - lastTodoTapX, t.clientY - lastTodoTapY) <= 28) {
-        lastTodoTapAt = 0;
-        lastTodoTapCardId = "";
-        if (event.cancelable) event.preventDefault();
-        const field = event.target.closest(".todo-task-body > p") ? "content" : "title";
-        startTodoInlineEdit(card, field);
-      } else {
-        lastTodoTapAt = now;
-        lastTodoTapCardId = startCardId;
-        lastTodoTapX = t.clientX;
-        lastTodoTapY = t.clientY;
+    }, true);
+    fieldsContainer.addEventListener("keypress", (event) => {
+      const t = event.target;
+      if ((event.key === "Enter" || event.keyCode === 13) && t?.matches?.("[data-todo-draft-subtask-new], [data-todo-draft-subtask-input], [data-todo-draft-tag-input]")) {
+        event.preventDefault();
+        event.stopPropagation();
       }
-    });
+    }, true);
+
+    fieldsContainer.addEventListener("blur", (event) => {
+      const t = event.target;
+      if (t?.matches?.("[data-todo-draft-tag-input]") && t.value.trim() && t.dataset.committing !== "true") {
+        const val = t.value.trim();
+        t.value = "";
+        commitNewTagFromSheet(val);
+      }
+    }, true);
   }
-  const quick = document.querySelector("#todo-quick-form"); if (!quick) return;
-  document.querySelectorAll("[data-todo-view-menu-toggle]").forEach((el) => el.addEventListener("click", (event) => {
-    event.stopPropagation();
-    const menu = document.querySelector("#todo-view-menu");
-    if (!menu) return;
-    OverlayStore.togglePopover("todo-view-menu", () => {
-      OverlayStore.openPopover({
-        id: "todo-view-menu",
-        type: "todo-view-menu",
-        el: menu,
-        anchorEl: el,
-        placement: "bottom-start",
-        offset: 6,
-        restoreOnClose: true
-      });
+
+  const todoSection = document.getElementById("todo");
+  if (!todoSection) return;
+  todoSection.querySelectorAll("[data-todo-add]").forEach((el) => el.addEventListener("click", () => openTodoDialog("task")));
+  todoSection.querySelectorAll("[data-todo-tag-manage]").forEach((el) => el.addEventListener("click", openTodoTagManager));
+  todoSection.querySelectorAll("[data-todo-trash-open]").forEach((el) => el.addEventListener("click", openTodoTrashModal));
+  todoSection.querySelector("[data-todo-select-all]")?.addEventListener("click", () => {
+    const visible = todosForView();
+    const allSel = visible.length > 0 && todoSelectedIds.size === visible.length;
+    todoSelectedIds = allSel ? new Set() : new Set(visible.map((t) => t.id));
+    syncTodoMultiSelectChrome();
+  });
+  todoSection.querySelector("[data-todo-select-done]")?.addEventListener("click", () => setTodoMultiSelect(false));
+  todoSection.querySelector("[data-todo-batch-complete]")?.addEventListener("click", async () => {
+    const ids = [...todoSelectedIds];
+    if (!ids.length) return;
+    const now = new Date().toISOString();
+    ids.forEach((id) => {
+      cancelTodoAutoComplete(id);
+      const task = entries.find((item) => item.id === id && item.kind === "todos" && item.data?.entityType === "task");
+      if (!task) return;
+      task.data = { ...task.data, status: "completed", completedAt: now };
+      task.updatedAt = now;
+      recordEntryMutation(task.id);
+      if (cloud && session) { markPendingSync(task.id); void saveRemote(task); }
     });
-  }));
-  document.querySelectorAll("[data-todo-add]").forEach((el) => el.addEventListener("click", () => openTodoDialog("task")));
-  document.querySelectorAll("[data-todo-list-add]").forEach((el) => el.addEventListener("click", () => openTodoDialog("list")));
-  document.querySelectorAll("[data-todo-list-edit]").forEach((el) => el.addEventListener("click", (event) => { event.stopPropagation(); openTodoDialog("list", el.dataset.todoListEdit); }));
-  document.querySelectorAll("[data-todo-label-add]").forEach((el) => el.addEventListener("click", () => { closeTodoViewMenu(); openTodoDialog("tag"); }));
-  document.querySelectorAll("[data-todo-label-edit]").forEach((el) => el.addEventListener("click", (event) => { event.stopPropagation(); closeTodoViewMenu(); openTodoDialog("tag", el.dataset.todoLabelEdit); }));
-  document.querySelectorAll("[data-todo-view]").forEach((el) => el.addEventListener("click", () => { todoView = el.dataset.todoView; persistTodoView(todoView); closeTodoViewMenu(); render(); }));
-  document.querySelectorAll("[data-todo-tag]").forEach((el) => el.addEventListener("click", () => { const nextTag = el.dataset.todoTag || ""; todoTagFilterId = todoTagFilterId === nextTag ? "" : nextTag; pendingStoredTodoTagFilterId = ""; persistTodoTagFilter(todoTagFilterId); closeTodoViewMenu(); render(); }));
-  document.querySelectorAll("[data-todo-list-scope]").forEach((el) => el.addEventListener("change", () => { todoListScope = el.value; pendingStoredTodoListScope = ""; persistTodoListScope(todoListScope); todoTagFilterId = ""; pendingStoredTodoTagFilterId = ""; persistTodoTagFilter(""); render(); }));
-  document.querySelectorAll("[data-todo-mode]").forEach((el) => el.addEventListener("click", () => { todoMode = el.dataset.todoMode; render(); }));
-  document.querySelectorAll("[data-todo-sort]").forEach((el) => el.addEventListener("change", () => { todoSort = el.value; render(); }));
-  document.querySelectorAll("[data-todo-week]").forEach((el) => el.addEventListener("click", () => { todoWeekOffset += Number(el.dataset.todoWeek); render(); }));
-  document.querySelectorAll("[data-todo-complete]").forEach((el) => el.addEventListener("click", () => { const task = entries.find((item) => item.id === el.dataset.todoComplete); if (!task) return; task.data = { ...task.data, status: task.data.status === "completed" ? "pending" : "completed" }; task.updatedAt = new Date().toISOString(); saveTodoEntry(task, { renderBoard: false }); patchTodoCompletionCard(task); }));
-  document.querySelectorAll("[data-todo-subtask]").forEach((el) => el.addEventListener("click", async () => { const task = entries.find((item) => item.id === el.dataset.todoSubtask); const index = Number(el.dataset.subtaskIndex); if (!task?.data?.subtasks?.[index]) return; const subtasks = [...task.data.subtasks]; subtasks[index] = { ...subtasks[index], completed: !subtasks[index].completed }; task.data = { ...task.data, subtasks }; task.updatedAt = new Date().toISOString(); await saveTodoEntry(task); }));
-  document.querySelectorAll("[data-todo-edit]").forEach((el) => el.addEventListener("click", () => openTodoDialog("task", el.dataset.todoEdit)));
-  document.querySelectorAll("[data-todo-trash]").forEach((el) => el.addEventListener("click", async () => { const task = entries.find((item) => item.id === el.dataset.todoTrash); if (!task) return; task.data = { ...task.data, trashedAt: new Date().toISOString() }; task.updatedAt = new Date().toISOString(); await saveTodoEntry(task); showToast("已移入回收站"); }));
-  document.querySelectorAll("[data-todo-restore]").forEach((el) => el.addEventListener("click", async () => { const task = entries.find((item) => item.id === el.dataset.todoRestore); if (!task) return; const { trashedAt, ...data } = task.data; task.data = data; task.updatedAt = new Date().toISOString(); await saveTodoEntry(task); showToast("任务已恢复"); }));
-  document.querySelectorAll("[data-todo-purge]").forEach((el) => el.addEventListener("click", async () => { if (!window.confirm("永久删除后无法恢复，确定继续吗？")) return; const id = el.dataset.todoPurge; entries = entries.filter((item) => item.id !== id); persistLocal(); if (cloud && session) await deleteRemote(id); render(); showToast("任务已永久删除"); }));
-  document.querySelectorAll("[data-todo-drag]").forEach((el) => el.addEventListener("dragstart", (event) => { event.dataTransfer.setData("text/plain", el.dataset.todoDrag); event.dataTransfer.effectAllowed = "move"; }));
-  document.querySelectorAll("[data-todo-drop-date], [data-todo-drop-status]").forEach((el) => { el.addEventListener("dragover", (event) => { event.preventDefault(); el.classList.add("drag-over"); }); el.addEventListener("dragleave", () => el.classList.remove("drag-over")); el.addEventListener("drop", async (event) => { event.preventDefault(); el.classList.remove("drag-over"); const task = entries.find((item) => item.id === event.dataTransfer.getData("text/plain")); if (!task) return; if (el.dataset.todoDropDate) { const oldStart = todoDate(task.data?.dueStart); const oldEnd = todoDate(task.data?.dueEnd); const source = oldStart || oldEnd; const time = `${String(source ? source.getHours() : 9).padStart(2, "0")}:${String(source ? source.getMinutes() : 0).padStart(2, "0")}:00`; const moved = new Date(`${el.dataset.todoDropDate}T${time}`); if (oldStart) { const duration = oldEnd ? oldEnd.getTime() - oldStart.getTime() : 0; task.data = { ...task.data, dueStart: moved.toISOString(), dueEnd: oldEnd ? new Date(moved.getTime() + duration).toISOString() : "" }; } else if (oldEnd) task.data = { ...task.data, dueEnd: moved.toISOString() }; else task.data = { ...task.data, dueStart: moved.toISOString() }; } else task.data = { ...task.data, status: el.dataset.todoDropStatus }; task.updatedAt = new Date().toISOString(); await saveTodoEntry(task); }); });
-  const todoForm = document.querySelector("#todo-form");
+    persistLocal();
+    setTodoMultiSelect(false);
+    refreshTodoListRegion();
+    showToast(`已完成 ${ids.length} 条待办`);
+  });
+  todoSection.querySelector("[data-todo-batch-trash]")?.addEventListener("click", () => {
+    const ids = [...todoSelectedIds];
+    if (ids.length) void trashTodoTasks(ids, { exitMulti: true });
+  });
+
+  bindTodoTagBarClicks(document.getElementById("todo-tag-filter-bar"));
+  bindTodoFilterBarClicks(document.getElementById("todo-filter-bar"));
+  bindTodoListInteractions(document.getElementById("todo-main-content"));
+
+  const todoForm = document.getElementById("todo-form");
   if (todoForm && !window.__tianziTodoDialogSubmitBound) {
     window.__tianziTodoDialogSubmitBound = true;
     todoForm.addEventListener("submit", async (event) => {
       event.preventDefault();
-      if (todoForm.dataset.submitting === "true" || todoDialogSubmitted || document.querySelector("#todo-modal")?.hidden) return;
-      const values = new FormData(todoForm); const now = new Date().toISOString(); const old = entries.find((item) => item.id === todoDialogId);
-      if (todoDialogAction === "list" && !String(values.get("title") || "").trim()) return;
-      if (todoDialogAction !== "list" && !String(values.get("title") || "").trim()) return;
-      const dueStartValue = todoDialogAction === "task" ? todoIso(values.get("dueStart")) : "";
-      const hasDueEndInput = values.has("dueEnd");
-      let dueEndValue = todoDialogAction === "task" ? (hasDueEndInput ? todoIso(values.get("dueEnd")) : (old?.data?.dueEnd || "")) : "";
-      if (dueStartValue && dueEndValue && new Date(dueEndValue) < new Date(dueStartValue)) {
-        if (hasDueEndInput) { showToast("结束时间不能早于截止时间"); return; }
-        dueEndValue = "";
+      if (todoForm.dataset.submitting === "true" || todoDialogSubmitted || document.getElementById("todo-modal")?.hidden || !todoDialogDraft) return;
+      // 阻止在子任务/标签输入框按回车引发的隐式表单提交
+      const activeEl = document.activeElement;
+      if (!event.submitter && activeEl?.matches?.("[data-todo-draft-subtask-new], [data-todo-draft-subtask-input], [data-todo-draft-tag-input]")) {
+        return;
+      }
+      // 如果用户在「+ 添加子任务」输入框里写了文字但没按回车，直接一并收进子任务列表
+      const pendingSubInput = todoForm.querySelector("[data-todo-draft-subtask-new]");
+      const pendingSubTitle = String(pendingSubInput?.value || "").trim().slice(0, 160);
+      if (pendingSubTitle) {
+        todoDialogDraft.subtasks.push({ id: crypto.randomUUID(), title: pendingSubTitle, completed: false });
+        if (pendingSubInput) pendingSubInput.value = "";
+      }
+      const title = String(todoDialogDraft.title || todoForm.elements.title?.value || "").trim();
+      if (!title) {
+        showToast("请输入要完成的事项");
+        todoForm.querySelector('input[name="title"]')?.focus({ preventScroll: true });
+        return;
       }
       todoForm.dataset.submitting = "true";
-      const submitButtons = [...document.querySelectorAll('#todo-form button[type="submit"], [form="todo-form"][type="submit"]')];
-      submitButtons.forEach((btn) => { btn.disabled = true; });
+      const submitBtns = [...todoForm.querySelectorAll('button[type="submit"]')];
+      submitBtns.forEach((btn) => { btn.disabled = true; });
       try {
-        if (todoDialogAction === "list") {
-          const title = String(values.get("title") || "").trim();
-          const entry = { id: old?.id || crypto.randomUUID(), kind: "todos", title: title.slice(0, 120), content: "", tags: [], data: { entityType: "list", icon: String(values.get("icon") || "•").trim().slice(0, 2) || "•", color: /^#[0-9a-f]{6}$/i.test(values.get("color")) ? values.get("color") : "#6f8b72" }, createdAt: old?.createdAt || now, updatedAt: now };
-          todoDialogSubmitted = true;
-          await saveTodoEntry(entry, { renderBoard: false }); todoListScope = entry.id; pendingStoredTodoListScope = ""; persistTodoListScope(todoListScope); todoTagFilterId = ""; pendingStoredTodoTagFilterId = ""; persistTodoTagFilter(""); todoView = "all"; persistTodoView("all"); showToast(old ? "清单已更新" : "清单已创建");
-        } else if (todoDialogAction === "tag") {
-          const title = String(values.get("title") || "").trim(); const listId = old?.data?.listId || (todoListScope === "all" ? TODO_INBOX_ID : todoListScope);
-          const duplicate = todoLabels(listId).find((tag) => tag.title.toLocaleLowerCase() === title.toLocaleLowerCase() && tag.id !== old?.id);
-          if (duplicate) { showToast("这个清单下已有同名标签"); return; }
-          const entry = { id: old?.id || crypto.randomUUID(), kind: "todos", title: title.slice(0, 40), content: "", tags: [], data: { entityType: "tag", listId }, createdAt: old?.createdAt || now, updatedAt: now };
-          todoDialogSubmitted = true;
-          await saveTodoEntry(entry, { renderBoard: false }); todoTagFilterId = entry.id; pendingStoredTodoTagFilterId = ""; persistTodoTagFilter(todoTagFilterId); showToast(old ? "标签已更新" : "标签已创建");
-        } else {
-          const title = String(values.get("title") || "").trim(); const previous = Array.isArray(old?.data?.subtasks) ? old.data.subtasks : [];
-          const subtasks = String(values.get("subtasks") || "").split(/\r?\n/).map((text) => text.trim()).filter(Boolean).map((text) => previous.find((item) => item.title === text) || { id: crypto.randomUUID(), title: text.slice(0, 160), completed: false });
-          const status = values.has("status") ? String(values.get("status") || "pending") : (old?.data?.status || "pending");
-          const remindAt = values.has("remindAt") ? todoIso(values.get("remindAt")) : (old?.data?.remindAt || "");
-          const entry = { id: old?.id || crypto.randomUUID(), kind: "todos", title: title.slice(0, 120), content: String(values.get("content") || "").trim(), tags: [], data: { ...old?.data, entityType: "task", status, listId: String(values.get("listId") || TODO_INBOX_ID), tagId: String(values.get("tagId") || ""), dueStart: dueStartValue, dueEnd: dueEndValue, remindAt, subtasks }, createdAt: old?.createdAt || now, updatedAt: now };
-          todoDialogSubmitted = true;
-          await saveTodoEntry(entry, { renderBoard: false }); showToast(old ? "任务已更新" : "任务已创建");
-        }
-        closeModal("todo-modal"); render();
+        const now = new Date().toISOString();
+        const old = todoDialogDraft.id ? entries.find((item) => item.id === todoDialogDraft.id) : null;
+        const cleanSubtasks = todoDialogDraft.subtasks
+          .map((s) => ({ id: s.id || crypto.randomUUID(), title: String(s.title || "").trim().slice(0, 160), completed: Boolean(s.completed) }))
+          .filter((s) => s.title);
+        const tagIds = [...new Set(todoDialogDraft.tagIds.filter((id) => Boolean(todoTagById(id))))];
+        const tagNames = [...new Set(tagIds.map((id) => todoLabelName(id)).filter(Boolean))];
+        const nextStatus = todoDialogDraft.status || old?.data?.status || "pending";
+        const completedAt = nextStatus === "completed" ? (old?.data?.completedAt || now) : "";
+        const entry = {
+          id: old?.id || crypto.randomUUID(),
+          kind: "todos",
+          title: title.slice(0, 120),
+          content: String(todoDialogDraft.content || "").trim().slice(0, 4000),
+          tags: tagNames,
+          data: {
+            ...(old?.data || {}),
+            entityType: "task",
+            status: nextStatus,
+            priority: [0, 1, 2, 3].includes(Number(todoDialogDraft.priority)) ? Number(todoDialogDraft.priority) : 0,
+            tagIds,
+            tagId: tagIds[0] || "",
+            completedAt,
+            dueStart: todoDialogDraft.dueStart || "",
+            dueEnd: todoDialogDraft.dueEnd || "",
+            remindAt: todoDialogDraft.remindAt || "",
+            subtasks: cleanSubtasks,
+            listMigratedAt: old?.data?.listMigratedAt || now
+          },
+          createdAt: old?.createdAt || now,
+          updatedAt: now
+        };
+        todoDialogSubmitted = true;
+        await saveTodoEntry(entry, { renderBoard: false });
+        showToast(old ? "待办已更新" : "待办已创建");
+        todoDialogDraft = null;
+        closeModal("todo-modal");
+        render();
       } catch (error) {
         todoDialogSubmitted = false;
         showToast(`保存失败：${error.message || "请重试"}`);
       } finally {
         todoForm.dataset.submitting = "false";
-        submitButtons.forEach((btn) => { btn.disabled = false; });
+        submitBtns.forEach((btn) => { btn.disabled = false; });
       }
     });
   }
@@ -2286,8 +4061,8 @@ function checkTodoReminders() {
 }
 function renderTodayTodoReminder() {
   const today = dateKey(new Date());
-  const tasks = todoTasks().filter((task) => !task.data?.trashedAt && task.data?.status !== "completed" && dateKey(todoDate(task.data?.dueStart || task.data?.dueEnd) || new Date(0)) === today).sort((a, b) => new Date(a.data?.dueStart || a.data?.dueEnd) - new Date(b.data?.dueStart || b.data?.dueEnd));
-  const items = tasks.length ? `<ul class="todo-today-list">${tasks.map((task) => `<li><span>${esc(task.title)}</span><time>${todoDateLabel(task.data?.dueStart || task.data?.dueEnd)}</time></li>`).join("")}</ul>` : `<p class="todo-today-empty">今天没有待办事项。</p>`;
+  const tasks = todoTasks().filter((task) => !task.data?.trashedAt && task.data?.status !== "completed" && dateKey(todoDate(todoDueValue(task)) || new Date(0)) === today).sort((a, b) => new Date(todoDueValue(a)) - new Date(todoDueValue(b)));
+  const items = tasks.length ? `<ul class="todo-today-list">${tasks.map((task) => `<li><span>${esc(task.title)}</span><time>${todoRelativeTimeLabel(todoDueValue(task))}</time></li>`).join("")}</ul>` : `<p class="todo-today-empty">今天没有待办事项。</p>`;
   return `<section class="todo-today-card"><div class="todo-today-heading"><div><span class="module-symbol">${symbols.todos}</span><div><h3>今日待办</h3><small>${tasks.length ? `${tasks.length} 项待完成` : "按截止日期汇总"}</small></div></div><a class="text-link" href="#todos" data-view-link="todos">打开待办 →</a></div>${items}</section>`;
 }
 function renderHome() {
@@ -2337,8 +4112,9 @@ function render() {
   document.body.classList.toggle("kb-focus-mode", inKbFocus);
   if (!inKbFocus) closeSpaceOverlay();
   document.body.classList.toggle("novel-fullscreen", Boolean(activeNovelBookId && novelFullscreen));
-  document.body.classList.toggle("mobile-fab-view", ["notes", "knowledge", "skills", "assets", "todos"].includes(currentView) || (currentView === "novels" && !activeNovelBookId));
+  document.body.classList.toggle("mobile-fab-view", ["notes", "knowledge", "skills", "assets"].includes(currentView) || (currentView === "novels" && !activeNovelBookId));
   document.body.classList.toggle("mobile-note-plus-on", Boolean(mobileNavConfig?.showNotePlus));
+  updateTodoHeaderChrome();
   updateMobileBottomNavActive();
   const globalSearchInput = document.querySelector("#global-search");
   if (globalSearchInput) {
@@ -3427,9 +5203,10 @@ function showModal(id) {
   const isMobileNoteSheet = id === "entry-modal"
     && el.classList.contains("note-sheet-mode")
     && window.matchMedia("(max-width: 700px)").matches;
+  const isMobileTodoSheet = id === "todo-modal" && el.classList.contains("todo-sheet-mode");
   const isSheet = isMobileNoteSheet
-    || (id === "todo-modal" && el.classList.contains("todo-mobile-sheet"))
-    || (id === "tag-manager-modal" && window.matchMedia("(max-width: 700px)").matches);
+    || isMobileTodoSheet
+    || ((id === "tag-manager-modal" || id === "todo-tag-manager-modal") && window.matchMedia("(max-width: 700px)").matches);
   const type = level === "L4" ? "confirm" : (isSheet ? "sheet" : "dialog");
   const isNoteDeleteCard = id === "note-action-modal" && el.classList.contains("is-note-delete-card");
   OverlayStore.pushModal({
@@ -3439,14 +5216,18 @@ function showModal(id) {
     el,
     backdrop: true,
     closeOnBackdrop: true,
-    backdropClass: isMobileNoteSheet ? "is-sheet-backdrop" : "",
-    exitDurationMs: isNoteDeleteCard ? 150 : (isMobileNoteSheet ? 220 : 0),
-    backdropExitMs: isMobileNoteSheet ? 200 : 0,
+    backdropClass: isMobileTodoSheet ? "is-sheet-backdrop is-blur-sheet" : (isMobileNoteSheet ? "is-sheet-backdrop" : ""),
+    exitDurationMs: isNoteDeleteCard ? 150 : ((isMobileNoteSheet || isMobileTodoSheet) ? 220 : 0),
+    backdropExitMs: (isMobileNoteSheet || isMobileTodoSheet) ? 200 : 0,
     onClose: () => {
       if (id === "app-confirm-modal") {
         const resolve = pendingAppConfirmResolve;
         pendingAppConfirmResolve = null;
         if (resolve) resolve(false);
+        return;
+      }
+      if (id === "todo-modal") {
+        todoDialogDraft = null;
         return;
       }
       if (id === "entry-modal" && activeModalNoteState) {
@@ -4453,7 +6234,7 @@ async function convertNoteToTodo(id, { deleteOriginal = false } = {}) {
     title,
     content: contentText,
     tags: [],
-    data: { entityType: "task", status: "pending", listId: TODO_INBOX_ID, tagId: "", dueStart: "", dueEnd: "", remindAt: "", subtasks, fromNoteId: entry.id },
+    data: { entityType: "task", status: "pending", priority: 0, tagIds: [], tagId: "", completedAt: "", dueStart: "", dueEnd: "", remindAt: "", subtasks, fromNoteId: entry.id, listMigratedAt: now },
     createdAt: now,
     updatedAt: now
   };
@@ -4463,7 +6244,7 @@ async function convertNoteToTodo(id, { deleteOriginal = false } = {}) {
   persistLocal();
   render();
   if (cloud && session) await saveRemote(todoEntry);
-  const convertedLabel = listItems ? `已转为待办（含 ${listItems.length} 条分待办）` : "已转为待办（收集箱）";
+  const convertedLabel = listItems ? `已转为待办（含 ${listItems.length} 条子待办）` : "已转为待办";
   if (deleteOriginal) {
     await deleteEntryById(entry.id, { skipConfirm: true });
   }
@@ -5260,17 +7041,44 @@ function closeMobileTopbarMenu() {
 function renderMobileTopbarMenu() {
   const menu = document.querySelector("#mobile-topbar-menu");
   if (!menu) return;
+  if (currentView === "todos") {
+    const trashCount = trashedTodos().length;
+    menu.classList.add("is-todo-menu");
+    menu.innerHTML = `<button type="button" class="todo-topbar-menu-item" data-todo-top-action="multiselect"><span class="todo-topbar-menu-icon">${TODO_MULTI_ICON_SVG}</span><span>多选</span></button>
+      <button type="button" class="todo-topbar-menu-item" data-todo-top-action="tags"><span class="todo-topbar-menu-icon">${TODO_TAG_ICON_SVG}</span><span>标签管理</span></button>
+      <button type="button" class="todo-topbar-menu-item" data-todo-top-action="trash"><span class="todo-topbar-menu-icon">${TODO_TRASH_ICON_SVG}</span><span>回收箱</span>${trashCount ? `<span class="todo-topbar-menu-badge">${trashCount}</span>` : ""}</button>
+      <div class="todo-topbar-menu-divider" role="separator"></div>
+      <div class="todo-topbar-menu-section-label">视图精简</div>
+      <label class="todo-topbar-menu-switch-row" for="todo-hide-tagbar-toggle"><span>隐藏标签栏</span><input type="checkbox" class="todo-menu-switch-input" id="todo-hide-tagbar-toggle"${todoHideTagBar ? " checked" : ""} /><span class="todo-menu-switch-track" aria-hidden="true"><span class="todo-menu-switch-thumb"></span></span></label>
+      <label class="todo-topbar-menu-switch-row" for="todo-hide-filterbar-toggle"><span>隐藏筛选与排序</span><input type="checkbox" class="todo-menu-switch-input" id="todo-hide-filterbar-toggle"${todoHideFilterBar ? " checked" : ""} /><span class="todo-menu-switch-track" aria-hidden="true"><span class="todo-menu-switch-thumb"></span></span></label>`;
+    menu.querySelectorAll("[data-todo-top-action]").forEach((btn) => {
+      btn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        closeMobileTopbarMenu();
+        const act = btn.dataset.todoTopAction;
+        if (act === "multiselect") setTodoMultiSelect(true);
+        else if (act === "tags") openTodoTagManager();
+        else if (act === "trash") openTodoTrashModal();
+      });
+    });
+    menu.querySelectorAll(".todo-topbar-menu-switch-row").forEach((row) => {
+      row.addEventListener("click", (event) => event.stopPropagation());
+    });
+    menu.querySelector("#todo-hide-tagbar-toggle")?.addEventListener("change", (event) => {
+      setTodoHideTagBar(Boolean(event.currentTarget.checked));
+    });
+    menu.querySelector("#todo-hide-filterbar-toggle")?.addEventListener("change", (event) => {
+      setTodoHideFilterBar(Boolean(event.currentTarget.checked));
+    });
+    return;
+  }
+  menu.classList.remove("is-todo-menu");
   let items = [];
   if (currentView === "notes") {
     const trashCount = trashedNotes().length;
     items = [
       { label: `回收箱${trashCount ? ` (${trashCount})` : ""}`, action: () => openNoteTrashModal() },
       { label: "管理标签", action: () => openTagManager() }
-    ];
-  } else if (currentView === "todos") {
-    items = [
-      { label: "＋ 新建任务", action: () => openTodoDialog("task") },
-      { label: "＋ 新建清单", action: () => openTodoDialog("list") }
     ];
   } else if (currentView === "novels") {
     items = activeNovelBookId
@@ -5484,17 +7292,27 @@ async function syncCloudEntries({ silent = false, includeTags = false } = {}) {
     }
     mergePendingLocalEntries(previousEntries);
     migrateKnowledgeEntries(entries);
+    const todoMig = migrateTodoEntries(entries);
     lastCloudSyncAt = Date.now();
+    purgeExpiredTrashedTodos();
     syncStoredTodoListScopeAfterLoad();
     persistLocal();
+    if (todoMig.changed) {
+      todoMig.mutated.forEach((item) => {
+        markPendingSync(item.id);
+        void saveRemote(item);
+      });
+    }
     if (includeTags) await loadNoteTagsRemote();
     const kbTyping = Boolean(document.activeElement?.closest?.("#kb-workspace [contenteditable], #kb-workspace input, #kb-workspace textarea"));
     const noteModalOpen = Boolean(!document.getElementById("entry-modal")?.hidden && activeModalNoteState);
     const inlineNoteTyping = Boolean(document.activeElement?.closest?.("#inline-note-form"));
     const todoModalOpen = Boolean(!document.getElementById("todo-modal")?.hidden);
+    const todoTrashOpen = Boolean(!document.getElementById("todo-trash-modal")?.hidden);
+    const todoTagOpen = Boolean(!document.getElementById("todo-tag-manager-modal")?.hidden);
     const todoQuickTyping = Boolean(document.activeElement?.closest?.("#todo-quick-form"));
-    const todoInlineEditing = Boolean(document.activeElement?.closest?.("#todo .todo-inline-edit-input, #todo .todo-inline-edit-textarea"));
-    if ((JSON.stringify(entries) !== prevSnapshot || !silent) && !(silent && (kbTyping || noteModalOpen || inlineNoteTyping || todoModalOpen || todoQuickTyping || todoInlineEditing))) render();
+    const todoBusy = todoAutoCompleteTimers.size > 0 || todoMultiSelect;
+    if ((JSON.stringify(entries) !== prevSnapshot || !silent) && !(silent && (kbTyping || noteModalOpen || inlineNoteTyping || todoModalOpen || todoTrashOpen || todoTagOpen || todoQuickTyping || todoBusy))) render();
     setSyncLabel("已同步");
     return true;
   })().finally(() => {
@@ -5945,6 +7763,10 @@ function handleAppBack() {
     setView("home");
     return true;
   }
+  if (currentView === "todos" && todoMultiSelect) {
+    setTodoMultiSelect(false);
+    return true;
+  }
   if (currentView !== "home") {
     setView("home");
     return true;
@@ -5973,6 +7795,8 @@ window.addEventListener("popstate", () => {
 });
 
 document.body.classList.toggle("notes-view", currentView === "notes");
+document.body.classList.toggle("todos-view", currentView === "todos");
+updateTodoHeaderChrome();
 document.querySelectorAll(".nav-item").forEach((item) => item.classList.toggle("active", item.dataset.view === currentView));
 document.querySelector("#crumb-current").textContent = names[currentView];
-authUi(); if (localStorage.getItem(MODE_KEY) !== "cloud") void recoverInterruptedNoteDrafts(); render(); syncBrowserBackGuard(); checkTodoReminders(); window.setInterval(checkTodoReminders, 60_000); connectCloud();
+authUi(); if (localStorage.getItem(MODE_KEY) !== "cloud") { purgeExpiredTrashedTodos(); void recoverInterruptedNoteDrafts(); } render(); syncBrowserBackGuard(); checkTodoReminders(); window.setInterval(checkTodoReminders, 60_000); connectCloud();
