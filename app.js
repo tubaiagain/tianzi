@@ -2497,6 +2497,51 @@ function ensureModalNoteEditorBound() {
   });
   bindNoteEditorScrollThumb(modalEditor);
 }
+function placeCaretAtEnd(el) {
+  if (!el) return;
+  el.focus();
+  const selection = window.getSelection();
+  if (!selection) return;
+  const range = document.createRange();
+  let target = el;
+  while (target.lastChild) {
+    const last = target.lastChild;
+    if (last.nodeType === Node.TEXT_NODE) {
+      range.setStart(last, last.textContent.length);
+      range.collapse(true);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      el.scrollTop = el.scrollHeight;
+      return;
+    }
+    if (last.nodeType === Node.ELEMENT_NODE) {
+      if (last.tagName === "BR") {
+        range.setStartBefore(last);
+        range.collapse(true);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        el.scrollTop = el.scrollHeight;
+        return;
+      }
+      if (last.matches?.("input, button, [contenteditable='false']")) {
+        range.setStartAfter(last);
+        range.collapse(true);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        el.scrollTop = el.scrollHeight;
+        return;
+      }
+      target = last;
+      continue;
+    }
+    break;
+  }
+  range.selectNodeContents(target);
+  range.collapse(false);
+  selection.removeAllRanges();
+  selection.addRange(range);
+  el.scrollTop = el.scrollHeight;
+}
 function openEntry(entry = null, kind = "notes") {
   const selectedKind = entry?.kind || kind;
   form.reset(); setKindForm(selectedKind);
@@ -2558,8 +2603,12 @@ function openEntry(entry = null, kind = "notes") {
     submitBtn.innerHTML = "保存记录 <span>↗</span>";
   }
   showModal("entry-modal");
-  if (selectedKind === "notes") requestAnimationFrame(() => layoutNoteTagOverflow("note-tag-picker"));
-  (selectedKind === "notes" ? document.querySelector("#modal-note-content") : form.elements.title).focus();
+  if (selectedKind === "notes") {
+    requestAnimationFrame(() => layoutNoteTagOverflow("note-tag-picker"));
+    placeCaretAtEnd(document.querySelector("#modal-note-content"));
+  } else {
+    form.elements.title.focus();
+  }
 }
 function startNoteCapture() {
   if (window.matchMedia("(max-width: 700px)").matches) { openEntry(null, "notes"); return; }
@@ -2803,10 +2852,21 @@ function renderTagManager() {
     const remark = systemRemarks[tag] || "";
     return `<div class="tag-sheet-row is-system"><div class="tag-sheet-row-main"><span class="tag-sheet-row-hash">#</span><span class="tag-sheet-row-name">${esc(tag)}</span><span class="tag-sheet-row-count">${count}条</span>${remark ? `<small class="tag-sheet-remark">${esc(remark)}</small>` : ""}</div><span class="tag-sheet-lock" aria-label="系统默认标签">${lockIcon}</span></div>`;
   }).join("");
-  list.innerHTML = `<section class="tag-sheet-section"><div class="tag-sheet-section-head"><span>自定义标签</span><button type="button" class="tag-sheet-clean-btn" data-clean-empty-tags="1"${emptyTags.length ? "" : " disabled"}>清理空标签 (${emptyTags.length})</button></div><div class="tag-sheet-group">${customRowsHtml}</div></section><section class="tag-sheet-section"><div class="tag-sheet-section-head"><span>系统默认</span></div><div class="tag-sheet-group">${systemRowsHtml}</div></section>`;
+  const cleanBtnHtml = emptyTags.length
+    ? `<button type="button" class="tag-sheet-clean-btn" data-clean-empty-tags="1">清理空标签 (${emptyTags.length})</button>`
+    : "";
+  list.innerHTML = `<section class="tag-sheet-section"><div class="tag-sheet-section-head"><span>自定义标签</span>${cleanBtnHtml}</div><div class="tag-sheet-group">${customRowsHtml}</div></section><section class="tag-sheet-section"><div class="tag-sheet-section-head"><span>系统默认</span></div><div class="tag-sheet-group">${systemRowsHtml}</div></section>`;
   list.querySelector("[data-clean-empty-tags]")?.addEventListener("click", async () => {
     if (!emptyTags.length) return;
-    if (!window.confirm(`清理 ${emptyTags.length} 个没有小记的空标签？`)) return;
+    const confirmed = await showConfirmDialog({
+      title: `清理 ${emptyTags.length} 个空标签？`,
+      desc: "以下标签当前没有任何小记使用：",
+      tags: emptyTags,
+      confirmText: "确认清理",
+      cancelText: "取消",
+      danger: true
+    });
+    if (!confirmed) return;
     const removeSet = new Set(emptyTags);
     noteTags = noteTags.filter((item) => !removeSet.has(item));
     pinnedNoteTags = pinnedNoteTags.filter((item) => !removeSet.has(item));
@@ -2814,12 +2874,12 @@ function renderTagManager() {
     if (removeSet.has(activeNoteTagFilter)) activeNoteTagFilter = "";
     persistNoteTagsLocal();
     persistPinnedNoteTagsLocal();
-    await saveNoteTagsRemote();
     editingTagManagerName = "";
     renderTagManager();
     refreshAllNoteTagPickers();
     render();
     showToast(`已清理 ${emptyTags.length} 个空标签`);
+    await saveNoteTagsRemote();
   });
   list.querySelectorAll("[data-pin-tag]").forEach((button) => button.addEventListener("click", () => {
     const tag = button.dataset.pinTag;
@@ -3020,7 +3080,46 @@ function closeMobileSidebar() {
   document.body.classList.remove("sidebar-open");
 }
 function showModal(id) { document.getElementById(id).hidden = false; }
+let pendingAppConfirmResolve = null;
+function settleAppConfirm(result) {
+  const modal = document.getElementById("app-confirm-modal");
+  if (modal) modal.hidden = true;
+  const resolve = pendingAppConfirmResolve;
+  pendingAppConfirmResolve = null;
+  if (resolve) resolve(Boolean(result));
+}
+function showConfirmDialog({ title = "确认继续吗？", desc = "", tags = [], confirmText = "确定", cancelText = "取消", danger = false } = {}) {
+  if (pendingAppConfirmResolve) settleAppConfirm(false);
+  const modal = document.getElementById("app-confirm-modal");
+  if (!modal) return Promise.resolve(false);
+  document.querySelector("#app-confirm-title").textContent = title;
+  document.querySelector("#app-confirm-desc").textContent = desc;
+  const tagsEl = document.querySelector("#app-confirm-tags");
+  if (tagsEl) {
+    if (tags.length) {
+      tagsEl.innerHTML = tags.map((tag) => `<span class="app-confirm-tag-chip"># ${esc(tag)}</span>`).join("");
+      tagsEl.hidden = false;
+    } else {
+      tagsEl.innerHTML = "";
+      tagsEl.hidden = true;
+    }
+  }
+  const okBtn = document.querySelector("#app-confirm-ok");
+  const cancelBtn = document.querySelector("#app-confirm-cancel");
+  if (okBtn) {
+    okBtn.textContent = confirmText;
+    okBtn.className = danger ? "button danger" : "button primary";
+  }
+  if (cancelBtn) cancelBtn.textContent = cancelText;
+  showModal("app-confirm-modal");
+  return new Promise((resolve) => { pendingAppConfirmResolve = resolve; });
+}
+document.querySelector("#app-confirm-ok")?.addEventListener("click", () => settleAppConfirm(true));
 function closeModal(id) {
+  if (id === "app-confirm-modal") {
+    settleAppConfirm(false);
+    return;
+  }
   closeLinkFloatingUi();
   if (id === "kb-create-modal") {
     const iconPop = document.querySelector("#kb-create-icon-popover");

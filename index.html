@@ -13,7 +13,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./styles.css?v=mobile-bottom-nav-35" />
+    <link rel="stylesheet" href="./styles.css?v=mobile-bottom-nav-40" />
   </head>
   <body>
     <div class="app-shell">
@@ -383,7 +383,23 @@
         <div class="kb-cmd-list" id="kb-cmd-list"></div>
       </section>
     </div>
+    <div class="modal-backdrop app-confirm-backdrop" id="app-confirm-modal" hidden>
+      <section class="modal app-confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="app-confirm-title" aria-describedby="app-confirm-desc">
+        <header class="modal-header">
+          <div>
+            <h2 id="app-confirm-title">确认继续吗？</h2>
+          </div>
+          <button type="button" class="close-button" data-close="app-confirm-modal" aria-label="关闭">×</button>
+        </header>
+        <p class="note-action-desc" id="app-confirm-desc"></p>
+        <div class="app-confirm-tags" id="app-confirm-tags" hidden></div>
+        <div class="modal-actions">
+          <button type="button" class="button quiet" id="app-confirm-cancel" data-close="app-confirm-modal">取消</button>
+          <button type="button" class="button primary" id="app-confirm-ok">确定</button>
+        </div>
+      </section>
+    </div>
     <div class="toast" id="toast" role="status"></div>
-    <script type="module" src="./app.js?v=mobile-bottom-nav-30"></script>
+    <script type="module" src="./app.js?v=mobile-bottom-nav-33"></script>
   </body>
 </html>
