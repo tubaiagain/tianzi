@@ -29,7 +29,7 @@ python -m http.server 8000
 
 - 正式域名：<https://2633310.xyz>
 - 当前 Pages 发布源：GitHub 仓库 `main` 分支的根目录 `/(root)`。
-- 网站入口 `index.html`、`app.js`、`knowledge.js`、`kb-cards.js`、`kb-pickers.js`、`link-rich.js`、`styles.css`、`config.js`、`manifest.webmanifest` 和图标等静态资源应保持在发布目录中。资源链接采用相对路径，以兼容 GitHub Pages 项目路径。
+- 网站入口 `index.html`、`overlay-store.js`、`app.js`、`knowledge.js`、`kb-atoms.js`、`kb-cards.js`、`kb-pickers.js`、`link-rich.js`、`styles.css`、`config.js`、`manifest.webmanifest` 和图标等静态资源应保持在发布目录中。资源链接采用相对路径，以兼容 GitHub Pages 项目路径。
 - 更新网站：修改项目文件后，将变更提交到 GitHub 的 `main` 分支；Pages 完成部署后检查正式域名。若通过 GitHub 网页上传文件，请上传文件本身至仓库根目录，避免多套一层文件夹。
 - 域名 DNS 由 Spaceship 当前名称服务器 `launch1.spaceship.net`、`launch2.spaceship.net` 管理。根域名使用 GitHub Pages 的四条 A 记录；`www` 使用指向 `tubaiagain.github.io` 的 CNAME。不要为网站发布随意更换名称服务器，也不要删除无关的 MX、TXT 等邮箱记录。
 - 在 GitHub Pages 开启 **Enforce HTTPS**。改域名、发布分支或发布目录时，也要核对 Supabase Auth 的 Site URL 与 Redirect URLs。

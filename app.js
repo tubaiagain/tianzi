@@ -1,4 +1,5 @@
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from "./config.js";
+import { OverlayStore } from "./overlay-store.js?v=overlay-store-1";
 import {
   setKnowledgeContext,
   renderKnowledgeWorkspace,
@@ -14,7 +15,7 @@ import {
   handleKnowledgeBack,
   migrateKnowledgeEntries,
   openCreateKnowledgeBaseModal
-} from "./knowledge.js?v=kb-card-toolbar-1";
+} from "./knowledge.js?v=overlay-store-1";
 import {
   extractPastedLinkData,
   needsLinkTitleHydration,
@@ -30,7 +31,7 @@ import {
   closeLinkFloatingUi,
   bindLinkHoverScope,
   bindGlobalBrokenImageGuard
-} from "./link-rich.js?v=link-rich-3";
+} from "./link-rich.js?v=overlay-store-1";
 
 const APP_WEB_VERSION = "2026.11.30.2";
 const APP_WEB_UPDATED_AT = "2026-11-30 21:28";
@@ -1071,6 +1072,7 @@ function countForKind(kind) { return kind === "novels" ? novelBooks().length : k
 function updateCounts() { for (const [kind] of Object.entries(names)) { if (kind === "home") continue; const el = document.querySelector(`[data-count="${kind}"]`); if (el) el.textContent = countForKind(kind); } }
 function setView(view) {
   const nextView = names[view] ? view : "home";
+  OverlayStore.closePopover("view-change");
   if (currentView === "notes" && nextView !== "notes") void flushInlineNoteDraftAsDraft();
   if (nextView !== "knowledge") {
     setActiveKbId(null);
@@ -1173,17 +1175,8 @@ function noteHistorySnapshots(entry) {
     tags: [...(entry.tags || [])]
   }];
 }
-function closeAllNoteMenus(exceptMenu = null) {
-  document.querySelectorAll(".note-card-menu").forEach((menu) => {
-    const card = menu.closest(".note-card");
-    if (menu === exceptMenu) {
-      card?.classList.add("is-menu-open");
-      return;
-    }
-    menu.hidden = true;
-    menu.previousElementSibling?.setAttribute("aria-expanded", "false");
-    card?.classList.remove("is-menu-open");
-  });
+function closeAllNoteMenus() {
+  OverlayStore.closePopoverIf("note-card-menu");
 }
 const expandedNoteIds = new Set();
 function clearNoteCollapseEllipsis(cardEl) {
@@ -1263,7 +1256,7 @@ function noteCard(entry) {
   const historyCount = noteHistorySnapshots(entry).length;
   const tagList = entry.tags || [];
   const inlineTags = tagList.length ? `<span class="note-card-tags-inline"> · ${esc(tagList.join(" · "))}</span>` : "";
-  return `<article class="note-card" data-note-card="${esc(entry.id)}" tabindex="0"><div class="note-card-head"><span class="note-card-meta-mobile"><time class="note-card-time-mobile" title="${esc(formatFullDate(created))}">${esc(noteTimeOnly(created))}</time>${inlineTags}</span><div class="note-menu-wrap"><button type="button" class="note-menu-trigger" data-note-menu-toggle aria-label="小记操作菜单" aria-expanded="false"><span class="note-menu-dots-h">···</span><svg class="note-menu-dots-v" viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5.5" r="1.65"/><circle cx="12" cy="12" r="1.65"/><circle cx="12" cy="18.5" r="1.65"/></svg></button><div class="note-card-menu" hidden><button type="button" class="note-card-menu-item" data-note-action="copy" data-note-id="${esc(entry.id)}"><span>复制</span></button><button type="button" class="note-card-menu-item" data-note-action="history" data-note-id="${esc(entry.id)}"><span>查看历史版本</span>${historyCount > 1 ? `<small>${historyCount}</small>` : ""}</button><button type="button" class="note-card-menu-item" data-note-action="to-todo" data-note-id="${esc(entry.id)}"><span>转为待办</span></button><button type="button" class="note-card-menu-item" data-note-action="to-knowledge" data-note-id="${esc(entry.id)}"><span>转为知识库</span></button><button type="button" class="note-card-menu-item danger" data-note-action="delete" data-note-id="${esc(entry.id)}"><span>删除</span></button></div></div></div><div class="note-card-top"><div class="note-card-body">${bodyHtml}</div></div><div class="note-card-footer"><span class="note-card-tags">${tagList.map((tag) => `<i class="tag">${esc(tag)}</i>`).join("")}</span><button type="button" class="note-card-expand-btn" data-note-expand hidden aria-expanded="false">展开</button><time class="note-card-time-desktop" title="${esc(formatFullDate(created))}">${shortDate(created)}</time></div></article>`;
+  return `<article class="note-card" data-note-card="${esc(entry.id)}" tabindex="0"><div class="note-card-head"><span class="note-card-meta-mobile"><time class="note-card-time-mobile" title="${esc(formatFullDate(created))}">${esc(noteTimeOnly(created))}</time>${inlineTags}</span><div class="note-menu-wrap"><button type="button" class="note-menu-trigger" data-note-menu-toggle aria-label="小记操作菜单" aria-expanded="false"><span class="note-menu-dots-h">···</span><svg class="note-menu-dots-v" viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5.5" r="1.65"/><circle cx="12" cy="12" r="1.65"/><circle cx="12" cy="18.5" r="1.65"/></svg></button></div></div><div class="note-card-top"><div class="note-card-body">${bodyHtml}</div></div><div class="note-card-footer"><span class="note-card-tags">${tagList.map((tag) => `<i class="tag">${esc(tag)}</i>`).join("")}</span><button type="button" class="note-card-expand-btn" data-note-expand hidden aria-expanded="false">展开</button><time class="note-card-time-desktop" title="${esc(formatFullDate(created))}">${shortDate(created)}</time></div></article>`;
 }
 function bindNoteCardEdit(cardEl) {
   if (!cardEl || cardEl.dataset.noteEditBound) return;
@@ -1333,26 +1326,38 @@ function bindNoteCardEdit(cardEl) {
     if (entry) openEntry(entry);
   });
   const menuTrigger = cardEl.querySelector("[data-note-menu-toggle]");
-  const menu = cardEl.querySelector(".note-card-menu");
   menuTrigger?.addEventListener("click", (event) => {
     event.stopPropagation();
-    const opening = Boolean(menu?.hidden);
-    closeAllNoteMenus(opening ? menu : null);
-    if (!menu) return;
-    menu.hidden = !opening;
-    menuTrigger.setAttribute("aria-expanded", String(opening));
-    cardEl.classList.toggle("is-menu-open", opening);
-  });
-  cardEl.querySelectorAll("[data-note-action]").forEach((button) => {
-    button.addEventListener("click", (event) => {
-      event.stopPropagation();
-      closeAllNoteMenus();
-      const { noteAction, noteId } = button.dataset;
-      if (noteAction === "copy") void copyNoteFullText(noteId);
-      else if (noteAction === "history") openNoteHistory(noteId);
-      else if (noteAction === "to-todo" || noteAction === "to-knowledge" || noteAction === "delete") {
-        void openNoteActionModal(noteAction, noteId);
-      }
+    const noteId = cardEl.dataset.noteCard || "";
+    const entry = entries.find((item) => item.id === noteId);
+    if (!entry) return;
+    OverlayStore.togglePopover(`note-card-menu:${noteId}`, () => {
+      const historyCount = noteHistorySnapshots(entry).length;
+      const menu = document.createElement("div");
+      menu.className = "note-card-menu";
+      menu.setAttribute("role", "menu");
+      menu.innerHTML = `<button type="button" class="note-card-menu-item" data-note-action="copy" data-note-id="${esc(entry.id)}"><span>复制</span></button><button type="button" class="note-card-menu-item" data-note-action="history" data-note-id="${esc(entry.id)}"><span>查看历史版本</span>${historyCount > 1 ? `<small>${historyCount}</small>` : ""}</button><button type="button" class="note-card-menu-item" data-note-action="to-todo" data-note-id="${esc(entry.id)}"><span>转为待办</span></button><button type="button" class="note-card-menu-item" data-note-action="to-knowledge" data-note-id="${esc(entry.id)}"><span>转为知识库</span></button><button type="button" class="note-card-menu-item danger" data-note-action="delete" data-note-id="${esc(entry.id)}"><span>删除</span></button>`;
+      menu.querySelectorAll("[data-note-action]").forEach((button) => {
+        button.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          OverlayStore.closePopover("action");
+          const { noteAction, noteId: targetNoteId } = button.dataset;
+          if (noteAction === "copy") void copyNoteFullText(targetNoteId);
+          else if (noteAction === "history") openNoteHistory(targetNoteId);
+          else if (noteAction === "to-todo" || noteAction === "to-knowledge" || noteAction === "delete") {
+            void openNoteActionModal(noteAction, targetNoteId);
+          }
+        });
+      });
+      OverlayStore.openPopover({
+        id: `note-card-menu:${noteId}`,
+        type: "note-card-menu",
+        el: menu,
+        anchorEl: menuTrigger,
+        placement: "bottom-end",
+        offset: 4,
+        removeOnClose: true
+      });
     });
   });
 }
@@ -1547,10 +1552,7 @@ function saveTodoEntry(entry, { renderBoard = true } = {}) {
   return Promise.resolve(true);
 }
 function closeTodoViewMenu() {
-  const menu = document.querySelector("#todo-view-menu");
-  const toggle = document.querySelector("[data-todo-view-menu-toggle]");
-  if (menu) menu.hidden = true;
-  if (toggle) toggle.setAttribute("aria-expanded", "false");
+  OverlayStore.closePopoverIf("todo-view-menu");
 }
 function updateTodoSummary() {
   const visible = todoTasks().filter((task) => !task.data?.trashedAt && (todoListScope === "all" || (task.data?.listId || TODO_INBOX_ID) === todoListScope));
@@ -1656,15 +1658,6 @@ document.addEventListener("click", (event) => {
           if (submitButton) submitButton.disabled = false;
         }
       }
-    });
-  }
-  if (!window.__tianziTodoViewMenuBound) {
-    window.__tianziTodoViewMenuBound = true;
-    document.addEventListener("click", (event) => {
-      if (!event.target.closest(".todo-view-menu-wrap")) closeTodoViewMenu();
-    });
-    document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") closeTodoViewMenu();
     });
   }
   const fieldsContainer = document.querySelector("#todo-form-fields");
@@ -1920,9 +1913,17 @@ document.addEventListener("click", (event) => {
     event.stopPropagation();
     const menu = document.querySelector("#todo-view-menu");
     if (!menu) return;
-    const willOpen = menu.hidden;
-    menu.hidden = !willOpen;
-    el.setAttribute("aria-expanded", String(willOpen));
+    OverlayStore.togglePopover("todo-view-menu", () => {
+      OverlayStore.openPopover({
+        id: "todo-view-menu",
+        type: "todo-view-menu",
+        el: menu,
+        anchorEl: el,
+        placement: "bottom-start",
+        offset: 6,
+        restoreOnClose: true
+      });
+    });
   }));
   document.querySelectorAll("[data-todo-add]").forEach((el) => el.addEventListener("click", () => openTodoDialog("task")));
   document.querySelectorAll("[data-todo-list-add]").forEach((el) => el.addEventListener("click", () => openTodoDialog("list")));
@@ -2063,6 +2064,7 @@ function render() {
   updateCounts();
   renderMobileTopbarMenu();
   content.innerHTML = currentView === "home" ? renderHome() : renderCollection(currentView);
+  OverlayStore.pruneDisconnectedPopover();
   bindTodo();
   bindKnowledgeWorkspace();
   document.querySelectorAll("[data-view-link]").forEach((el) => el.addEventListener("click", (event) => { event.preventDefault(); setView(el.dataset.viewLink); }));
@@ -2085,6 +2087,33 @@ function render() {
     }
   }));
   document.querySelectorAll("[data-novel-action]").forEach((el) => el.addEventListener("click", () => handleNovelAction(el.dataset.novelAction, el.dataset.id || "")));
+  document.querySelectorAll("[data-novel-volume-menu]").forEach((btn) => btn.addEventListener("click", (event) => {
+    event.stopPropagation();
+    const volumeId = btn.dataset.novelVolumeMenu || "";
+    if (!volumeId) return;
+    OverlayStore.togglePopover(`novel-volume-menu:${volumeId}`, () => {
+      const menu = document.createElement("div");
+      menu.className = "novel-volume-submenu";
+      menu.setAttribute("role", "menu");
+      menu.innerHTML = `<button type="button" data-novel-action="rename-volume" data-id="${esc(volumeId)}">重命名</button><button type="button" data-novel-action="volume-range" data-id="${esc(volumeId)}">从 XX 章到 XX 章</button><button type="button" data-novel-action="delete-volume" data-id="${esc(volumeId)}">删除</button>`;
+      menu.querySelectorAll("[data-novel-action]").forEach((item) => {
+        item.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          OverlayStore.closePopover("action");
+          void handleNovelAction(item.dataset.novelAction, item.dataset.id || "");
+        });
+      });
+      OverlayStore.openPopover({
+        id: `novel-volume-menu:${volumeId}`,
+        type: "novel-volume-menu",
+        el: menu,
+        anchorEl: btn,
+        placement: "bottom-end",
+        offset: 4,
+        removeOnClose: true
+      });
+    });
+  }));
   document.querySelectorAll("[data-novel-book]").forEach((el) => el.addEventListener("click", () => openNovelBook(el.dataset.novelBook)));
   document.querySelectorAll("[data-novel-chapter]").forEach((el) => el.addEventListener("click", async () => { clearTimeout(novelSaveTimer); clearTimeout(novelProjectSaveTimer); await saveActiveNovelChapter(); await saveActiveNovelProject(); activeNovelChapterId = el.dataset.novelChapter; novelSaveState = "已保存"; render(); }));
   document.querySelectorAll("[data-novel-project]").forEach((el) => el.addEventListener("click", async () => { clearTimeout(novelSaveTimer); clearTimeout(novelProjectSaveTimer); await saveActiveNovelChapter(); await saveActiveNovelProject(); activeNovelReferenceId = el.dataset.novelProject; novelMobilePanel = "project-editor"; render(); }));
@@ -2167,7 +2196,7 @@ function writerMarkup(book, chapter) {
     .map((item) => `<button draggable="true" class="novel-tree-item${item.id === chapter?.id ? " active" : ""}" data-novel-chapter="${esc(item.id)}" data-drag-chapter="${esc(item.id)}"><span>第${chapterIndex.get(item.id)}章</span>${chapterName(item) ? `<small>${esc(chapterName(item))}</small>` : ""}</button>`).join("");
   const ranges = new Map(); let rangeStart = 1;
   volumes.forEach((volume) => { const count = chapters.filter((item) => item.data?.volumeId === volume.id).length; ranges.set(volume.id, count ? `${rangeStart}–${rangeStart + count - 1}章` : "暂无章节"); rangeStart += count; });
-  const tree = `${chaptersMarkup("")}${volumes.map((volume) => `<section class="novel-volume" data-drop-volume="${esc(volume.id)}"><div class="novel-volume-heading"><strong>${esc(volume.title || "未命名卷")}</strong><span>${ranges.get(volume.id)}</span><div class="novel-volume-menu"><button class="novel-volume-more" aria-label="卷操作">···</button><div class="novel-volume-submenu"><button data-novel-action="rename-volume" data-id="${esc(volume.id)}">重命名</button><button data-novel-action="volume-range" data-id="${esc(volume.id)}">从 XX 章到 XX 章</button><button data-novel-action="delete-volume" data-id="${esc(volume.id)}">删除</button></div></div><button data-novel-action="new-chapter" data-id="${esc(volume.id)}" title="在此卷中新建章节">＋</button></div>${chaptersMarkup(volume.id) || `<div class="novel-drop-empty">拖入章节，或在此卷新建</div>`}</section>`).join("")}`;
+  const tree = `${chaptersMarkup("")}${volumes.map((volume) => `<section class="novel-volume" data-drop-volume="${esc(volume.id)}"><div class="novel-volume-heading"><strong>${esc(volume.title || "未命名卷")}</strong><span>${ranges.get(volume.id)}</span><div class="novel-volume-menu"><button type="button" class="novel-volume-more" data-novel-volume-menu="${esc(volume.id)}" aria-label="卷操作" aria-expanded="false">···</button></div><button data-novel-action="new-chapter" data-id="${esc(volume.id)}" title="在此卷中新建章节">＋</button></div>${chaptersMarkup(volume.id) || `<div class="novel-drop-empty">拖入章节，或在此卷新建</div>`}</section>`).join("")}`;
   const novelContent = chapter?.content ? (chapter.data?.richText || /<\/?(?:strong|b|em|i|br|p|div)\b/i.test(chapter.content) ? sanitizeNovelHtml(chapter.content) : esc(chapter.content).replace(/\n/g, "<br>")) : "";
   const projectCategories = novelProjectCategories.map((category) => `<button type="button" class="novel-project-category${category.id === novelProjectCategory ? " active" : ""}" data-project-category="${category.id}" aria-label="${category.label}" title="${category.label}"><span>${category.label}</span></button>`).join("");
   const projectList = projectEntries.map((ref) => `<button type="button" class="novel-reference-item${ref.id === selectedRef?.id ? " active" : ""}" data-novel-project="${esc(ref.id)}"><strong>${esc(ref.title || "未命名项目")}</strong><small>${ref.data?.materialType === "url" ? "网址" : "文字"}</small></button>`).join("");
@@ -2394,8 +2423,9 @@ function openNovelDialog(action, id = "") {
   const titles = { "new-book":"创建新书", "rename-book":"修改书名", "new-volume":"创建新卷", "rename-volume":"修改卷名", "new-chapter":"新建章节", "volume-range":"设置本卷章节范围", "delete-volume":"删除卷", "new-reference":"新建项目内容", "edit-reference":"编辑项目内容" };
   document.querySelector("#novel-dialog-title").textContent = titles[action] || "小说创作";
   document.querySelector("#novel-dialog-fields").innerHTML = fields[action] || "";
-  const dialog = document.querySelector("#novel-dialog"); dialog.hidden = false;
+  const dialog = document.querySelector("#novel-dialog");
   if (action === "delete-volume") document.querySelector("#novel-dialog-fields").innerHTML = `<p>删除「${esc(volume?.title || "未命名卷")}」后，其中章节将并入${findNovelBook(activeNovelBookId)?.volumes[0]?.id === id ? "下一卷" : "上一卷"}。</p>`;
+  showModal("novel-dialog");
   requestAnimationFrame(() => dialog.querySelector("input,textarea")?.focus({ preventScroll: true }));
 }
 document.querySelector("#novel-dialog-form").addEventListener("submit", async (event) => {
@@ -2616,8 +2646,7 @@ function startNoteCapture() {
   requestAnimationFrame(() => document.querySelector("#inline-note-content")?.focus());
 }
 function closeNoteTagOverflowMenu() {
-  document.querySelectorAll(".note-tag-overflow-menu").forEach((menu) => menu.remove());
-  document.querySelectorAll("[data-note-tag-more]").forEach((btn) => btn.setAttribute("aria-expanded", "false"));
+  OverlayStore.closePopoverIf("note-tag-overflow-menu");
 }
 function updateNoteTagMoreButtonState(picker) {
   const moreBtn = picker?.querySelector("[data-note-tag-more]");
@@ -2652,42 +2681,46 @@ function applyNoteTagButtonToggle(picker, button, pickerId) {
   syncNoteDraftsSnapshot();
 }
 function openNoteTagOverflowMenu(picker, moreBtn, pickerId) {
-  const existing = document.querySelector(".note-tag-overflow-menu");
-  if (existing) {
-    closeNoteTagOverflowMenu();
-    return;
-  }
   const hiddenTags = [...picker.querySelectorAll("[data-tag][hidden]")];
   if (!hiddenTags.length) return;
-  const host = picker.closest("#note-tags-field") || picker;
-  const menu = document.createElement("div");
-  menu.className = "note-tag-overflow-menu";
-  menu.setAttribute("role", "menu");
-  menu.setAttribute("aria-label", "更多标签");
-  const syncMenuPills = () => {
-    menu.querySelectorAll("[data-overflow-tag]").forEach((pill) => {
-      const real = [...picker.querySelectorAll("[data-tag]")].find((btn) => btn.dataset.tag === pill.dataset.overflowTag);
-      const isSelected = real?.getAttribute("aria-pressed") === "true";
-      pill.classList.toggle("selected", Boolean(isSelected));
-      pill.setAttribute("aria-pressed", String(Boolean(isSelected)));
+  OverlayStore.togglePopover("note-tag-overflow-menu", () => {
+    const menu = document.createElement("div");
+    menu.className = "note-tag-overflow-menu";
+    menu.setAttribute("role", "menu");
+    menu.setAttribute("aria-label", "更多标签");
+    const syncMenuPills = () => {
+      menu.querySelectorAll("[data-overflow-tag]").forEach((pill) => {
+        const real = [...picker.querySelectorAll("[data-tag]")].find((btn) => btn.dataset.tag === pill.dataset.overflowTag);
+        const isSelected = real?.getAttribute("aria-pressed") === "true";
+        pill.classList.toggle("selected", Boolean(isSelected));
+        pill.setAttribute("aria-pressed", String(Boolean(isSelected)));
+      });
+    };
+    hiddenTags.forEach((realBtn) => {
+      const pill = document.createElement("button");
+      pill.type = "button";
+      pill.className = `tag-choice${realBtn.getAttribute("aria-pressed") === "true" ? " selected" : ""}`;
+      pill.dataset.overflowTag = realBtn.dataset.tag;
+      pill.setAttribute("aria-pressed", realBtn.getAttribute("aria-pressed") || "false");
+      pill.textContent = realBtn.dataset.tag;
+      pill.addEventListener("click", (event) => {
+        event.stopPropagation();
+        applyNoteTagButtonToggle(picker, realBtn, pickerId);
+        syncMenuPills();
+      });
+      menu.appendChild(pill);
     });
-  };
-  hiddenTags.forEach((realBtn) => {
-    const pill = document.createElement("button");
-    pill.type = "button";
-    pill.className = `tag-choice${realBtn.getAttribute("aria-pressed") === "true" ? " selected" : ""}`;
-    pill.dataset.overflowTag = realBtn.dataset.tag;
-    pill.setAttribute("aria-pressed", realBtn.getAttribute("aria-pressed") || "false");
-    pill.textContent = realBtn.dataset.tag;
-    pill.addEventListener("click", (event) => {
-      event.stopPropagation();
-      applyNoteTagButtonToggle(picker, realBtn, pickerId);
-      syncMenuPills();
+    OverlayStore.openPopover({
+      id: "note-tag-overflow-menu",
+      type: "note-tag-overflow-menu",
+      el: menu,
+      anchorEl: moreBtn,
+      ownerModalId: "entry-modal",
+      placement: "top-end",
+      offset: 8,
+      removeOnClose: true
     });
-    menu.appendChild(pill);
   });
-  host.appendChild(menu);
-  moreBtn.setAttribute("aria-expanded", "true");
 }
 function layoutNoteTagOverflow(pickerId = "note-tag-picker") {
   if (pickerId !== "note-tag-picker") return;
@@ -3069,23 +3102,65 @@ function ensureDraftTagAvailable() {
   void saveNoteTagsRemote();
 }
 function isPrimarySidebarOpen() {
-  return Boolean(
-    document.querySelector("#sidebar")?.classList.contains("open")
-    || document.body.classList.contains("kb-space-overlay-open")
-  );
+  return OverlayStore.hasModal("mobile-sidebar") || OverlayStore.hasModal("kb-space-overlay");
+}
+function openMobileSidebar() {
+  const sidebar = document.querySelector("#sidebar");
+  if (!sidebar) return;
+  sidebar.classList.add("open");
+  document.body.classList.add("sidebar-open");
+  OverlayStore.pushModal({
+    id: "mobile-sidebar",
+    type: "drawer",
+    level: "L3",
+    el: sidebar,
+    backdrop: true,
+    closeOnBackdrop: true,
+    onClose: () => {
+      sidebar.classList.remove("open");
+      document.body.classList.remove("sidebar-open");
+    }
+  });
 }
 function closeMobileSidebar() {
   closeSpaceOverlay();
+  OverlayStore.popModal("mobile-sidebar", "manual", { skipOnClose: true });
   document.querySelector("#sidebar")?.classList.remove("open");
   document.body.classList.remove("sidebar-open");
 }
-function showModal(id) { document.getElementById(id).hidden = false; }
+function showModal(id) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  const level = OverlayStore.getModalLevel(id);
+  const isSheet = (id === "entry-modal" && el.classList.contains("note-sheet-mode"))
+    || (id === "todo-modal" && el.classList.contains("todo-mobile-sheet"))
+    || (id === "tag-manager-modal" && window.matchMedia("(max-width: 700px)").matches);
+  const type = level === "L4" ? "confirm" : (isSheet ? "sheet" : "dialog");
+  OverlayStore.pushModal({
+    id,
+    type,
+    level,
+    el,
+    backdrop: true,
+    closeOnBackdrop: true,
+    onClose: () => {
+      if (id === "app-confirm-modal") {
+        const resolve = pendingAppConfirmResolve;
+        pendingAppConfirmResolve = null;
+        if (resolve) resolve(false);
+        return;
+      }
+      if (id === "entry-modal" && activeModalNoteState) {
+        void exitEntryModal();
+      }
+    }
+  });
+}
 let pendingAppConfirmResolve = null;
 function settleAppConfirm(result) {
-  const modal = document.getElementById("app-confirm-modal");
-  if (modal) modal.hidden = true;
   const resolve = pendingAppConfirmResolve;
   pendingAppConfirmResolve = null;
+  OverlayStore.popModal("app-confirm-modal", result ? "confirm" : "cancel", { skipOnClose: true });
   if (resolve) resolve(Boolean(result));
 }
 function showConfirmDialog({ title = "确认继续吗？", desc = "", tags = [], confirmText = "确定", cancelText = "取消", danger = false } = {}) {
@@ -3121,15 +3196,10 @@ function closeModal(id) {
     return;
   }
   closeLinkFloatingUi();
-  if (id === "kb-create-modal") {
-    const iconPop = document.querySelector("#kb-create-icon-popover");
-    if (iconPop) iconPop.hidden = true;
+  if (!OverlayStore.popModal(id, "manual")) {
+    const el = document.getElementById(id);
+    if (el) el.hidden = true;
   }
-  if (id === "entry-modal" && activeModalNoteState && !document.getElementById(id).hidden) {
-    void exitEntryModal();
-    return;
-  }
-  document.getElementById(id).hidden = true;
 }
 function rowToEntry(row) { return { id: row.id, kind: row.kind, title: row.title, content: row.content || "", tags: row.tags || [], data: row.data || {}, createdAt: row.created_at, updatedAt: row.updated_at }; }
 function entryToRow(entry) {
@@ -3259,7 +3329,8 @@ async function exitEntryModal() {
       await new Promise((r) => setTimeout(r, 30));
     }
     activeModalNoteState = null;
-    modal.hidden = true;
+    OverlayStore.popModal("entry-modal", "exit", { skipOnClose: true });
+    if (modal) modal.hidden = true;
     if (!state) return;
     const cleanHtml = sanitizeNoteHtml(modalEditor?.innerHTML || "");
     const tags = selectedNoteTags("note-tag-picker");
@@ -3898,9 +3969,8 @@ function openMobileBottomNavSettingsPanel() {
   const sidebar = document.querySelector("#sidebar");
   const toggle = document.querySelector("#mobile-bnav-settings-toggle");
   const body = document.querySelector("#mobile-bnav-settings-body");
-  if (sidebar && !sidebar.classList.contains("open")) {
-    sidebar.classList.add("open");
-    document.body.classList.add("sidebar-open");
+  if (sidebar && !OverlayStore.hasModal("mobile-sidebar")) {
+    openMobileSidebar();
   }
   if (body && body.hidden) {
     body.hidden = false;
@@ -4253,10 +4323,7 @@ document.addEventListener("selectionchange", () => {
   if (anchorEl?.closest?.(".note-card")) sel.removeAllRanges();
 });
 function closeMobileTopbarMenu() {
-  const menu = document.querySelector("#mobile-topbar-menu");
-  const btn = document.querySelector("#mobile-topbar-menu-btn");
-  if (menu) menu.hidden = true;
-  if (btn) btn.setAttribute("aria-expanded", "false");
+  OverlayStore.closePopoverIf("mobile-topbar-menu");
 }
 
 function renderMobileTopbarMenu() {
@@ -4319,15 +4386,39 @@ document.querySelector("#mobile-topbar-menu-btn")?.addEventListener("click", (ev
   const menu = document.querySelector("#mobile-topbar-menu");
   const btn = document.querySelector("#mobile-topbar-menu-btn");
   if (!menu) return;
-  const opening = menu.hidden;
-  if (opening) renderMobileTopbarMenu();
-  menu.hidden = !opening;
-  btn?.setAttribute("aria-expanded", String(opening));
+  OverlayStore.togglePopover("mobile-topbar-menu", () => {
+    renderMobileTopbarMenu();
+    OverlayStore.openPopover({
+      id: "mobile-topbar-menu",
+      type: "mobile-topbar-menu",
+      el: menu,
+      anchorEl: btn,
+      placement: "bottom-end",
+      offset: 6
+    });
+  });
 });
 
-document.addEventListener("keydown", (event) => { if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") { event.preventDefault(); if (currentView === "knowledge") openCommandPalette(); else document.querySelector("#global-search").focus(); } if (event.key === "Escape") { closeAllNoteMenus(); closeMobileTopbarMenu(); document.querySelector(".topbar")?.classList.remove("search-open"); const openModals = [...document.querySelectorAll(".modal-backdrop:not([hidden])")]; const openModal = openModals[openModals.length - 1]; if (openModal) closeModal(openModal.id); else if (novelFullscreen) { novelFullscreen = false; render(); } } });
+document.addEventListener("keydown", (event) => {
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    if (currentView === "knowledge") openCommandPalette();
+    else document.querySelector("#global-search").focus();
+    return;
+  }
+  if (event.key === "Escape" && !event.defaultPrevented && !OverlayStore.hasAnyOverlay()) {
+    const topbarEl = document.querySelector(".topbar");
+    if (topbarEl?.classList.contains("search-open")) {
+      topbarEl.classList.remove("search-open");
+      return;
+    }
+    if (novelFullscreen) {
+      novelFullscreen = false;
+      render();
+    }
+  }
+});
 document.querySelectorAll("[data-close]").forEach((el) => el.addEventListener("click", () => closeModal(el.dataset.close)));
-document.querySelectorAll(".modal-backdrop").forEach((el) => el.addEventListener("click", (event) => { if (event.target === el) closeModal(el.id); }));
 const sidebarEl = document.querySelector("#sidebar");
 const mobileMenuButton = document.querySelector("#mobile-menu");
 const edgeHotzoneEl = document.querySelector("#app-edge-hotzone");
@@ -4336,8 +4427,7 @@ mobileMenuButton.addEventListener("click", () => {
     closeMobileSidebar();
     return;
   }
-  sidebarEl.classList.add("open");
-  document.body.classList.add("sidebar-open");
+  openMobileSidebar();
 });
 document.querySelector(".brand")?.addEventListener("click", (event) => { event.preventDefault(); setView("home"); });
 let noteCollapseResizeRaf = 0;
@@ -4351,37 +4441,17 @@ window.addEventListener("resize", () => {
     document.querySelectorAll("[data-note-card]").forEach(updateNoteCardCollapse);
   });
 });
-function shouldDismissSidebarForTarget(target) {
-  if (!isPrimarySidebarOpen()) return false;
-  if (!target || target.closest?.(".modal-backdrop")) return false;
-  if (sidebarEl?.contains(target) || mobileMenuButton?.contains(target) || edgeHotzoneEl?.contains(target)) return false;
-  return true;
-}
-document.addEventListener("click", (event) => {
-  if (shouldDismissSidebarForTarget(event.target)) closeMobileSidebar();
-}, true);
-let sidebarTouchTap = null;
 document.addEventListener("pointerdown", (event) => {
-  if (event.pointerType !== "touch" || !shouldDismissSidebarForTarget(event.target)) {
-    sidebarTouchTap = null;
-    return;
+  const target = event.target;
+  if (OverlayStore.hasModal("kb-space-overlay")) {
+    if (target && !target.closest?.(".modal-backdrop") && !sidebarEl?.contains(target) && !edgeHotzoneEl?.contains(target)) {
+      closeSpaceOverlay();
+    }
   }
-  sidebarTouchTap = { x: event.clientX, y: event.clientY };
-}, true);
-document.addEventListener("pointerup", (event) => {
-  if (!sidebarTouchTap || event.pointerType !== "touch") return;
-  const tap = sidebarTouchTap;
-  sidebarTouchTap = null;
-  if (Math.hypot(event.clientX - tap.x, event.clientY - tap.y) <= 10 && shouldDismissSidebarForTarget(event.target)) {
-    closeMobileSidebar();
+  if (!target?.closest?.(".topbar")) {
+    document.querySelector(".topbar")?.classList.remove("search-open");
   }
-}, true);
-document.addEventListener("click", (event) => {
-  if (!event.target.closest(".note-menu-wrap")) closeAllNoteMenus();
-  if (!event.target.closest("#mobile-topbar-menu-wrap")) closeMobileTopbarMenu();
-  if (!event.target.closest(".note-tag-overflow-menu") && !event.target.closest("[data-note-tag-more]")) closeNoteTagOverflowMenu();
-  if (!event.target.closest(".topbar")) document.querySelector(".topbar")?.classList.remove("search-open");
-});
+}, { capture: true });
 function exportBackupFile() {
   const preCloudEntries = JSON.parse(localStorage.getItem(PRE_CLOUD_KEY) || "[]");
   const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), entries, noteTags, preCloudEntries }, null, 2)], { type: "application/json" });
@@ -4799,16 +4869,7 @@ function onSpaceOverlayMouseMove(event) {
   }
 }
 
-function openSpaceOverlay() {
-  if (!canUseEdgeHotzone()) return;
-  clearTimeout(spaceOverlayCloseTimer);
-  spaceOverlayCloseTimer = 0;
-  document.body.classList.add("kb-space-overlay-open");
-  window.removeEventListener("mousemove", onSpaceOverlayMouseMove);
-  window.addEventListener("mousemove", onSpaceOverlayMouseMove, { passive: true });
-}
-
-function closeSpaceOverlay() {
+function cleanupSpaceOverlayDom() {
   clearTimeout(spaceOverlayOpenTimer);
   clearTimeout(spaceOverlayCloseTimer);
   spaceOverlayOpenTimer = 0;
@@ -4816,6 +4877,29 @@ function closeSpaceOverlay() {
   spaceOverlayHovering = false;
   document.body.classList.remove("kb-space-overlay-open");
   window.removeEventListener("mousemove", onSpaceOverlayMouseMove);
+}
+
+function openSpaceOverlay() {
+  if (!canUseEdgeHotzone()) return;
+  clearTimeout(spaceOverlayCloseTimer);
+  spaceOverlayCloseTimer = 0;
+  document.body.classList.add("kb-space-overlay-open");
+  OverlayStore.pushModal({
+    id: "kb-space-overlay",
+    type: "drawer",
+    level: "L3",
+    el: primarySidebar,
+    backdrop: false,
+    closeOnBackdrop: false,
+    onClose: cleanupSpaceOverlayDom
+  });
+  window.removeEventListener("mousemove", onSpaceOverlayMouseMove);
+  window.addEventListener("mousemove", onSpaceOverlayMouseMove, { passive: true });
+}
+
+function closeSpaceOverlay() {
+  cleanupSpaceOverlayDom();
+  OverlayStore.popModal("kb-space-overlay", "manual", { skipOnClose: true });
 }
 
 function bindSpaceOverlayDrawer() {
@@ -4909,36 +4993,12 @@ document.addEventListener("touchmove", (e) => {
 }, { passive: false });
 
 function handleAppBack() {
-  if (isPrimarySidebarOpen()) {
-    closeMobileSidebar();
+  if (OverlayStore.dismissTopOverlay("popstate")) {
     return true;
   }
   const topbarEl = document.querySelector(".topbar");
   if (topbarEl?.classList.contains("search-open")) {
     topbarEl.classList.remove("search-open");
-    return true;
-  }
-  const mobileMenuEl = document.querySelector("#mobile-topbar-menu");
-  if (mobileMenuEl && !mobileMenuEl.hidden) {
-    mobileMenuEl.hidden = true;
-    document.querySelector("#mobile-topbar-menu-btn")?.setAttribute("aria-expanded", "false");
-    return true;
-  }
-  const todoViewMenuEl = document.querySelector("#todo-view-menu");
-  if (todoViewMenuEl && !todoViewMenuEl.hidden) {
-    closeTodoViewMenu();
-    return true;
-  }
-  const openModals = [...document.querySelectorAll(".modal-backdrop:not([hidden])")];
-  if (openModals.length) {
-    const topModal = openModals[openModals.length - 1];
-    if (topModal.id) closeModal(topModal.id);
-    else topModal.hidden = true;
-    return true;
-  }
-  const openKbMenus = [...document.querySelectorAll(".kb-picker-popover:not([hidden]), .kb-popover-menu:not([hidden]), .kb-floating-menu:not([hidden])")];
-  if (openKbMenus.length) {
-    openKbMenus.forEach((menu) => { menu.hidden = true; });
     return true;
   }
   if (currentView === "knowledge") {
@@ -4965,15 +5025,18 @@ window.__tianziHandleBack = handleAppBack;
 
 function syncBrowserBackGuard() {
   if (window.TianziAndroid) return;
-  if (currentView !== "home" && !history.state?.tianziGuard) {
+  if ((currentView !== "home" || OverlayStore.hasAnyOverlay()) && !history.state?.tianziGuard) {
     history.pushState({ tianziGuard: true }, "");
   }
 }
 
+OverlayStore.portalizeStaticOverlays();
+OverlayStore.setHistorySyncHook(syncBrowserBackGuard);
+
 window.addEventListener("popstate", () => {
   if (window.TianziAndroid) return;
   const handled = handleAppBack();
-  if (handled && currentView !== "home" && !history.state?.tianziGuard) {
+  if (handled && (currentView !== "home" || OverlayStore.hasAnyOverlay()) && !history.state?.tianziGuard) {
     history.pushState({ tianziGuard: true }, "");
   }
 });

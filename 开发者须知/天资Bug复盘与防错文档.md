@@ -15,6 +15,7 @@
 | 数据库约束 | 前端允许空输入或超长文本，触发 Supabase `check` 约束报错 | 在统一序列化出口（`entryToRow()`）集中做非空兜底与长度截断 |
 | 局部更新与焦点 | 全量 `render()` 闪烁、`requestAnimationFrame` 异步聚焦导致丢字 | 高频交互走局部 DOM 更新，聚焦与选区折叠同步执行 |
 | 移动端与弹窗交互 | 弹窗长表单按钮被挤出视口、侧栏拖动触发背景滚动、通配符 `overscroll-behavior: none` 阻断页面滑动 | 弹窗采用 `100dvh` 约束 + `overscroll-behavior: contain` + 底部粘性操作栏；拖拽排序时 `touch-action: none`；**严禁在 `*` 或非滚动的 `overflow: hidden` 卡片上设置 `overscroll-behavior: none`**，仅对真实滚动容器设置 `overscroll-behavior`；`touchmove` 守卫需忽略 `±2px` 首帧抖动并放行横向滚动容器与 `range` 滑块 |
+| 浮层状态与层级治理 | 多菜单并存不互斥、列表卡片提权 `z-index` 引发层叠污染、弹窗内浮层被父容器 `overflow` 裁切、组件私自写 `hidden = false` 绕过返回栈（如早期 `openNovelDialog`）或工作区重绘产生重复浮层 ID | 所有 Popover、Bottom Sheet、Dialog、抽屉与确认框统一接入全局 [`overlay-store.js`](../overlay-store.js)（单实例 `activePopover` + `modalStack` 数组栈 + 顶层 `#overlay-portal`），严格按 `L2(200) < L3遮罩(290) < L3弹窗(300) < L4确认框(400) < L5 Toast(500)` 分配层级；严禁给列表卡片动态提权 `z-index`，严禁组件私自维护跨区域浮层开关，统一由 `OverlayStore` 绑定 `scroll` / 外部 `pointerdown` / `Escape` / `popstate` 自动回收 |
 | Git 版本管理 | `git add .` / `git add -A` 误将 `android-app/.idea/`、本地密钥或缓存纳入版本库 | 提交前先跑 `git status --short` 与 `git diff --cached --check`，显式按文件暂存；严禁提交 `.env`、数据库密码、`service_role` 密钥、keystore 或个人数据备份 |
 
 ---

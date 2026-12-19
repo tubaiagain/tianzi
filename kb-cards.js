@@ -1,7 +1,8 @@
 // 知识库卡片式布局组件库：【信息卡 · 封面卡 · 导航卡 · 音频卡 · 账号卡】
 
 import { renderPageIconHtml, compressFileToCoverImage } from "./kb-pickers.js?v=knowledge-notion-46";
-import { extractDomain, deriveSiteNameFromDomain, safeMediaUrl } from "./link-rich.js?v=link-rich-3";
+import { extractDomain, deriveSiteNameFromDomain, safeMediaUrl } from "./link-rich.js?v=overlay-store-1";
+import { OverlayStore } from "./overlay-store.js?v=overlay-store-1";
 
 export const CARD_STYLES = [
   { key: "info", label: "信息卡", icon: "📋" },
@@ -337,11 +338,15 @@ export function renderCardBlockMarkup(block, ctx = {}) {
   return renderSingleCardMarkup(block, ctx);
 }
 
-export function openCardEditorPopover(card, { allEntries = [], onSave }) {
-  const pop = document.querySelector("#kb-picker-popover");
-  if (!pop || !card) return;
-  pop.style.left = `${Math.max(16, Math.round((window.innerWidth - 400) / 2))}px`;
-  pop.style.top = `${Math.max(24, Math.round((window.innerHeight - 480) / 2))}px`;
+export function openCardEditorPopover(card, { allEntries = [], onSave, anchorEl = null }) {
+  let pop = document.getElementById("kb-picker-popover");
+  if (!pop) {
+    pop = document.createElement("div");
+    pop.id = "kb-picker-popover";
+    pop.className = "kb-picker-popover";
+    pop.hidden = true;
+  }
+  if (!card) return;
 
   const draft = JSON.parse(JSON.stringify(card));
   draft.cardStyle = normalizeCardStyle(draft.cardStyle);
@@ -411,7 +416,21 @@ export function openCardEditorPopover(card, { allEntries = [], onSave }) {
         </div>
       </div>
     </form>`;
-    pop.hidden = false;
+    OverlayStore.openPopover({
+      id: "kb-card-editor",
+      type: "kb-picker-popover",
+      el: pop,
+      anchorEl,
+      updateIfSame: true,
+      closeOnScroll: false,
+      positionFn: (el) => {
+        el.style.position = "fixed";
+        el.style.left = `${Math.max(16, Math.round((window.innerWidth - 400) / 2))}px`;
+        el.style.top = `${Math.max(24, Math.round((window.innerHeight - 480) / 2))}px`;
+        el.style.right = "auto";
+        el.style.bottom = "auto";
+      }
+    });
 
     const syncDraftFromInputs = () => {
       const nextTitle = pop.querySelector("[data-kb-ce-title]")?.value ?? draft.title;
@@ -442,7 +461,7 @@ export function openCardEditorPopover(card, { allEntries = [], onSave }) {
       });
     };
 
-    pop.querySelector("[data-kb-ce-close]")?.addEventListener("click", () => { pop.hidden = true; });
+    pop.querySelector("[data-kb-ce-close]")?.addEventListener("click", () => { OverlayStore.closePopoverIf("kb-card-editor"); });
     pop.querySelectorAll("[data-kb-ce-tone]").forEach((b) => b.addEventListener("click", () => {
       syncDraftFromInputs();
       draft.noteTone = b.dataset.kbCeTone;
@@ -480,7 +499,7 @@ export function openCardEditorPopover(card, { allEntries = [], onSave }) {
     pop.querySelector("[data-kb-ce-form]")?.addEventListener("submit", (e) => {
       e.preventDefault();
       syncDraftFromInputs();
-      pop.hidden = true;
+      OverlayStore.closePopoverIf("kb-card-editor");
       onSave(draft);
     });
   };

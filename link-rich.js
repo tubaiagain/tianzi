@@ -1,4 +1,5 @@
 // 统一网页链接多形态数据模型、元数据异步抓取、快选条与悬停管理气泡（知识库 & 小记共享）
+import { OverlayStore } from "./overlay-store.js?v=overlay-store-1";
 
 export const LINK_DISPLAY_MODES = ["url", "title", "custom", "card"];
 const META_CACHE_KEY = "tianzi.link-meta-cache.v2";
@@ -719,13 +720,11 @@ function ensureSharedLinkUi() {
   quickBar.id = "tz-link-quickbar";
   quickBar.className = "tz-link-quickbar";
   quickBar.hidden = true;
-  document.body.appendChild(quickBar);
 
   const hoverBubble = document.createElement("div");
   hoverBubble.id = "tz-link-hover-bubble";
   hoverBubble.className = "tz-link-hover-bubble";
   hoverBubble.hidden = true;
-  document.body.appendChild(hoverBubble);
 
   const state = {
     quick: null, // { linkEl, linkId, scope, editorEl, onModeChange, onClose, editingCustom }
@@ -753,8 +752,11 @@ function ensureSharedLinkUi() {
     panel.style.top = `${Math.round(top)}px`;
   };
 
-  const closeQuickBar = ({ focusEditor = false } = {}) => {
-    if (!state.quick) return;
+  const cleanupQuickBarState = ({ focusEditor = false } = {}) => {
+    if (!state.quick) {
+      quickBar.hidden = true;
+      return;
+    }
     const { editorEl, onClose } = state.quick;
     state.quick = null;
     quickBar.hidden = true;
@@ -765,7 +767,18 @@ function ensureSharedLinkUi() {
     }
   };
 
-  const closeHoverBubble = () => {
+  const closeQuickBar = ({ focusEditor = false } = {}) => {
+    if (!state.quick) return;
+    if (OverlayStore.isPopoverOpen("tz-link-quickbar")) {
+      const editorEl = focusEditor ? state.quick.editorEl : null;
+      OverlayStore.closePopoverIf("tz-link-quickbar");
+      if (editorEl?.isConnected) editorEl.focus({ preventScroll: true });
+      return;
+    }
+    cleanupQuickBarState({ focusEditor });
+  };
+
+  const cleanupHoverBubbleState = () => {
     clearTimeout(state.hoverOpenTimer);
     clearTimeout(state.hoverCloseTimer);
     state.hoverPendingEl = null;
@@ -776,6 +789,17 @@ function ensureSharedLinkUi() {
     state.hover = null;
     hoverBubble.hidden = true;
     hoverBubble.innerHTML = "";
+  };
+
+  const closeHoverBubble = () => {
+    clearTimeout(state.hoverOpenTimer);
+    clearTimeout(state.hoverCloseTimer);
+    state.hoverPendingEl = null;
+    if (OverlayStore.isPopoverOpen("tz-link-hover-bubble")) {
+      OverlayStore.closePopoverIf("tz-link-hover-bubble");
+      return;
+    }
+    cleanupHoverBubbleState();
   };
 
   const modeItemsForScope = (scope) => (
@@ -811,7 +835,16 @@ function ensureSharedLinkUi() {
         <button type="submit" class="tz-link-custom-ok">确定</button>
         <button type="button" class="tz-link-custom-cancel" data-tz-quick-custom-cancel>取消</button>
       </form>`;
-      positionFloatingBelow(quickBar, q.linkEl, { maxWidth: 360 });
+      OverlayStore.openPopover({
+        id: "tz-link-quickbar",
+        type: "tz-link-quickbar",
+        el: quickBar,
+        anchorEl: q.linkEl,
+        updateIfSame: true,
+        closeOnScroll: false,
+        positionFn: (panel, anchor) => positionFloatingBelow(panel, anchor, { maxWidth: 360 }),
+        onClose: (reason) => cleanupQuickBarState({ focusEditor: reason === "escape" })
+      });
       const input = quickBar.querySelector("[data-tz-quick-custom-input]");
       input?.focus({ preventScroll: true });
       input?.select();
@@ -839,7 +872,16 @@ function ensureSharedLinkUi() {
       ${items.map((it) => `<button type="button" class="tz-link-mode-btn${linkData.displayMode === it.mode ? " active" : ""}" data-tz-quick-mode="${it.mode}">${it.label}</button>`).join("")}
       <button type="button" class="tz-link-quick-close" data-tz-quick-close title="关闭 (Esc)" aria-label="关闭">×</button>
     </div>`;
-    positionFloatingBelow(quickBar, q.linkEl, { maxWidth: 420 });
+    OverlayStore.openPopover({
+      id: "tz-link-quickbar",
+      type: "tz-link-quickbar",
+      el: quickBar,
+      anchorEl: q.linkEl,
+      updateIfSame: true,
+      closeOnScroll: true,
+      positionFn: (panel, anchor) => positionFloatingBelow(panel, anchor, { maxWidth: 420 }),
+      onClose: (reason) => cleanupQuickBarState({ focusEditor: reason === "escape" })
+    });
 
     quickBar.querySelectorAll("[data-tz-quick-mode]").forEach((btn) => {
       btn.addEventListener("mousedown", (e) => e.preventDefault());
@@ -903,7 +945,17 @@ function ensureSharedLinkUi() {
         ${h.canRemove ? `<button type="button" class="tz-link-act-btn danger" data-tz-hover-remove>移除链接</button>` : ""}
       </div>
     `;
-    positionFloatingBelow(hoverBubble, h.linkEl, { preferAbove: true, maxWidth: 360 });
+    OverlayStore.openPopover({
+      id: "tz-link-hover-bubble",
+      type: "tz-link-hover-bubble",
+      el: hoverBubble,
+      anchorEl: h.linkEl,
+      updateIfSame: true,
+      ignoreSelectors: [".tz-web-link"],
+      closeOnScroll: !h.editingCustom,
+      positionFn: (panel, anchor) => positionFloatingBelow(panel, anchor, { preferAbove: true, maxWidth: 360 }),
+      onClose: () => cleanupHoverBubbleState()
+    });
 
     if (h.editingCustom) {
       const input = hoverBubble.querySelector("[data-tz-hover-custom-input]");
@@ -979,21 +1031,9 @@ function ensureSharedLinkUi() {
     state.hoverCloseTimer = window.setTimeout(() => closeHoverBubble(), 180);
   });
 
-  // 全局 Esc / 点击外部关闭浮层；继续输入时自动关闭粘贴快选条
+  // 继续输入普通字符时自动关闭粘贴快选条（Esc / 外部 pointerdown / scroll / popstate 均由全局 OverlayStore 统一接管）
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") {
-      if (state.quick) {
-        event.preventDefault();
-        event.stopPropagation();
-        closeQuickBar({ focusEditor: true });
-        return;
-      }
-      if (state.hover) {
-        event.preventDefault();
-        closeHoverBubble();
-      }
-      return;
-    }
+    if (event.key === "Escape") return;
     if (state.quick && !quickBar.contains(event.target)) {
       const mod = event.metaKey || event.ctrlKey || event.altKey;
       const isModifierOnly = ["Shift", "Control", "Alt", "Meta", "CapsLock"].includes(event.key);
@@ -1001,20 +1041,6 @@ function ensureSharedLinkUi() {
         closeQuickBar();
       }
     }
-  }, true);
-
-  document.addEventListener("mousedown", (event) => {
-    if (state.quick && !quickBar.contains(event.target)) {
-      closeQuickBar();
-    }
-    if (state.hover && !hoverBubble.contains(event.target) && !event.target.closest?.(".tz-web-link")) {
-      closeHoverBubble();
-    }
-  }, true);
-
-  window.addEventListener("scroll", () => {
-    if (state.quick && !state.quick.editingCustom) closeQuickBar();
-    if (state.hover && !state.hover.editingCustom) closeHoverBubble();
   }, true);
 
   sharedLinkUi = {

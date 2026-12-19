@@ -13,7 +13,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./styles.css?v=mobile-bottom-nav-40" />
+    <link rel="stylesheet" href="./styles.css?v=overlay-store-1" />
   </head>
   <body>
     <div class="app-shell">
@@ -87,7 +87,6 @@
             <button type="button" class="mobile-topbar-icon" id="mobile-search-toggle" aria-label="搜索"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.8"/><path d="M16.2 16.2 20.5 20.5"/></svg></button>
             <div class="mobile-topbar-menu-wrap" id="mobile-topbar-menu-wrap">
               <button type="button" class="mobile-topbar-icon" id="mobile-topbar-menu-btn" aria-label="更多操作" aria-expanded="false"><svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><circle cx="5.5" cy="12" r="1.65"/><circle cx="12" cy="12" r="1.65"/><circle cx="18.5" cy="12" r="1.65"/></svg></button>
-              <div class="mobile-topbar-menu" id="mobile-topbar-menu" hidden></div>
             </div>
             <button class="icon-button" id="export-button" title="导出备份" aria-label="导出备份">⇩</button>
           </div>
@@ -101,6 +100,12 @@
 
     <button type="button" class="mobile-note-add" id="mobile-note-add" aria-label="写一则小记">＋</button>
 
+    <div id="overlay-portal" class="overlay-portal">
+      <div id="overlay-popover-root" class="overlay-layer overlay-layer-popover">
+        <div class="mobile-topbar-menu" id="mobile-topbar-menu" hidden></div>
+      </div>
+      <div id="overlay-backdrop" class="overlay-backdrop" hidden></div>
+      <div id="overlay-modal-root" class="overlay-layer overlay-layer-modal">
     <div class="modal-backdrop" id="entry-modal" hidden>
       <section class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
         <header class="modal-header"><div><span class="eyebrow" id="modal-eyebrow">新建记录</span><h2 id="modal-title">写下一点什么</h2></div><button class="close-button" data-close="entry-modal" aria-label="关闭">×</button></header>
@@ -208,17 +213,6 @@
         <div class="note-history-list" id="note-history-list"></div>
       </section>
     </div>
-    <div class="modal-backdrop" id="note-action-modal" hidden>
-      <section class="modal note-action-modal" role="dialog" aria-modal="true" aria-labelledby="note-action-title">
-        <header class="modal-header"><div><span class="eyebrow" id="note-action-eyebrow">小记操作</span><h2 id="note-action-title">确认操作</h2></div><button class="close-button" data-close="note-action-modal" aria-label="关闭">×</button></header>
-        <p class="note-action-desc" id="note-action-desc"></p>
-        <div class="note-action-check-row" id="note-action-delete-wrap" hidden>
-          <label class="note-action-check"><input type="checkbox" id="note-action-delete-original" /><span>转换后同时删除原小记</span></label>
-          <button type="button" class="note-action-default-btn" id="note-action-default-toggle">默认：不删除</button>
-        </div>
-        <div class="modal-actions"><button type="button" class="button quiet" data-close="note-action-modal">取消</button><button type="button" class="button primary" id="note-action-confirm">确定</button></div>
-      </section>
-    </div>
     <div class="modal-backdrop" id="note-trash-modal" hidden>
       <section class="modal note-history-modal" role="dialog" aria-modal="true" aria-labelledby="note-trash-title">
         <header class="modal-header"><div><span class="eyebrow" id="note-trash-subtitle">已删除小记</span><h2 id="note-trash-title">小记回收箱</h2></div><div class="note-trash-head-actions"><button type="button" class="button quiet danger-text" id="note-trash-empty-btn" hidden>清空回收箱</button><button class="close-button" data-close="note-trash-modal" aria-label="关闭">×</button></div></header>
@@ -308,7 +302,6 @@
             <button type="submit" class="button primary" id="kb-create-submit">创建知识库</button>
           </div>
         </form>
-        <div class="kb-picker-popover" id="kb-create-icon-popover" hidden></div>
       </section>
     </div>
     <div class="modal-backdrop" id="kb-group-modal" hidden>
@@ -356,19 +349,6 @@
         <div class="kb-trash-list" id="kb-trash-list"></div>
       </section>
     </div>
-    <div class="modal-backdrop kb-trash-submodal-backdrop" id="kb-trash-action-modal" hidden>
-      <section class="modal kb-trash-action-modal" role="dialog" aria-modal="true" aria-labelledby="kb-trash-action-title">
-        <header class="modal-header">
-          <div>
-            <span class="eyebrow" id="kb-trash-action-eyebrow">回收站操作</span>
-            <h2 id="kb-trash-action-title">确认操作</h2>
-          </div>
-          <button type="button" class="close-button" data-close="kb-trash-action-modal" aria-label="关闭">×</button>
-        </header>
-        <div class="kb-trash-action-body" id="kb-trash-action-body"></div>
-        <div class="modal-actions" id="kb-trash-action-footer"></div>
-      </section>
-    </div>
     <div class="modal-backdrop" id="kb-cmd-modal" hidden>
       <section class="modal kb-cmd-modal" role="dialog" aria-modal="true" aria-label="快速搜索知识页面">
         <div class="kb-cmd-search">
@@ -383,7 +363,36 @@
         <div class="kb-cmd-list" id="kb-cmd-list"></div>
       </section>
     </div>
-    <div class="modal-backdrop app-confirm-backdrop" id="app-confirm-modal" hidden>
+      </div>
+      <div id="overlay-modal-popover-root" class="overlay-layer overlay-layer-modal-popover">
+        <div class="kb-picker-popover" id="kb-create-icon-popover" hidden></div>
+      </div>
+      <div id="overlay-confirm-root" class="overlay-layer overlay-layer-confirm">
+    <div class="modal-backdrop is-confirm-layer" id="note-action-modal" hidden>
+      <section class="modal note-action-modal" role="dialog" aria-modal="true" aria-labelledby="note-action-title">
+        <header class="modal-header"><div><span class="eyebrow" id="note-action-eyebrow">小记操作</span><h2 id="note-action-title">确认操作</h2></div><button class="close-button" data-close="note-action-modal" aria-label="关闭">×</button></header>
+        <p class="note-action-desc" id="note-action-desc"></p>
+        <div class="note-action-check-row" id="note-action-delete-wrap" hidden>
+          <label class="note-action-check"><input type="checkbox" id="note-action-delete-original" /><span>转换后同时删除原小记</span></label>
+          <button type="button" class="note-action-default-btn" id="note-action-default-toggle">默认：不删除</button>
+        </div>
+        <div class="modal-actions"><button type="button" class="button quiet" data-close="note-action-modal">取消</button><button type="button" class="button primary" id="note-action-confirm">确定</button></div>
+      </section>
+    </div>
+    <div class="modal-backdrop is-confirm-layer kb-trash-submodal-backdrop" id="kb-trash-action-modal" hidden>
+      <section class="modal kb-trash-action-modal" role="dialog" aria-modal="true" aria-labelledby="kb-trash-action-title">
+        <header class="modal-header">
+          <div>
+            <span class="eyebrow" id="kb-trash-action-eyebrow">回收站操作</span>
+            <h2 id="kb-trash-action-title">确认操作</h2>
+          </div>
+          <button type="button" class="close-button" data-close="kb-trash-action-modal" aria-label="关闭">×</button>
+        </header>
+        <div class="kb-trash-action-body" id="kb-trash-action-body"></div>
+        <div class="modal-actions" id="kb-trash-action-footer"></div>
+      </section>
+    </div>
+    <div class="modal-backdrop is-confirm-layer app-confirm-backdrop" id="app-confirm-modal" hidden>
       <section class="modal app-confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="app-confirm-title" aria-describedby="app-confirm-desc">
         <header class="modal-header">
           <div>
@@ -399,7 +408,11 @@
         </div>
       </section>
     </div>
+      </div>
+      <div id="overlay-toast-root" class="overlay-layer overlay-layer-toast">
     <div class="toast" id="toast" role="status"></div>
-    <script type="module" src="./app.js?v=mobile-bottom-nav-34"></script>
+      </div>
+    </div>
+    <script type="module" src="./app.js?v=overlay-store-1"></script>
   </body>
 </html>
