@@ -37,8 +37,9 @@ const APP_WEB_VERSION = "2026.11.30.2";
 const APP_WEB_UPDATED_AT = "2026-11-30 21:28";
 const DEFAULT_VIEW_KEY = "tianzi.default-view.v1";
 const NAV_ORDER_KEY = "tianzi.nav-order.v1";
-const MOBILE_BOTTOM_NAV_KEY = "tianzi.mobile-bottom-nav.v1";
-const MOBILE_BOTTOM_NAV_DEFAULT_ORDER = ["daily", "todos", "notes", "knowledge", "custom"];
+const MOBILE_BOTTOM_NAV_KEY = "tianzi.mobile-bottom-nav.v2";
+const MOBILE_BOTTOM_NAV_DEFAULT_SLOTS = ["daily", "todos", "", "notes", "knowledge"];
+const MOBILE_BOTTOM_NAV_ALL_VIEWS = ["daily", "todos", "notes", "knowledge", "home", "skills", "assets", "novels"];
 const WORKSPACE_BINDABLE_VIEWS = ["home", "knowledge", "notes", "skills", "assets", "novels", "todos"];
 const NOTE_DELETE_AFTER_CONVERT_KEY = "tianzi.note-delete-after-convert.v1";
 const NOTE_HIDE_TAG_BAR_KEY = "tianzi.note-hide-tag-bar.v1";
@@ -86,8 +87,19 @@ let noteTags = readNoteTags();
 let pinnedNoteTags = readPinnedNoteTags();
 function getDefaultInitialView() {
   const stored = localStorage.getItem(DEFAULT_VIEW_KEY);
-  if (stored && names[stored]) return stored;
-  return window.matchMedia?.("(max-width: 700px)").matches ? "notes" : "home";
+  const isMobile = Boolean(window.matchMedia?.("(max-width: 700px)").matches);
+  const fallback = isMobile ? "notes" : "home";
+  const resolved = stored && names[stored] ? stored : fallback;
+  if (isMobile) {
+    try {
+      const cfg = normalizeMobileNavConfig(JSON.parse(localStorage.getItem(MOBILE_BOTTOM_NAV_KEY) || "{}"));
+      const activeViews = cfg.slots.filter((v, i) => !(cfg.showCenterPlus && i === 2) && v && MOBILE_BOTTOM_NAV_ALL_VIEWS.includes(v));
+      if (activeViews.length && !activeViews.includes(resolved)) {
+        return activeViews.includes("notes") ? "notes" : activeViews[0];
+      }
+    } catch {}
+  }
+  return resolved;
 }
 let currentView = getDefaultInitialView();
 let searchQuery = "";
@@ -4283,7 +4295,7 @@ function render() {
   if (!inKbFocus) closeSpaceOverlay();
   document.body.classList.toggle("novel-fullscreen", Boolean(activeNovelBookId && novelFullscreen));
   document.body.classList.toggle("mobile-fab-view", ["notes", "knowledge", "skills", "assets"].includes(currentView) || (currentView === "novels" && !activeNovelBookId));
-  document.body.classList.toggle("mobile-note-plus-on", Boolean(mobileNavConfig?.showNotePlus));
+  document.body.classList.toggle("mobile-center-plus-on", Boolean(mobileNavConfig?.showCenterPlus));
   document.body.classList.toggle("note-hide-tag-bar", currentView === "notes" && noteHideTagBar);
   document.body.classList.toggle("note-hide-time", currentView === "notes" && noteHideTime);
   updateTodoHeaderChrome();
@@ -6643,13 +6655,22 @@ document.querySelector("#note-to-todo-button").addEventListener("click", (event)
 document.querySelector("#note-to-knowledge-button").addEventListener("click", (event) => {
   void openNoteActionModal("to-knowledge", event.currentTarget.dataset.entryId);
 });
-document.querySelector("#mobile-note-add").addEventListener("click", () => {
+function getMobileQuickAddLabel() {
+  if (currentView === "todos") return "新建待办";
+  if (currentView === "novels") return "新建作品";
+  if (currentView === "knowledge") return getActiveKbId() ? "新建文档" : "新建知识库";
+  if (currentView === "skills") return "新建技能点";
+  if (currentView === "assets") return "新建资产记录";
+  return "新建小记";
+}
+function triggerMobileQuickAdd() {
   if (currentView === "todos") openTodoDialog("task");
   else if (currentView === "novels") void handleNovelAction("new-book");
   else if (currentView === "knowledge") { if (getActiveKbId()) void createKnowledgePage(); else openCreateKnowledgeBaseModal(); }
   else if (["skills", "assets"].includes(currentView)) openEntry(null, currentView);
   else openEntry(null, "notes");
-});
+}
+document.querySelector("#mobile-note-add").addEventListener("click", triggerMobileQuickAdd);
 document.querySelector("#tag-create-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const input = event.currentTarget.elements.tag;
@@ -6668,33 +6689,41 @@ form.elements.progress.addEventListener("input", () => { document.querySelector(
 
 let suppressNextNavClick = false;
 let mobileNavConfig = readMobileNavConfig();
+let activeCustomSlotIndex = 2;
 
 function getCustomBindableViews() {
-  const coreSet = new Set(MOBILE_BOTTOM_NAV_DEFAULT_ORDER.filter((id) => id !== "custom"));
-  return WORKSPACE_BINDABLE_VIEWS.filter((view) => !coreSet.has(view));
+  return [...MOBILE_BOTTOM_NAV_ALL_VIEWS];
 }
 
 function normalizeMobileNavConfig(raw) {
-  const validSlots = MOBILE_BOTTOM_NAV_DEFAULT_ORDER;
-  const movableSlots = validSlots.filter((id) => id !== "notes");
-  const bindableViews = getCustomBindableViews();
-  const rawOrder = Array.isArray(raw?.order) ? raw.order : [];
-  const seen = new Set();
-  const movables = [];
-  rawOrder.forEach((id) => {
-    if (movableSlots.includes(id) && !seen.has(id)) {
-      seen.add(id);
-      movables.push(id);
+  const showCenterPlus = raw?.showCenterPlus !== false;
+  const rawSlots = Array.isArray(raw?.slots) ? raw.slots : null;
+  if (!rawSlots) {
+    return { slots: [...MOBILE_BOTTOM_NAV_DEFAULT_SLOTS], showCenterPlus };
+  }
+  const slots = [];
+  const usedViews = new Set();
+  for (let i = 0; i < 5; i++) {
+    const candidate = String(rawSlots[i] || "");
+    if (showCenterPlus && i === 2) {
+      slots.push(MOBILE_BOTTOM_NAV_ALL_VIEWS.includes(candidate) ? candidate : "");
+      continue;
     }
-  });
-  movableSlots.forEach((id) => {
-    if (!seen.has(id)) movables.push(id);
-  });
-  // Always pin 小记 ("notes") strictly at the middle (index 2, 3rd slot)
-  const order = [movables[0], movables[1], "notes", movables[2], movables[3]];
-  const customTarget = bindableViews.includes(raw?.customTarget) ? raw.customTarget : "";
-  const showNotePlus = raw?.showNotePlus !== false;
-  return { order, customTarget, showNotePlus };
+    if (MOBILE_BOTTOM_NAV_ALL_VIEWS.includes(candidate) && !usedViews.has(candidate)) {
+      usedViews.add(candidate);
+      slots.push(candidate);
+    } else {
+      slots.push("");
+    }
+  }
+  if (showCenterPlus && slots[2] && usedViews.has(slots[2])) {
+    slots[2] = "";
+  }
+  const hasVisibleView = (showCenterPlus ? [0, 1, 3, 4] : [0, 1, 2, 3, 4]).some((i) => Boolean(slots[i]));
+  if (!hasVisibleView) {
+    return { slots: [...MOBILE_BOTTOM_NAV_DEFAULT_SLOTS], showCenterPlus };
+  }
+  return { slots, showCenterPlus };
 }
 
 function readMobileNavConfig() {
@@ -6714,6 +6743,22 @@ const MOBILE_NAV_GRIP_SVG = `<svg viewBox="0 0 12 20" width="12" height="18" fil
 const MOBILE_NAV_LOCK_SVG = `<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="7.2" width="9" height="6.3" rx="1.6"/><path d="M5.5 7.2V5.3a2.5 2.5 0 0 1 5 0v1.9"/></svg>`;
 const MOBILE_NAV_CHECK_SVG = `<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4.5 10.5 3.6 3.6 7.4-7.8"/></svg>`;
 const MOBILE_NAV_BAN_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M6.2 6.2 17.8 17.8"/></svg>`;
+const MOBILE_NAV_PLUS_SVG = `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true"><path d="M12 5.2v13.6M5.2 12h13.6"/></svg>`;
+
+const MOBILE_NAV_CENTER_ADD_ICONS = {
+  notes: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4.5H7.2A2.7 2.7 0 0 0 4.5 7.2v9.6a2.7 2.7 0 0 0 2.7 2.7h9.6a2.7 2.7 0 0 0 2.7-2.7V12"/><path d="M18.4 3.6a1.9 1.9 0 0 1 2.7 2.7l-8.1 8.1-3.4.7.7-3.4Z"/></svg>`,
+  todos: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.2 4.5H7.2A2.7 2.7 0 0 0 4.5 7.2v9.6a2.7 2.7 0 0 0 2.7 2.7h9.6a2.7 2.7 0 0 0 2.7-2.7v-5"/><path d="m8.6 12.8 2.3 2.3 4.3-4.6"/><path d="M18 3.2v5M15.5 5.7h5"/></svg>`,
+  daily: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.2 19.8 6.2 12.7 9.8 10.9 13.1 14.2 11.3 17.8Z"/><path d="M9.5 10.6 11.3 8.8 15.2 12.7 13.4 14.5Z"/><path d="M4.5 19.5 8.3 15.7"/><circle cx="8.9" cy="15.1" r="1" fill="currentColor" stroke="none"/><path d="M17.6 2.8Q18.1 5.7 21 6.2 18.1 6.7 17.6 9.6 17.1 6.7 14.2 6.2 17.1 5.7 17.6 2.8Z" fill="currentColor" stroke="none"/></svg>`,
+  knowledge: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.2 4.5H7.2A2.7 2.7 0 0 0 4.5 7.2v9.6a2.7 2.7 0 0 0 2.7 2.7h9.6a2.7 2.7 0 0 0 2.7-2.7v-5"/><path d="M8.5 11.4h5.6M8.5 15h3.8"/><path d="M18 3.2v5M15.5 5.7h5"/></svg>`,
+  novels: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.2 4.5H7.2A2.7 2.7 0 0 0 4.5 7.2v9.6a2.7 2.7 0 0 0 2.7 2.7h9.6a2.7 2.7 0 0 0 2.7-2.7v-5"/><path d="M8.8 9.2v6.6M8.8 12.2l4.5-2.6"/><path d="M18 3.2v5M15.5 5.7h5"/></svg>`,
+  skills: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.2 4.5H7.2A2.7 2.7 0 0 0 4.5 7.2v9.6a2.7 2.7 0 0 0 2.7 2.7h9.6a2.7 2.7 0 0 0 2.7-2.7v-5"/><path d="M11.6 10 14.3 12.7 11.6 15.4 8.9 12.7Z"/><path d="M18 3.2v5M15.5 5.7h5"/></svg>`,
+  assets: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.2 4.5H7.2A2.7 2.7 0 0 0 4.5 7.2v9.6a2.7 2.7 0 0 0 2.7 2.7h9.6a2.7 2.7 0 0 0 2.7-2.7v-5"/><circle cx="11.6" cy="12.7" r="2.8"/><path d="M18 3.2v5M15.5 5.7h5"/></svg>`,
+  default: MOBILE_NAV_PLUS_SVG
+};
+
+function getMobileQuickAddIcon(view = currentView) {
+  return MOBILE_NAV_CENTER_ADD_ICONS[view] || MOBILE_NAV_CENTER_ADD_ICONS.default;
+}
 
 const MOBILE_NAV_SVG_ICONS = {
   daily: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.4M12 19.1v2.4M4.9 4.9l1.7 1.7M17.4 17.4l1.7 1.7M2.5 12h2.4M19.1 12h2.4M4.9 19.1l1.7-1.7M17.4 6.6l1.7-1.7"/></svg>`,
@@ -6727,129 +6772,226 @@ const MOBILE_NAV_SVG_ICONS = {
   custom: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><path d="M16.75 13.75v6M13.75 16.75h6"/></svg>`
 };
 
-function getMobileNavSlotMeta(slotId, { forSettingsRow = false } = {}) {
-  if (slotId === "daily") return { id: "daily", label: "日常", fullLabel: "日常", icon: MOBILE_NAV_SVG_ICONS.daily, view: "daily" };
-  if (slotId === "todos") return { id: "todos", label: "待办", fullLabel: "待办", icon: MOBILE_NAV_SVG_ICONS.todos, view: "todos" };
-  if (slotId === "notes") return { id: "notes", label: "小记", fullLabel: "小记", icon: MOBILE_NAV_SVG_ICONS.notes, view: "notes" };
-  if (slotId === "knowledge") return { id: "knowledge", label: "知识库", fullLabel: "知识库", icon: MOBILE_NAV_SVG_ICONS.knowledge, view: "knowledge" };
+const MOBILE_NAV_ACTIVE_SVG_ICONS = {
+  daily: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4.9" fill="currentColor" stroke="none"/><path d="M12 2.4v2.3M12 19.3v2.3M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.4 12h2.3M19.3 12h2.3M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/></svg>`,
+  todos: `<svg viewBox="0 0 24 24" fill="none"><rect x="3.5" y="3.5" width="17" height="17" rx="4.6" fill="currentColor"/><path d="m8.2 12.2 2.6 2.6 5-5.3" stroke="#fff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  notes: `<svg viewBox="0 0 24 24" fill="none"><path d="M11.6 20.1h8.9" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7.7 18.3l-4.2 1.2 1.2-4.2Z" fill="currentColor"/><path d="m14.2 5.8 4 4" stroke="#fff" stroke-width="1.5" stroke-linecap="round"/></svg>`,
+  knowledge: `<svg viewBox="0 0 24 24" fill="none"><path d="M2 5.5A2 2 0 0 1 4 3.5h5.2A2.5 2.5 0 0 1 11.4 6v14a2.2 2.2 0 0 0-2.1-1.6H4a2 2 0 0 1-2-2Z" fill="currentColor"/><path d="M22 5.5A2 2 0 0 0 20 3.5h-5.2A2.5 2.5 0 0 0 12.6 6v14a2.2 2.2 0 0 1 2.1-1.6H20a2 2 0 0 0 2-2Z" fill="currentColor"/></svg>`,
+  novels: `<svg viewBox="0 0 24 24" fill="none"><rect x="4" y="4" width="16" height="16" rx="3" fill="currentColor"/><path d="M4 10 10 4M4 15.5 15.5 4M8.5 20 20 8.5M14 20l6-6" stroke="#fff" stroke-width="1.55" stroke-linecap="round"/></svg>`,
+  home: `<svg viewBox="0 0 24 24" fill="none"><path d="M12 3.2 3.2 10.4a.8.8 0 0 0 .5 1.4H5v7.4A1.8 1.8 0 0 0 6.8 21h10.4a1.8 1.8 0 0 0 1.8-1.8v-7.4h1.3a.8.8 0 0 0 .5-1.4Z" fill="currentColor"/><rect x="9.6" y="13.8" width="4.8" height="7.2" rx="1" fill="#fff"/></svg>`,
+  skills: `<svg viewBox="0 0 24 24" fill="none"><rect x="5" y="5" width="14" height="14" rx="2.1" transform="rotate(45 12 12)" fill="currentColor"/><rect x="9.1" y="9.1" width="5.8" height="5.8" rx="1" transform="rotate(45 12 12)" fill="#fff"/></svg>`,
+  assets: `<svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="8.6" fill="currentColor"/><circle cx="12" cy="12" r="4.5" stroke="#fff" stroke-width="1.85"/></svg>`,
+  custom: `<svg viewBox="0 0 24 24" fill="none"><rect x="3.8" y="3.8" width="6.9" height="6.9" rx="1.6" fill="currentColor"/><rect x="13.3" y="3.8" width="6.9" height="6.9" rx="1.6" fill="currentColor"/><rect x="3.8" y="13.3" width="6.9" height="6.9" rx="1.6" fill="currentColor"/><path d="M16.75 13.75v6M13.75 16.75h6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`
+};
+
+function getMobileNavSlotMeta(viewId, { forSettingsRow = false } = {}) {
+  if (viewId && MOBILE_BOTTOM_NAV_ALL_VIEWS.includes(viewId)) {
+    const label = names[viewId] || viewId;
+    return {
+      id: viewId,
+      label,
+      fullLabel: label,
+      icon: MOBILE_NAV_SVG_ICONS[viewId] || MOBILE_NAV_SVG_ICONS.custom,
+      activeIcon: MOBILE_NAV_ACTIVE_SVG_ICONS[viewId] || MOBILE_NAV_ACTIVE_SVG_ICONS.custom,
+      view: viewId,
+      isUnbound: false
+    };
+  }
   if (forSettingsRow) {
     return {
-      id: "custom",
-      label: "自定义组件",
-      fullLabel: "自定义组件",
+      id: "",
+      label: "自定义",
+      fullLabel: "自定义组件（未绑定）",
       icon: MOBILE_NAV_SVG_ICONS.custom,
-      view: mobileNavConfig.customTarget || "",
-      isCustom: true,
-      isUnbound: !mobileNavConfig.customTarget
+      activeIcon: MOBILE_NAV_ACTIVE_SVG_ICONS.custom,
+      view: "",
+      isUnbound: true
     };
   }
-  if (mobileNavConfig.customTarget) {
-    const target = mobileNavConfig.customTarget;
-    return {
-      id: "custom",
-      label: names[target] || "自定义",
-      fullLabel: `自定义 · ${names[target] || target}`,
-      icon: MOBILE_NAV_SVG_ICONS[target] || MOBILE_NAV_SVG_ICONS.custom,
-      view: target,
-      isCustom: true
-    };
-  }
-  return { id: "custom", label: "自定义", fullLabel: "自定义组件（未绑定）", icon: MOBILE_NAV_SVG_ICONS.custom, view: "", isCustom: true, isUnbound: true };
+  return {
+    id: "",
+    label: "自定义",
+    fullLabel: "自定义组件（未绑定）",
+    icon: MOBILE_NAV_SVG_ICONS.custom,
+    activeIcon: MOBILE_NAV_ACTIVE_SVG_ICONS.custom,
+    view: "",
+    isUnbound: true
+  };
 }
 
-function setMobileCustomTarget(targetView, { silent = false } = {}) {
+function setMobileCustomTarget(targetView, { silent = false, slotIndex = -1 } = {}) {
   const bindableViews = getCustomBindableViews();
   const next = bindableViews.includes(targetView) ? targetView : "";
-  mobileNavConfig.customTarget = next;
+  const targetIdx = slotIndex >= 0 && slotIndex < 5
+    ? slotIndex
+    : (!mobileNavConfig.showCenterPlus && !mobileNavConfig.slots[2]
+      ? 2
+      : Math.max(0, mobileNavConfig.slots.findIndex((v, idx) => !v && !(mobileNavConfig.showCenterPlus && idx === 2))));
+  const resolvedIdx = targetIdx >= 0 ? targetIdx : 4;
+  const previous = mobileNavConfig.slots[resolvedIdx] || "";
+  if (next) {
+    const dupIdx = mobileNavConfig.slots.findIndex((v, idx) => idx !== resolvedIdx && v === next && !(mobileNavConfig.showCenterPlus && idx === 2));
+    if (dupIdx >= 0) {
+      mobileNavConfig.slots[dupIdx] = previous;
+    } else if (mobileNavConfig.showCenterPlus && mobileNavConfig.slots[2] === next) {
+      mobileNavConfig.slots[2] = "";
+    }
+  }
+  mobileNavConfig.slots[resolvedIdx] = next;
   persistMobileNavConfig();
   renderMobileBottomNav();
   renderMobileBottomNavSettings();
   if (!silent) {
-    showToast(next ? `已绑定「${names[next]}」到底部栏` : "已取消自定义组件绑定");
+    showToast(next ? `已绑定「${names[next]}」到底部栏` : "已取消该位置绑定");
   }
 }
 
-function openMobileBottomNavSettingsPanel() {
+function openMobileBottomNavSettingsPanel(slotIndex = 2) {
   const sidebar = document.querySelector("#sidebar");
   if (sidebar && !OverlayStore.hasModal("mobile-sidebar")) {
     openMobileSidebar();
   }
   window.setTimeout(() => {
-    openCustomSlotSheet();
+    openCustomSlotSheet(slotIndex);
   }, 160);
 }
 
 function updateMobileBottomNavActive() {
   const nav = document.querySelector("#mobile-bottom-nav");
   if (!nav) return;
-  const fixedMatch = [...nav.querySelectorAll(".mobile-bottom-nav-item[data-bnav-view]")]
-    .find((btn) => btn.dataset.bnavSlot !== "custom" && btn.dataset.bnavView === currentView);
   nav.querySelectorAll(".mobile-bottom-nav-item").forEach((btn) => {
-    const isMatch = fixedMatch
-      ? btn === fixedMatch
-      : Boolean(btn.dataset.bnavView && btn.dataset.bnavView === currentView);
+    const isMatch = Boolean(btn.dataset.bnavView && btn.dataset.bnavView === currentView);
     btn.classList.toggle("active", isMatch);
     btn.setAttribute("aria-current", isMatch ? "page" : "false");
   });
+  const plusBtn = nav.querySelector("[data-bnav-center-add]");
+  if (plusBtn) {
+    const label = getMobileQuickAddLabel();
+    plusBtn.setAttribute("aria-label", label);
+    plusBtn.setAttribute("title", label);
+    if (plusBtn.dataset.bnavAddIconView !== currentView) {
+      plusBtn.dataset.bnavAddIconView = currentView;
+      plusBtn.innerHTML = getMobileQuickAddIcon(currentView);
+      plusBtn.classList.remove("is-icon-swap");
+      void plusBtn.offsetWidth;
+      plusBtn.classList.add("is-icon-swap");
+    }
+  }
 }
 
 function renderMobileBottomNav() {
   const nav = document.querySelector("#mobile-bottom-nav");
   if (!nav) return;
-  document.body.classList.toggle("mobile-note-plus-on", Boolean(mobileNavConfig.showNotePlus));
-  nav.innerHTML = mobileNavConfig.order.map((slotId) => {
-    const meta = getMobileNavSlotMeta(slotId);
-    const hasNotePlus = slotId === "notes" && mobileNavConfig.showNotePlus;
-    return `<div class="mobile-bottom-nav-slot${hasNotePlus ? " has-note-plus" : ""}" data-bnav-slot-wrap="${slotId}">
-      ${hasNotePlus ? `<button type="button" class="mobile-bottom-nav-plus" data-bnav-note-add="1" aria-label="新建小记">＋</button>` : ""}
-      <button type="button" class="mobile-bottom-nav-item${meta.isUnbound ? " is-unbound" : ""}" data-bnav-slot="${slotId}" data-bnav-view="${esc(meta.view)}" aria-label="${esc(meta.fullLabel)}">
-        <span class="mobile-bottom-nav-icon" aria-hidden="true">${meta.icon}</span>
+  document.body.classList.toggle("mobile-center-plus-on", Boolean(mobileNavConfig.showCenterPlus));
+  nav.innerHTML = mobileNavConfig.slots.map((viewId, slotIndex) => {
+    if (mobileNavConfig.showCenterPlus && slotIndex === 2) {
+      const addLabel = getMobileQuickAddLabel();
+      return `<div class="mobile-bottom-nav-slot is-center-plus" data-bnav-slot-wrap="center-plus">
+        <button type="button" class="mobile-bottom-nav-plus" data-bnav-center-add="1" data-bnav-add-icon-view="${esc(currentView)}" aria-label="${esc(addLabel)}" title="${esc(addLabel)}">${getMobileQuickAddIcon(currentView)}</button>
+      </div>`;
+    }
+    const meta = getMobileNavSlotMeta(viewId);
+    return `<div class="mobile-bottom-nav-slot" data-bnav-slot-wrap="${slotIndex}">
+      <button type="button" class="mobile-bottom-nav-item${meta.isUnbound ? " is-unbound" : ""}" data-bnav-slot-index="${slotIndex}" data-bnav-slot="${meta.isUnbound ? "custom" : esc(meta.id)}" data-bnav-view="${esc(meta.view)}" aria-label="${esc(meta.fullLabel)}">
+        <span class="mobile-bottom-nav-icon" aria-hidden="true"><span class="bnav-ico-outline">${meta.icon}</span><span class="bnav-ico-active">${meta.activeIcon}</span></span>
         <span class="mobile-bottom-nav-label">${esc(meta.label)}</span>
       </button>
     </div>`;
   }).join("");
-  nav.querySelectorAll("[data-bnav-note-add]").forEach((btn) => {
+  nav.querySelectorAll("[data-bnav-center-add]").forEach((btn) => {
     btn.addEventListener("click", (event) => {
       event.stopPropagation();
-      if (currentView !== "notes") setView("notes");
-      openEntry(null, "notes");
+      triggerMobileQuickAdd();
     });
   });
   nav.querySelectorAll(".mobile-bottom-nav-item").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const slotId = btn.dataset.bnavSlot;
+      const slotIndex = Number(btn.dataset.bnavSlotIndex);
       const view = btn.dataset.bnavView;
-      if (slotId === "custom" && !view) {
-        showToast("请在左侧目录设置自定义组件");
-        openMobileBottomNavSettingsPanel();
+      if (!view) {
+        showToast("请选择要绑定到此位置的组件");
+        openMobileBottomNavSettingsPanel(Number.isFinite(slotIndex) ? slotIndex : 2);
         return;
       }
-      if (view) setView(view);
+      setView(view);
     });
   });
   updateMobileBottomNavActive();
 }
 
-function moveMobileNavSlot(slotId, delta) {
-  if (slotId === "notes") return;
-  const movables = mobileNavConfig.order.filter((id) => id !== "notes");
-  const idx = movables.indexOf(slotId);
-  const nextIdx = idx + delta;
-  if (idx < 0 || nextIdx < 0 || nextIdx >= movables.length) return;
-  const [moved] = movables.splice(idx, 1);
-  movables.splice(nextIdx, 0, moved);
-  mobileNavConfig = normalizeMobileNavConfig({ ...mobileNavConfig, order: movables });
-  persistMobileNavConfig();
-  renderMobileBottomNav();
-  renderMobileBottomNavSettings();
-}
-
 let customSlotSheetEventsBound = false;
 let customSlotSelectTimer = 0;
 let suppressCustomRowClick = false;
+let customSlotSheetMode = "slot";
 
-function pulseCustomSlotPill() {
-  const pill = document.querySelector("#mobile-bnav-custom-pill");
+function getActiveBottomNavViews() {
+  if (!mobileNavConfig || !Array.isArray(mobileNavConfig.slots)) return [];
+  return mobileNavConfig.slots.filter((viewId, idx) => {
+    if (mobileNavConfig.showCenterPlus && idx === 2) return false;
+    return Boolean(viewId && MOBILE_BOTTOM_NAV_ALL_VIEWS.includes(viewId));
+  });
+}
+
+function ensureDefaultViewInBottomNav({ notify = false } = {}) {
+  const activeViews = getActiveBottomNavViews();
+  if (!activeViews.length) return;
+  const stored = localStorage.getItem(DEFAULT_VIEW_KEY);
+  const effective = stored && names[stored] ? stored : getDefaultInitialView();
+  if (!activeViews.includes(effective)) {
+    const fallback = activeViews.includes("notes") ? "notes" : activeViews[0];
+    localStorage.setItem(DEFAULT_VIEW_KEY, fallback);
+    if (notify) {
+      showToast(`原默认界面已移出底栏，已切换为「${names[fallback]}」`);
+    }
+  }
+}
+
+function syncDefaultViewUI() {
+  const activeViews = getActiveBottomNavViews();
+  const rawDefault = getDefaultInitialView();
+  const value = activeViews.length && !activeViews.includes(rawDefault)
+    ? (activeViews.includes("notes") ? "notes" : activeViews[0])
+    : rawDefault;
+  const labelEl = document.querySelector("#mobile-bnav-default-view-text");
+  if (labelEl) labelEl.textContent = names[value] || value;
+  const selectEl = document.querySelector("#settings-default-view");
+  if (selectEl) {
+    [...selectEl.options].forEach((opt) => {
+      if (!opt.dataset.baseLabel) opt.dataset.baseLabel = opt.textContent;
+      const available = !activeViews.length || activeViews.includes(opt.value);
+      opt.disabled = !available;
+      opt.textContent = available ? opt.dataset.baseLabel : `${opt.dataset.baseLabel}（未在底栏）`;
+    });
+    if (selectEl.value !== value) selectEl.value = value;
+  }
+}
+
+function setDefaultInitialView(view) {
+  const activeViews = getActiveBottomNavViews();
+  if (activeViews.length && !activeViews.includes(view)) {
+    showToast("只能将当前底部栏中的板块设为启动默认界面");
+    return false;
+  }
+  const next = names[view] ? view : (activeViews[0] || "home");
+  localStorage.setItem(DEFAULT_VIEW_KEY, next);
+  syncDefaultViewUI();
+  showToast(`已设「${names[next]}」为默认启动页面`);
+  return true;
+}
+
+function pulseCustomSlotPill(slotIndex = activeCustomSlotIndex) {
+  const pill = document.querySelector(`[data-bnav-slot-pill="${slotIndex}"]`);
+  if (!pill) return;
+  pill.classList.remove("is-updated");
+  void pill.offsetWidth;
+  pill.classList.add("is-updated");
+  window.setTimeout(() => {
+    pill.classList.remove("is-updated");
+  }, 650);
+}
+
+function pulseDefaultViewValue() {
+  const pill = document.querySelector("#mobile-bnav-default-view-value");
   if (!pill) return;
   pill.classList.remove("is-updated");
   void pill.offsetWidth;
@@ -6860,43 +7002,126 @@ function pulseCustomSlotPill() {
 }
 
 function renderCustomSlotSheet() {
+  const titleEl = document.getElementById("custom-slot-sheet-title");
+  const subtitleEl = document.getElementById("custom-slot-sheet-subtitle");
   const optionsEl = document.getElementById("custom-slot-sheet-options");
   const unbindEl = document.getElementById("custom-slot-sheet-unbind");
-  const currentTarget = mobileNavConfig.customTarget || "";
   const bindableViews = getCustomBindableViews();
+
+  if (customSlotSheetMode === "default-view") {
+    const activeViews = getActiveBottomNavViews();
+    const inactiveViews = bindableViews.filter((view) => !activeViews.includes(view));
+    const currentRaw = getDefaultInitialView();
+    const currentDefault = activeViews.includes(currentRaw)
+      ? currentRaw
+      : (activeViews.includes("notes") ? "notes" : activeViews[0]);
+    if (titleEl) titleEl.textContent = "启动默认界面";
+    if (subtitleEl) subtitleEl.textContent = "仅可选择当前底部栏中已有的板块";
+    if (optionsEl) {
+      optionsEl.innerHTML = activeViews.map((view) => {
+        const selected = currentDefault === view;
+        return `<button type="button" class="custom-slot-option${selected ? " is-selected" : ""}" role="radio" aria-checked="${selected ? "true" : "false"}" data-custom-sheet-value="${esc(view)}">
+          <span class="custom-slot-option-left">
+            <span class="custom-slot-option-icon" aria-hidden="true">${MOBILE_NAV_SVG_ICONS[view] || MOBILE_NAV_SVG_ICONS.custom}</span>
+            <span class="custom-slot-option-label">${esc(names[view] || view)}</span>
+          </span>
+          <span class="custom-slot-option-check" aria-hidden="true">${selected ? MOBILE_NAV_CHECK_SVG : ""}</span>
+        </button>`;
+      }).join("");
+    }
+    if (unbindEl) {
+      if (inactiveViews.length) {
+        unbindEl.hidden = false;
+        unbindEl.innerHTML = inactiveViews.map((view) => `<button type="button" class="custom-slot-option is-disabled" disabled aria-disabled="true" tabindex="-1">
+          <span class="custom-slot-option-left">
+            <span class="custom-slot-option-icon" aria-hidden="true">${MOBILE_NAV_SVG_ICONS[view] || MOBILE_NAV_SVG_ICONS.custom}</span>
+            <span class="custom-slot-option-label">${esc(names[view] || view)}</span>
+          </span>
+          <span class="custom-slot-option-hint" aria-hidden="true"><span>未在底栏</span>${MOBILE_NAV_BAN_SVG}</span>
+        </button>`).join("");
+      } else {
+        unbindEl.hidden = true;
+        unbindEl.innerHTML = "";
+      }
+    }
+    return;
+  }
+
+  const slotIndex = Math.max(0, Math.min(4, Number(activeCustomSlotIndex) || 0));
+  const currentTarget = mobileNavConfig.slots[slotIndex] || "";
+
+  if (titleEl) {
+    titleEl.textContent = slotIndex === 2 && !mobileNavConfig.showCenterPlus
+      ? "中间位置 · 选择组件"
+      : `位置 ${slotIndex + 1} · 选择组件`;
+  }
+  if (subtitleEl) {
+    subtitleEl.textContent = currentTarget
+      ? `当前显示「${names[currentTarget] || currentTarget}」，选择其他组件可替换或互换位置`
+      : "绑定后将显示在底部导航栏该位置";
+  }
 
   if (optionsEl) {
     optionsEl.innerHTML = bindableViews.map((view) => {
       const selected = currentTarget === view;
+      const otherIdx = mobileNavConfig.slots.findIndex((v, idx) => idx !== slotIndex && v === view && !(mobileNavConfig.showCenterPlus && idx === 2));
+      const isActiveElsewhere = !selected && otherIdx >= 0;
       return `<button type="button" class="custom-slot-option${selected ? " is-selected" : ""}" role="radio" aria-checked="${selected ? "true" : "false"}" data-custom-sheet-value="${esc(view)}">
         <span class="custom-slot-option-left">
           <span class="custom-slot-option-icon" aria-hidden="true">${MOBILE_NAV_SVG_ICONS[view] || MOBILE_NAV_SVG_ICONS.custom}</span>
           <span class="custom-slot-option-label">${esc(names[view] || view)}</span>
         </span>
-        <span class="custom-slot-option-check" aria-hidden="true">${selected ? MOBILE_NAV_CHECK_SVG : ""}</span>
+        ${selected
+          ? `<span class="custom-slot-option-check" aria-hidden="true">${MOBILE_NAV_CHECK_SVG}</span>`
+          : (isActiveElsewhere ? `<span class="custom-slot-option-hint">互换</span>` : `<span class="custom-slot-option-check" aria-hidden="true"></span>`)}
       </button>`;
     }).join("");
   }
 
   if (unbindEl) {
+    unbindEl.hidden = false;
     const isUnbound = !currentTarget;
     unbindEl.innerHTML = `<button type="button" class="custom-slot-option is-unbind${isUnbound ? " is-selected" : ""}" role="radio" aria-checked="${isUnbound ? "true" : "false"}" data-custom-sheet-value="">
       <span class="custom-slot-option-left">
         <span class="custom-slot-option-icon" aria-hidden="true">${MOBILE_NAV_BAN_SVG}</span>
         <span class="custom-slot-option-label">暂不绑定</span>
       </span>
-      <span class="custom-slot-option-hint">${isUnbound ? MOBILE_NAV_CHECK_SVG : "不在底部栏显示"}</span>
+      <span class="custom-slot-option-hint">${isUnbound ? MOBILE_NAV_CHECK_SVG : "保留为自定义空位"}</span>
     </button>`;
   }
 }
 
 function applyCustomSlotSelection(nextValue) {
   window.clearTimeout(customSlotSelectTimer);
-  const previous = mobileNavConfig.customTarget || "";
+  if (customSlotSheetMode === "default-view") {
+    const activeViews = getActiveBottomNavViews();
+    if (!activeViews.includes(nextValue)) return;
+    const previous = getDefaultInitialView();
+    setDefaultInitialView(nextValue);
+    renderCustomSlotSheet();
+    customSlotSelectTimer = window.setTimeout(() => {
+      OverlayStore.popModal("custom-slot-sheet-modal", "select");
+      if (previous !== nextValue) {
+        window.setTimeout(pulseDefaultViewValue, 180);
+      }
+    }, 120);
+    return;
+  }
+  const slotIndex = Math.max(0, Math.min(4, Number(activeCustomSlotIndex) || 0));
+  const previous = mobileNavConfig.slots[slotIndex] || "";
   const bindableViews = getCustomBindableViews();
   const resolved = bindableViews.includes(nextValue) ? nextValue : "";
-  mobileNavConfig.customTarget = resolved;
+  if (resolved && resolved !== previous) {
+    const otherIdx = mobileNavConfig.slots.findIndex((v, idx) => idx !== slotIndex && v === resolved && !(mobileNavConfig.showCenterPlus && idx === 2));
+    if (otherIdx >= 0) {
+      mobileNavConfig.slots[otherIdx] = previous;
+    } else if (mobileNavConfig.showCenterPlus && mobileNavConfig.slots[2] === resolved) {
+      mobileNavConfig.slots[2] = "";
+    }
+  }
+  mobileNavConfig.slots[slotIndex] = resolved;
   persistMobileNavConfig();
+  ensureDefaultViewInBottomNav();
   renderMobileBottomNav();
   renderMobileBottomNavSettings();
   renderCustomSlotSheet();
@@ -6904,7 +7129,7 @@ function applyCustomSlotSelection(nextValue) {
   customSlotSelectTimer = window.setTimeout(() => {
     OverlayStore.popModal("custom-slot-sheet-modal", "select");
     if (previous !== resolved) {
-      window.setTimeout(pulseCustomSlotPill, 180);
+      window.setTimeout(() => pulseCustomSlotPill(slotIndex), 180);
     }
   }, 120);
 }
@@ -6945,7 +7170,6 @@ function bindCustomSlotSheetEvents() {
     if (!dragging) return;
     const rawDy = clientY - startY;
     if (rawDy < 0) {
-      // Rubber-band damping when pulling upward
       deltaY = -Math.sqrt(Math.abs(rawDy)) * 2.2;
     } else {
       deltaY = rawDy;
@@ -6988,9 +7212,14 @@ function bindCustomSlotSheetEvents() {
   });
 }
 
-function openCustomSlotSheet() {
+function openCustomSlotSheet(slotIndex = 2, mode = "slot") {
   const modal = document.getElementById("custom-slot-sheet-modal");
   if (!modal) return;
+  customSlotSheetMode = mode === "default-view" ? "default-view" : "slot";
+  activeCustomSlotIndex = Math.max(0, Math.min(4, Number.isFinite(Number(slotIndex)) ? Number(slotIndex) : 2));
+  if (customSlotSheetMode === "slot" && mobileNavConfig.showCenterPlus && activeCustomSlotIndex === 2) {
+    activeCustomSlotIndex = 4;
+  }
   bindCustomSlotSheetEvents();
   renderCustomSlotSheet();
   const sheet = modal.querySelector(".custom-slot-sheet");
@@ -7008,6 +7237,7 @@ function openCustomSlotSheet() {
     exitDurationMs: 220,
     onClose: () => {
       window.clearTimeout(customSlotSelectTimer);
+      customSlotSheetMode = "slot";
       if (sheet) {
         sheet.classList.remove("is-dragging");
         sheet.style.transform = "";
@@ -7018,38 +7248,44 @@ function openCustomSlotSheet() {
 
 function renderMobileBottomNavSettings() {
   const listEl = document.querySelector("#mobile-bnav-order-list");
-  const notePlusToggle = document.querySelector("#mobile-bnav-note-plus-toggle");
-  if (notePlusToggle) notePlusToggle.checked = Boolean(mobileNavConfig.showNotePlus);
+  const centerPlusToggle = document.querySelector("#mobile-bnav-center-plus-toggle");
+  if (centerPlusToggle) centerPlusToggle.checked = Boolean(mobileNavConfig.showCenterPlus);
+  syncDefaultViewUI();
   if (listEl) {
-    const customLabel = mobileNavConfig.customTarget ? (names[mobileNavConfig.customTarget] || "已绑定") : "未绑定";
-    listEl.innerHTML = mobileNavConfig.order.map((slotId) => {
-      const meta = getMobileNavSlotMeta(slotId, { forSettingsRow: true });
-      const isCustom = slotId === "custom";
-      const isPinned = slotId === "notes";
-      const displayLabel = isCustom ? "自定义" : meta.label;
-      const handleHtml = isPinned
-        ? `<span class="mobile-bnav-pin-badge" title="固定在中间位置" aria-label="固定在中间位置">${MOBILE_NAV_LOCK_SVG}</span>`
-        : `<button type="button" class="mobile-bnav-drag-handle" data-bnav-drag-handle="${slotId}" aria-label="按住拖拽调整${esc(meta.label)}顺序">${MOBILE_NAV_GRIP_SVG}</button>`;
-      return `<li class="mobile-bnav-order-item${isCustom ? " is-custom-row" : ""}${isPinned ? " is-pinned" : ""}" data-bnav-order-id="${slotId}">
-        ${handleHtml}
+    listEl.innerHTML = mobileNavConfig.slots.map((viewId, slotIndex) => {
+      const isPinned = Boolean(mobileNavConfig.showCenterPlus && slotIndex === 2);
+      if (isPinned) {
+        return `<li class="mobile-bnav-order-item is-pinned" data-bnav-order-index="${slotIndex}" data-bnav-pinned="1">
+          <span class="mobile-bnav-pin-badge" title="固定在中间位置" aria-label="固定在中间位置">${MOBILE_NAV_LOCK_SVG}</span>
+          <span class="mobile-bnav-order-icon" aria-hidden="true">${MOBILE_NAV_PLUS_SVG}</span>
+          <span class="mobile-bnav-order-name">新建「+」</span>
+          <span class="mobile-bnav-pinned-tag">中间固定</span>
+        </li>`;
+      }
+      const meta = getMobileNavSlotMeta(viewId, { forSettingsRow: true });
+      const pillText = meta.isUnbound ? "未绑定" : "替换";
+      return `<li class="mobile-bnav-order-item is-custom-row" data-bnav-order-index="${slotIndex}" data-bnav-pinned="0">
+        <button type="button" class="mobile-bnav-drag-handle" data-bnav-drag-handle="${slotIndex}" aria-label="按住拖拽调整${esc(meta.label)}顺序">${MOBILE_NAV_GRIP_SVG}</button>
         <span class="mobile-bnav-order-icon" aria-hidden="true">${meta.icon}</span>
-        <span class="mobile-bnav-order-name">${esc(displayLabel)}</span>
-        ${isCustom ? `<button type="button" class="mobile-bnav-custom-pill${mobileNavConfig.customTarget ? " is-bound" : ""}" id="mobile-bnav-custom-pill" data-open-custom-sheet="1" aria-label="选择自定义组件，当前${esc(customLabel)}"><span>${esc(customLabel)}</span><svg class="mobile-bnav-pill-caret" viewBox="0 0 12 12" width="9" height="9" fill="currentColor" aria-hidden="true"><path d="M2.6 4.2 6 7.9l3.4-3.7Z"/></svg></button>` : ""}
+        <span class="mobile-bnav-order-name">${esc(meta.label)}</span>
+        <button type="button" class="mobile-bnav-custom-pill${meta.isUnbound ? "" : " is-bound"}" data-bnav-slot-pill="${slotIndex}" aria-label="选择第${slotIndex + 1}个位置组件，当前${esc(meta.label)}"><span>${esc(pillText)}</span><svg class="mobile-bnav-pill-caret" viewBox="0 0 12 12" width="9" height="9" fill="currentColor" aria-hidden="true"><path d="M2.6 4.2 6 7.9l3.4-3.7Z"/></svg></button>
       </li>`;
     }).join("");
 
-    const customRow = listEl.querySelector(".mobile-bnav-order-item.is-custom-row");
-    customRow?.addEventListener("click", (event) => {
-      if (suppressCustomRowClick) return;
-      if (event.target?.closest?.("[data-bnav-drag-handle]")) return;
-      openCustomSlotSheet();
+    listEl.querySelectorAll(".mobile-bnav-order-item.is-custom-row").forEach((row) => {
+      row.addEventListener("click", (event) => {
+        if (suppressCustomRowClick) return;
+        if (event.target?.closest?.("[data-bnav-drag-handle]")) return;
+        const slotIndex = Number(row.dataset.bnavOrderIndex);
+        openCustomSlotSheet(Number.isFinite(slotIndex) ? slotIndex : 0);
+      });
     });
     bindMobileBottomNavOrderDrag(listEl);
   }
 }
 
 function bindMobileBottomNavOrderDrag(listEl) {
-  const MOVABLE_VISUAL_POSITIONS = [0, 1, 3, 4];
+  const movablePositions = mobileNavConfig.showCenterPlus ? [0, 1, 3, 4] : [0, 1, 2, 3, 4];
   let draggingRow = null;
   let allRows = [];
   let movableRows = [];
@@ -7060,9 +7296,8 @@ function bindMobileBottomNavOrderDrag(listEl) {
   let startY = 0;
 
   const updateTransforms = (dragDy) => {
-    // Keep pinned middle row (notes at index 2) anchored at 0px
     allRows.forEach((row) => {
-      if (row.dataset.bnavOrderId === "notes") {
+      if (row.dataset.bnavPinned === "1") {
         row.style.transform = "";
       }
     });
@@ -7071,14 +7306,13 @@ function bindMobileBottomNavOrderDrag(listEl) {
         row.style.transform = `translate3d(0, ${dragDy}px, 0) scale(1.02)`;
         return;
       }
-      // Where does mIdx land after removing startMovableIndex and inserting at currentMovableIndex?
       let targetMIdx = mIdx;
       if (startMovableIndex < currentMovableIndex && mIdx > startMovableIndex && mIdx <= currentMovableIndex) {
         targetMIdx = mIdx - 1;
       } else if (startMovableIndex > currentMovableIndex && mIdx >= currentMovableIndex && mIdx < startMovableIndex) {
         targetMIdx = mIdx + 1;
       }
-      const shift = (MOVABLE_VISUAL_POSITIONS[targetMIdx] - MOVABLE_VISUAL_POSITIONS[mIdx]) * rowHeight;
+      const shift = (movablePositions[targetMIdx] - movablePositions[mIdx]) * rowHeight;
       row.style.transform = shift ? `translate3d(0, ${shift}px, 0)` : "";
     });
   };
@@ -7097,10 +7331,14 @@ function bindMobileBottomNavOrderDrag(listEl) {
     listEl.classList.remove("is-reordering");
 
     if (committed && finalMIdx !== initialMIdx && finalMIdx >= 0) {
-      const movableIds = movableRows.map((el) => el.dataset.bnavOrderId);
-      const [movedId] = movableIds.splice(initialMIdx, 1);
-      movableIds.splice(finalMIdx, 0, movedId);
-      mobileNavConfig = normalizeMobileNavConfig({ ...mobileNavConfig, order: movableIds });
+      const movableValues = movablePositions.map((pos) => mobileNavConfig.slots[pos] || "");
+      const [movedVal] = movableValues.splice(initialMIdx, 1);
+      movableValues.splice(finalMIdx, 0, movedVal);
+      const nextSlots = [...mobileNavConfig.slots];
+      movablePositions.forEach((pos, i) => {
+        nextSlots[pos] = movableValues[i];
+      });
+      mobileNavConfig = normalizeMobileNavConfig({ ...mobileNavConfig, slots: nextSlots });
       persistMobileNavConfig();
       renderMobileBottomNav();
       renderMobileBottomNavSettings();
@@ -7114,13 +7352,13 @@ function bindMobileBottomNavOrderDrag(listEl) {
   listEl.querySelectorAll("[data-bnav-drag-handle]").forEach((handle) => {
     handle.addEventListener("pointerdown", (event) => {
       if (event.button !== undefined && event.button !== 0) return;
-      const row = handle.closest("[data-bnav-order-id]");
-      if (!row || row.dataset.bnavOrderId === "notes") return;
+      const row = handle.closest("[data-bnav-order-index]");
+      if (!row || row.dataset.bnavPinned === "1") return;
       event.preventDefault();
       event.stopPropagation();
 
-      allRows = [...listEl.querySelectorAll("[data-bnav-order-id]")];
-      movableRows = allRows.filter((el) => el.dataset.bnavOrderId !== "notes");
+      allRows = [...listEl.querySelectorAll("[data-bnav-order-index]")];
+      movableRows = allRows.filter((el) => el.dataset.bnavPinned !== "1");
       startVisualIndex = allRows.indexOf(row);
       startMovableIndex = movableRows.indexOf(row);
       if (startVisualIndex < 0 || startMovableIndex < 0) return;
@@ -7146,10 +7384,9 @@ function bindMobileBottomNavOrderDrag(listEl) {
         const maxDy = (allRows.length - 1 - startVisualIndex) * rowHeight;
         const clampedDy = Math.max(minDy, Math.min(maxDy, rawDy));
         const targetCenterY = startVisualIndex * rowHeight + clampedDy;
-        // Snap target to the nearest movable slot [0, 1, 3, 4]
         let nearestMIdx = 0;
         let nearestDist = Infinity;
-        MOVABLE_VISUAL_POSITIONS.forEach((vPos, mIdx) => {
+        movablePositions.forEach((vPos, mIdx) => {
           const dist = Math.abs(targetCenterY - vPos * rowHeight);
           if (dist < nearestDist) {
             nearestDist = dist;
@@ -7181,16 +7418,34 @@ function bindMobileBottomNavOrderDrag(listEl) {
 }
 
 function initMobileBottomNavSettings() {
-  const notePlusToggle = document.querySelector("#mobile-bnav-note-plus-toggle");
+  const centerPlusToggle = document.querySelector("#mobile-bnav-center-plus-toggle");
+  const defaultViewBtn = document.querySelector("#mobile-bnav-default-view-btn");
   const resetBtn = document.querySelector("#mobile-bnav-reset-btn");
-  notePlusToggle?.addEventListener("change", (event) => {
-    mobileNavConfig.showNotePlus = Boolean(event.target.checked);
+  centerPlusToggle?.addEventListener("change", (event) => {
+    const nextShowPlus = Boolean(event.target.checked);
+    const nextSlots = [...mobileNavConfig.slots];
+    if (nextShowPlus && !mobileNavConfig.showCenterPlus) {
+      // 当存在未绑定的「自定义」槽位且中间位置已有模块时，用「+」取代「自定义」，
+      // 并将原中间位置的模块移至原先「自定义」的位置。
+      const unboundIdx = nextSlots.findIndex((v, idx) => idx !== 2 && !v);
+      if (unboundIdx >= 0 && nextSlots[2]) {
+        nextSlots[unboundIdx] = nextSlots[2];
+        nextSlots[2] = "";
+      }
+    }
+    mobileNavConfig = normalizeMobileNavConfig({ ...mobileNavConfig, slots: nextSlots, showCenterPlus: nextShowPlus });
     persistMobileNavConfig();
+    ensureDefaultViewInBottomNav();
     renderMobileBottomNav();
+    renderMobileBottomNavSettings();
+  });
+  defaultViewBtn?.addEventListener("click", () => {
+    openCustomSlotSheet(0, "default-view");
   });
   resetBtn?.addEventListener("click", () => {
     mobileNavConfig = normalizeMobileNavConfig({});
     persistMobileNavConfig();
+    ensureDefaultViewInBottomNav();
     renderMobileBottomNav();
     renderMobileBottomNavSettings();
     showToast("已恢复默认底部栏设置");
@@ -7857,9 +8112,7 @@ document.querySelector("#settings-button").addEventListener("click", openSetting
 document.querySelector("#check-update-button").addEventListener("click", () => { void checkAppUpdate(); });
 document.querySelector("#apply-update-button").addEventListener("click", () => { void applyLatestUpdate(); });
 document.querySelector("#settings-default-view").addEventListener("change", (event) => {
-  const value = names[event.target.value] ? event.target.value : "home";
-  localStorage.setItem(DEFAULT_VIEW_KEY, value);
-  showToast(`已设「${names[value]}」为默认启动页面`);
+  setDefaultInitialView(event.target.value);
 });
 document.querySelector("#settings-sync-now").addEventListener("click", async () => {
   if (!cloud || !session) { showToast("请先登录云端账号"); return; }
