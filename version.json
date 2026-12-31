@@ -1,7 +1,7 @@
 {
-  "webVersion": "2027.01.01.3",
-  "webUpdatedAt": "2027-01-01 03:06",
-  "webNotes": "精简居中实时语音卡片视觉层次：状态仅显示「正在聆听」、去除冗余提示文案、对称双胶囊（暖砖红「左滑取消」+ 深森林绿「上滑锁定」）。",
+  "webVersion": "2027.01.01.4",
+  "webUpdatedAt": "2027-01-01 03:15",
+  "webNotes": "上滑锁定统一保持居中暖白语音卡片风格，支持原地持续实时出字、暂停/继续、取消与完成填入新建小记/待办。",
   "androidVersionCode": 2,
   "androidVersionName": "1.1",
   "androidApkUrl": "https://2633310.xyz/downloads/tianzi-latest.apk",

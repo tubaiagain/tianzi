@@ -13,7 +13,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./styles.css?v=voice-live-4" />
+    <link rel="stylesheet" href="./styles.css?v=voice-live-5" />
   </head>
   <body>
     <div class="app-shell">
@@ -131,7 +131,6 @@
             <div class="field full note-tags-field" id="note-tags-field" hidden><span>标签 <small>可多选；不选时自动归为随笔</small></span><div class="note-tag-picker" id="note-tag-picker"></div></div>
           </div>
           <div class="modal-actions"><button type="button" class="button quiet delete-entry" id="delete-entry" hidden>删除</button><button type="button" class="button quiet" id="note-history-button" hidden>查看历史版本</button><button type="button" class="button quiet" id="note-to-todo-button" hidden>转为待办</button><button type="button" class="button quiet" id="note-to-knowledge-button" hidden>转为知识库</button><span class="modal-action-spacer"></span><span class="note-autosave-hint" id="note-autosave-hint" hidden>退出自动保存</span><button type="button" class="button quiet" id="entry-cancel-button" data-close="entry-modal">取消</button><button type="submit" class="button primary" id="entry-submit-button">保存记录 <span>↗</span></button></div>
-          <div class="voice-sheet-dock" id="note-voice-dock" hidden></div>
         </form>
       </section>
     </div>
@@ -146,7 +145,7 @@
     <div class="modal-backdrop" id="todo-modal" hidden>
       <section class="modal todo-dialog" role="dialog" aria-modal="true" aria-labelledby="todo-modal-title">
         <header class="modal-header"><div><span class="eyebrow">待办管理</span><h2 id="todo-modal-title">新建任务</h2></div><button type="button" class="close-button" data-close="todo-modal" aria-label="关闭">×</button></header>
-        <form id="todo-form"><div id="todo-form-fields" class="todo-form-fields"></div><div class="modal-actions"><button type="button" class="button quiet" data-close="todo-modal">取消</button><button type="submit" class="button primary">保存</button></div><div class="voice-sheet-dock" id="todo-voice-dock" hidden></div></form>
+        <form id="todo-form"><div id="todo-form-fields" class="todo-form-fields"></div><div class="modal-actions"><button type="button" class="button quiet" data-close="todo-modal">取消</button><button type="submit" class="button primary">保存</button></div></form>
       </section>
     </div>
 
@@ -393,6 +392,11 @@
           <span class="voice-capture-cue is-cancel"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.5 8H3.5M7 4.5 3.5 8 7 11.5"/></svg><span>左滑取消</span></span>
           <span class="voice-capture-cue is-lock"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 12.5V3.5M4.5 7 8 3.5 11.5 7"/></svg><span>上滑锁定</span></span>
         </div>
+        <div class="voice-capture-locked-actions" id="voice-capture-locked-actions" hidden>
+          <button type="button" class="voice-locked-btn is-cancel" id="voice-capture-locked-cancel">取消</button>
+          <button type="button" class="voice-locked-btn is-pause" id="voice-capture-locked-pause" aria-label="暂停聆听"><svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true"><rect x="3.5" y="3" width="3" height="10" rx="1"/><rect x="9.5" y="3" width="3" height="10" rx="1"/></svg><span>暂停</span></button>
+          <button type="button" class="voice-locked-btn is-done" id="voice-capture-locked-done"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 8.4 6.5 11.6 12.8 4.6"/></svg><span>完成</span></button>
+        </div>
         <div class="voice-capture-actions" id="voice-capture-actions" hidden>
           <button type="button" class="button quiet voice-capture-cancel-btn" id="voice-capture-cancel-btn">取消</button>
         </div>
@@ -404,7 +408,7 @@
         <div class="settings-sections">
           <section class="settings-section">
             <div class="settings-row">
-              <div><strong>版本与更新</strong><small id="settings-version-info">当前网页版本：2027.01.01.3 · 更新时间：2027-01-01 03:06</small></div>
+              <div><strong>版本与更新</strong><small id="settings-version-info">当前网页版本：2027.01.01.4 · 更新时间：2027-01-01 03:15</small></div>
               <button type="button" class="button primary" id="check-update-button">检查更新</button>
             </div>
             <div class="settings-update-box" id="settings-update-box" hidden>
@@ -621,6 +625,6 @@
     <div class="toast" id="toast" role="status"></div>
       </div>
     </div>
-    <script type="module" src="./app.js?v=voice-live-4"></script>
+    <script type="module" src="./app.js?v=voice-live-5"></script>
   </body>
 </html>

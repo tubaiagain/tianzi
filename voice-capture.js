@@ -1,12 +1,13 @@
-// Centered live-streaming voice modal + seamless slide-up lock handoff into New Note / New Todo sheets.
-// - While holding `+`: opens centered L3 `#voice-capture-modal` displaying live streaming transcript text,
-//   real-time waveform, timer, and clear gesture cues (`↑ 上滑锁定，一直输入` / `← 左滑取消`).
-// - Slide UP (`上滑`): seamlessly hands off the live audio stream & accumulated transcript straight into
-//   `#entry-modal` / `#todo-modal` with embedded locked dictation dock (`持续听写中` + 暂停/继续 + 完成 + ↑ 保存).
-// - Release directly: finishes trailing phrase in center modal and opens pre-filled New Note / New Todo sheet.
-// - Slide LEFT (`左滑`): cancels cleanly without creating any draft.
+// Unified centered live-streaming voice modal with in-place slide-up lock (Scheme C).
+// - Holding `+`: opens centered L3 `#voice-capture-modal` displaying live streaming transcript text,
+//   7-bar waveform, concise "正在聆听" status, and symmetric red "左滑取消" / green "上滑锁定" pills.
+// - Slide UP (`上滑锁定`): stays right inside the exact same centered `#voice-capture-modal` card with
+//   unlimited continuous live dictation + clean action bar (`取消` / `暂停·继续` / `完成`) + Screen WakeLock.
+// - Release directly or tap `完成`: finishes trailing phrase inside the centered card and opens
+//   pre-filled New Note (`#entry-modal`) or New Todo (`#todo-modal`) for a quick glance & save.
+// - Slide LEFT (`左滑取消`) or tap `取消`: cancels cleanly without creating any draft.
 // - Uses native `touchstart` preventDefault() ownership + gesture-unlocked AudioContext so Android WebView
-//   never hijacks long-press into auto-lock/cancel.
+//   never hijacks long-press into premature cancel or auto-lock.
 
 import { OverlayStore } from "./overlay-store.js?v=voice-asr-1";
 
@@ -49,7 +50,7 @@ const SOFT_MAX_SEGMENT_MS = 4200;
 const SOFT_DIP_MS = 140;
 const HARD_MAX_SEGMENT_MS = 6500;
 const TRANSCRIBE_TIMEOUT_MS = 22000;
-const SUBMIT_FLUSH_WAIT_MS = 4500;
+const FINISH_FLUSH_WAIT_MS = 5000;
 const MIN_AUDIO_BYTES = 500;
 const PCM_WATCHDOG_MS = 1100;
 
@@ -218,46 +219,16 @@ function triggerHaptic(kind = "longPress") {
   } catch { /* ignore */ }
 }
 
-const VOICE_LOCK_SVG = `<svg viewBox="0 0 18 18" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="8" width="11" height="7.5" rx="2"/><path d="M6 8V5.6a3 3 0 0 1 6 0V8"/></svg>`;
+const VOICE_LOCK_SVG = `<svg viewBox="0 0 18 18" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="8" width="11" height="7.5" rx="2"/><path d="M6 8V5.6a3 3 0 0 1 6 0V8"/></svg>`;
 const VOICE_PAUSE_SVG = `<svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true"><rect x="3.5" y="3" width="3" height="10" rx="1"/><rect x="9.5" y="3" width="3" height="10" rx="1"/></svg>`;
-const VOICE_MIC_SVG = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="2" width="5" height="8" rx="2.5"/><path d="M3 8a5 5 0 0 0 10 0M8 13v1.8"/></svg>`;
-const VOICE_STOP_SVG = `<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="2"/></svg>`;
-
-function renderLockedDockMarkup() {
-  return `
-    <div class="voice-dock-locked-view" data-voice-locked-view>
-      <div class="voice-dock-locked-left">
-        <span class="voice-dock-live-dot" data-voice-live-dot aria-hidden="true"></span>
-        <div class="voice-dock-wave is-compact" data-voice-wave-compact aria-hidden="true">
-          <span></span><span></span><span></span><span></span><span></span>
-        </div>
-        <div class="voice-dock-locked-meta">
-          <span class="voice-dock-locked-title" data-voice-locked-title>${VOICE_LOCK_SVG} 持续听写中</span>
-          <span class="voice-dock-locked-sub" data-voice-locked-sub>00:00 · 停顿自动上屏，可一直说</span>
-        </div>
-      </div>
-      <div class="voice-dock-locked-actions">
-        <button type="button" class="voice-dock-btn is-toggle" data-voice-action="toggle-pause" aria-label="暂停听写">${VOICE_PAUSE_SVG}<span>暂停</span></button>
-        <button type="button" class="voice-dock-btn is-stop" data-voice-action="stop" aria-label="完成听写">${VOICE_STOP_SVG}<span>完成</span></button>
-      </div>
-    </div>
-    <div class="voice-dock-finishing-view" data-voice-finishing-view hidden>
-      <span class="voice-dock-mini-spinner" aria-hidden="true"></span>
-      <span class="voice-dock-finishing-text" data-voice-finishing-text>正在识别最后一句…</span>
-      <button type="button" class="voice-dock-btn is-ghost" data-voice-action="cancel-finishing">取消</button>
-    </div>
-  `;
-}
+const VOICE_MIC_SVG = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="2" width="5" height="8" rx="2.5"/><path d="M3 8a5 5 0 0 0 10 0M8 13v1.8"/></svg>`;
 
 export function createVoiceCaptureController({
   getView,
   getSupabaseUrl,
   getSupabaseKey,
   getAccessToken,
-  onOpenLockedSheet,
-  onOpenPrefilledSheet,
-  onAppendTranscript,
-  onFinishLockedSheet,
+  onTranscript,
   onOpenSettings,
   showToast
 }) {
@@ -270,11 +241,8 @@ export function createVoiceCaptureController({
   let lastTouchEventAt = 0;
   let activeButtonEl = null;
   let activeTargetView = ""; // "notes" | "todos"
-  let activeSheetModalId = ""; // "" while in center modal; "entry-modal" | "todo-modal" once locked
-  let activeSheetModalEl = null;
-  let activeSheetDockEl = null;
   let suppressNextClickUntil = 0;
-  // idle | preparing | holding | canceling | finishing-center | locked | finishing-locked
+  // idle | preparing | holding | canceling | locked | finishing
   let phase = "idle";
   let isPaused = false;
   let activeSessionToken = 0;
@@ -327,7 +295,7 @@ export function createVoiceCaptureController({
   let idleWaiters = [];
   let shownChunkErrorToastAt = 0;
 
-  // Center modal DOM helpers
+  // Centered modal DOM helpers
   const centerModalEl = () => document.getElementById("voice-capture-modal");
   const centerCardEl = () => document.getElementById("voice-capture-card");
   const centerBadgeTextEl = () => document.getElementById("voice-capture-badge-text");
@@ -338,6 +306,8 @@ export function createVoiceCaptureController({
   const centerLiveTagEl = () => document.getElementById("voice-capture-live-tag");
   const centerTitleEl = () => document.getElementById("voice-capture-title");
   const centerGesturesEl = () => document.getElementById("voice-capture-gestures");
+  const centerLockedActionsEl = () => document.getElementById("voice-capture-locked-actions");
+  const centerLockedPauseBtnEl = () => document.getElementById("voice-capture-locked-pause");
   const centerActionsEl = () => document.getElementById("voice-capture-actions");
 
   function primeAudioContextInGesture() {
@@ -400,7 +370,7 @@ export function createVoiceCaptureController({
     }
   }
 
-  function waitForAsrIdle(timeoutMs = SUBMIT_FLUSH_WAIT_MS) {
+  function waitForAsrIdle(timeoutMs = FINISH_FLUSH_WAIT_MS) {
     if (inFlightCount === 0 && pendingQueue.length === 0) return Promise.resolve();
     return new Promise((resolve) => {
       let done = false;
@@ -429,14 +399,20 @@ export function createVoiceCaptureController({
     card.style.setProperty("--voice-left-progress", String(Math.max(0, Math.min(1, leftRatio)).toFixed(3)));
   }
 
-  function updateCenterModalUi() {
+  function updateModalUi() {
+    const modal = centerModalEl();
     const card = centerCardEl();
     if (!card) return;
     const isTodo = activeTargetView === "todos";
-    const isFinishing = phase === "finishing-center";
+    const isFinishing = phase === "finishing";
     const isCanceling = phase === "canceling";
+    const isLocked = phase === "locked";
+    const isHoldingState = phase === "preparing" || phase === "holding" || isCanceling;
 
+    modal?.classList.toggle("is-locked-backdrop", isLocked);
     card.classList.toggle("is-canceling", isCanceling);
+    card.classList.toggle("is-locked", isLocked);
+    card.classList.toggle("is-paused", isLocked && isPaused);
     card.classList.toggle("is-transcribing", isFinishing);
 
     const badgeText = centerBadgeTextEl();
@@ -453,7 +429,13 @@ export function createVoiceCaptureController({
     if (textEl) textEl.textContent = sessionTranscript;
     if (phEl) {
       phEl.hidden = hasText;
-      phEl.textContent = phase === "preparing" ? "准备中…" : "请开始说话…";
+      if (phase === "preparing") {
+        phEl.textContent = "准备中…";
+      } else if (isLocked && isPaused) {
+        phEl.textContent = "已暂停，点继续恢复说话…";
+      } else {
+        phEl.textContent = "请开始说话…";
+      }
     }
     if (liveTag) {
       liveTag.hidden = !(inFlightCount > 0 && !isCanceling);
@@ -469,102 +451,30 @@ export function createVoiceCaptureController({
         title.textContent = "松开取消";
       } else if (isFinishing) {
         title.textContent = "正在识别…";
+      } else if (isLocked) {
+        title.innerHTML = isPaused
+          ? `${VOICE_LOCK_SVG}<span>已暂停</span>`
+          : `${VOICE_LOCK_SVG}<span>正在聆听</span>`;
       } else {
         title.textContent = "正在聆听";
       }
     }
 
+    const pauseBtn = centerLockedPauseBtnEl();
+    if (pauseBtn) {
+      pauseBtn.classList.toggle("is-resuming", isLocked && isPaused);
+      pauseBtn.innerHTML = isPaused
+        ? `${VOICE_MIC_SVG}<span>继续</span>`
+        : `${VOICE_PAUSE_SVG}<span>暂停</span>`;
+      pauseBtn.setAttribute("aria-label", isPaused ? "继续聆听" : "暂停聆听");
+    }
+
     const gestures = centerGesturesEl();
+    const lockedActions = centerLockedActionsEl();
     const actions = centerActionsEl();
-    if (gestures) gestures.hidden = isFinishing;
+    if (gestures) gestures.hidden = !isHoldingState;
+    if (lockedActions) lockedActions.hidden = !isLocked;
     if (actions) actions.hidden = !isFinishing;
-  }
-
-  function ensureLockedDockBound(dockEl) {
-    if (!dockEl) return;
-    if (!dockEl.dataset.voiceDockInit) {
-      dockEl.dataset.voiceDockInit = "1";
-      dockEl.innerHTML = renderLockedDockMarkup();
-      dockEl.addEventListener("click", (event) => {
-        const btn = event.target?.closest?.("[data-voice-action]");
-        if (!btn) return;
-        event.preventDefault();
-        event.stopPropagation();
-        const act = btn.dataset.voiceAction;
-        if (act === "toggle-pause") {
-          togglePauseLocked();
-        } else if (act === "stop") {
-          void finishLockedSession({ keepSheetOpen: true });
-        } else if (act === "cancel-finishing") {
-          stopLockedSessionAndKeepSheet();
-        }
-      });
-    }
-  }
-
-  function updateLockedDockUi() {
-    if (!activeSheetDockEl || !activeSheetModalEl) return;
-    const isTodo = activeTargetView === "todos";
-    const isLocked = phase === "locked";
-    const isFinishing = phase === "finishing-locked";
-
-    activeSheetModalEl.classList.toggle("is-voice-live", isLocked || isFinishing);
-    activeSheetModalEl.classList.toggle("is-voice-locked-mode", isLocked);
-    activeSheetModalEl.classList.toggle("is-voice-finishing-mode", isFinishing);
-
-    activeSheetDockEl.hidden = !(isLocked || isFinishing);
-    activeSheetDockEl.classList.toggle("is-locked", isLocked);
-    activeSheetDockEl.classList.toggle("is-paused", isLocked && isPaused);
-    activeSheetDockEl.classList.toggle("is-transcribing", inFlightCount > 0 || isFinishing);
-
-    const lockedView = activeSheetDockEl.querySelector("[data-voice-locked-view]");
-    const finishView = activeSheetDockEl.querySelector("[data-voice-finishing-view]");
-    if (lockedView) lockedView.hidden = !isLocked;
-    if (finishView) finishView.hidden = !isFinishing;
-
-    const elapsedStr = formatElapsed(activeSpeakingMsTotal);
-    if (isLocked) {
-      const lockedTitle = activeSheetDockEl.querySelector("[data-voice-locked-title]");
-      const lockedSub = activeSheetDockEl.querySelector("[data-voice-locked-sub]");
-      const toggleBtn = activeSheetDockEl.querySelector("[data-voice-action='toggle-pause']");
-      if (lockedTitle) {
-        lockedTitle.innerHTML = isPaused
-          ? `${VOICE_LOCK_SVG} 已暂停听写`
-          : (inFlightCount > 0 ? `${VOICE_LOCK_SVG} 持续听写 · 识别中…` : `${VOICE_LOCK_SVG} 持续听写中`);
-      }
-      if (lockedSub) {
-        lockedSub.textContent = isPaused
-          ? `${elapsedStr} · 点「继续」恢复说话`
-          : `${elapsedStr} · 停顿自动上屏，可一直说`;
-      }
-      if (toggleBtn) {
-        toggleBtn.innerHTML = isPaused ? `${VOICE_MIC_SVG}<span>继续</span>` : `${VOICE_PAUSE_SVG}<span>暂停</span>`;
-        toggleBtn.setAttribute("aria-label", isPaused ? "继续听写" : "暂停听写");
-      }
-    } else if (isFinishing) {
-      const finishText = activeSheetDockEl.querySelector("[data-voice-finishing-text]");
-      if (finishText) {
-        finishText.textContent = isTodo ? "正在整理最后一句与时间…" : "正在识别最后一句…";
-      }
-    }
-  }
-
-  function updateCurrentUi() {
-    if (phase === "locked" || phase === "finishing-locked") {
-      updateLockedDockUi();
-    } else if (phase !== "idle") {
-      updateCenterModalUi();
-    }
-  }
-
-  function clearSheetVoiceClasses() {
-    if (activeSheetModalEl) {
-      activeSheetModalEl.classList.remove("is-voice-live", "is-voice-locked-mode", "is-voice-finishing-mode");
-    }
-    if (activeSheetDockEl) {
-      activeSheetDockEl.hidden = true;
-      activeSheetDockEl.classList.remove("is-locked", "is-paused", "is-transcribing");
-    }
   }
 
   function resetVadSegmentState() {
@@ -649,13 +559,13 @@ export function createVoiceCaptureController({
     if (abortAsr) abortAllInFlightAsr();
     stopAudioHardware();
     setCenterGestureProgress(0, 0);
+    const modal = centerModalEl();
+    const card = centerCardEl();
+    modal?.classList.remove("is-locked-backdrop");
+    card?.classList.remove("is-canceling", "is-locked", "is-paused", "is-transcribing");
     if (closeCenter) closeCenterOverlay("reset");
-    clearSheetVoiceClasses();
     phase = "idle";
     activeTargetView = "";
-    activeSheetModalId = "";
-    activeSheetModalEl = null;
-    activeSheetDockEl = null;
     segmentSeq = 0;
     nextCommitSeq = 1;
     totalEnqueuedSegments = 0;
@@ -666,11 +576,8 @@ export function createVoiceCaptureController({
 
   function startWaveformLoop() {
     const tick = () => {
-      if (phase === "idle" || phase === "finishing-center" || phase === "finishing-locked") return;
-      const inLockedSheet = phase === "locked";
-      const bars = inLockedSheet
-        ? (activeSheetDockEl ? [...activeSheetDockEl.querySelectorAll("[data-voice-wave-compact] span")] : [])
-        : [...document.querySelectorAll("#voice-capture-wave span")];
+      if (phase === "idle" || phase === "finishing") return;
+      const bars = [...document.querySelectorAll("#voice-capture-wave span")];
       if (bars.length) {
         let level = 0.08;
         if (!isPaused) {
@@ -688,15 +595,11 @@ export function createVoiceCaptureController({
             level = Math.min(1, Math.max(0.08, lastLiveRms * 5.6));
           }
         }
-        const weights = bars.length === 5
-          ? [0.58, 0.9, 1.0, 0.85, 0.54]
-          : [0.48, 0.76, 0.94, 1.0, 0.92, 0.72, 0.46];
-        const maxExtra = inLockedSheet ? 13 : 18;
-        const baseH = inLockedSheet ? 4 : 6;
+        const weights = [0.48, 0.76, 0.94, 1.0, 0.92, 0.72, 0.46];
         const nowPhase = performance.now() * 0.0085;
         bars.forEach((bar, idx) => {
-          const ripple = isPaused ? 0.25 : (0.76 + 0.24 * Math.sin(nowPhase + idx * 0.95));
-          const h = Math.round(baseH + level * weights[idx % weights.length] * ripple * maxExtra);
+          const ripple = isPaused ? 0.12 : (0.76 + 0.24 * Math.sin(nowPhase + idx * 0.95));
+          const h = Math.round(6 + level * weights[idx % weights.length] * ripple * 18);
           bar.style.height = `${h}px`;
         });
       }
@@ -797,14 +700,9 @@ export function createVoiceCaptureController({
       if (chunkText) {
         changed = true;
         sessionTranscript = joinVoiceTranscriptText(sessionTranscript, chunkText);
-        if (phase === "locked" || phase === "finishing-locked") {
-          onAppendTranscript?.(activeTargetView, chunkText, { seq: nextCommitSeq - 1 });
-        }
       }
     }
-    if (changed && phase !== "locked" && phase !== "finishing-locked") {
-      updateCenterModalUi();
-    }
+    if (changed) updateModalUi();
   }
 
   function pumpAsrQueue() {
@@ -812,7 +710,7 @@ export function createVoiceCaptureController({
       const job = pendingQueue.shift();
       if (!job || job.token !== activeSessionToken) continue;
       inFlightCount += 1;
-      updateCurrentUi();
+      updateModalUi();
       void (async () => {
         try {
           const text = await transcribeAudioBlob(job.blob, job.ext);
@@ -833,7 +731,7 @@ export function createVoiceCaptureController({
         } finally {
           inFlightCount = Math.max(0, inFlightCount - 1);
           if (job.token === activeSessionToken) {
-            updateCurrentUi();
+            updateModalUi();
           }
           pumpAsrQueue();
           notifyIdleWaitersIfDone();
@@ -1044,8 +942,8 @@ export function createVoiceCaptureController({
     return enqueueAudioForAsr(blob, ext);
   }
 
-  function transitionToLockedSheet({ fromSystemCancel = false } = {}) {
-    if (phase === "locked" || phase === "idle" || phase === "finishing-center" || phase === "finishing-locked") return;
+  function enterLockedInCenterModal() {
+    if (phase === "locked" || phase === "idle" || phase === "finishing") return;
     releaseActivePointerCapture();
     activeTouchId = null;
     activePointerId = null;
@@ -1053,26 +951,12 @@ export function createVoiceCaptureController({
     setButtonPressedUi(false);
     activeButtonEl = null;
 
-    const targetView = activeTargetView;
-    const carriedText = sessionTranscript.trim();
     phase = "locked";
     isPaused = false;
     setCenterGestureProgress(0, 0);
     triggerHaptic("longPress");
-
-    // Seamlessly close the center modal WITHOUT stopping mic or aborting in-flight ASR,
-    // and open New Note / New Todo sheet carrying all text already recognized so far!
-    closeCenterOverlay("lock-handoff");
-    activeSheetModalId = targetView === "todos" ? "todo-modal" : "entry-modal";
-    const refs = onOpenLockedSheet?.(targetView, { initialText: carriedText }) || {};
-    activeSheetModalEl = refs.modalEl || document.getElementById(activeSheetModalId);
-    activeSheetDockEl = refs.dockEl || null;
-    ensureLockedDockBound(activeSheetDockEl);
     void acquireWakeLock();
-    updateLockedDockUi();
-    if (fromSystemCancel) {
-      showToast("已锁定持续听写，说完可点「完成」或直接保存");
-    }
+    updateModalUi();
   }
 
   function togglePauseLocked() {
@@ -1084,7 +968,7 @@ export function createVoiceCaptureController({
         mediaStream.getAudioTracks().forEach((t) => { t.enabled = false; });
       }
       releaseWakeLock();
-      updateLockedDockUi();
+      updateModalUi();
     } else {
       isPaused = false;
       preRollFrames = [];
@@ -1097,11 +981,11 @@ export function createVoiceCaptureController({
         void sharedAudioCtx.resume().catch(() => {});
       }
       void acquireWakeLock();
-      updateLockedDockUi();
+      updateModalUi();
     }
   }
 
-  async function beginCenterSession(targetView) {
+  async function beginSession(targetView) {
     try {
       if (window.TianziAndroid?.hasMicPermission && !window.TianziAndroid.hasMicPermission()) {
         window.TianziAndroid.requestMicPermission?.();
@@ -1139,9 +1023,6 @@ export function createVoiceCaptureController({
 
     const myToken = ++activeSessionToken;
     activeTargetView = targetView;
-    activeSheetModalId = "";
-    activeSheetModalEl = null;
-    activeSheetDockEl = null;
     phase = "preparing";
     isPaused = false;
     segmentSeq = 0;
@@ -1166,7 +1047,7 @@ export function createVoiceCaptureController({
     const modal = centerModalEl();
     if (modal) {
       setCenterGestureProgress(0, 0);
-      updateCenterModalUi();
+      updateModalUi();
       OverlayStore.pushModal({
         id: "voice-capture-modal",
         type: "dialog",
@@ -1207,7 +1088,7 @@ export function createVoiceCaptureController({
     if (phase === "preparing") {
       phase = "holding";
     }
-    updateCurrentUi();
+    updateModalUi();
     startWaveformLoop();
 
     timerInterval = setInterval(() => {
@@ -1217,19 +1098,19 @@ export function createVoiceCaptureController({
       }
       lastTickAt = now;
       if (phase === "holding" || phase === "canceling" || phase === "locked") {
-        updateCurrentUi();
+        updateModalUi();
       }
     }, 250);
   }
 
-  function cancelCenterSession() {
+  function cancelSession({ silent = false } = {}) {
     const wasActive = phase !== "idle";
     resetAllState({ abortAsr: true, closeCenter: true });
-    if (wasActive) showToast("已取消语音输入");
+    if (wasActive && !silent) showToast("已取消语音输入");
   }
 
-  async function finishCenterSession() {
-    if (phase !== "preparing" && phase !== "holding") return;
+  async function finishSession({ fromHoldRelease = false } = {}) {
+    if (phase !== "preparing" && phase !== "holding" && phase !== "locked") return;
     const myToken = activeSessionToken;
     const targetView = activeTargetView;
     const elapsedMs = recordStartedAt ? (Date.now() - recordStartedAt) : 0;
@@ -1247,7 +1128,7 @@ export function createVoiceCaptureController({
       return;
     }
 
-    if (elapsedMs < MIN_HOLD_DURATION_MS && totalEnqueuedSegments === 0 && !segmentHasSpeech) {
+    if (fromHoldRelease && elapsedMs < MIN_HOLD_DURATION_MS && totalEnqueuedSegments === 0 && !segmentHasSpeech) {
       resetAllState({ abortAsr: true, closeCenter: true });
       showToast("说话时间太短，请长按后再开口");
       return;
@@ -1264,9 +1145,9 @@ export function createVoiceCaptureController({
 
     const hasPendingWork = inFlightCount > 0 || pendingQueue.length > 0;
     if (hasPendingWork) {
-      phase = "finishing-center";
-      updateCenterModalUi();
-      await waitForAsrIdle(SUBMIT_FLUSH_WAIT_MS);
+      phase = "finishing";
+      updateModalUi();
+      await waitForAsrIdle(FINISH_FLUSH_WAIT_MS);
       if (myToken !== activeSessionToken) return;
     }
 
@@ -1275,48 +1156,12 @@ export function createVoiceCaptureController({
     resetAllState({ abortAsr: false, closeCenter: true });
 
     if (finalText) {
-      onOpenPrefilledSheet?.(targetView, finalText);
+      onTranscript?.(targetView, finalText);
     } else if (!hadAnySegments) {
       showToast("未录到清晰声音，请靠近麦克风重试");
     } else {
       showToast("未识别到清晰语音内容，请再试一次");
     }
-  }
-
-  async function finishLockedSession({ keepSheetOpen = true } = {}) {
-    if (phase !== "locked") return;
-    const myToken = activeSessionToken;
-    const targetView = activeTargetView;
-
-    if (usingPcmPipeline) {
-      flushPcmSegment({ force: true });
-    } else if (fallbackRecorder) {
-      await flushFallbackRecorder();
-    }
-
-    stopAudioHardware();
-    if (myToken !== activeSessionToken) return;
-
-    const hasPendingWork = inFlightCount > 0 || pendingQueue.length > 0;
-    if (hasPendingWork) {
-      phase = "finishing-locked";
-      updateLockedDockUi();
-      await waitForAsrIdle(SUBMIT_FLUSH_WAIT_MS);
-      if (myToken !== activeSessionToken) return;
-    }
-
-    const hadAnyText = Boolean(sessionTranscript.trim());
-    const hadAnySegments = totalEnqueuedSegments > 0;
-    resetAllState({ abortAsr: false, closeCenter: false });
-    if (keepSheetOpen) {
-      onFinishLockedSheet?.(targetView, { hasText: hadAnyText, hadSegments: hadAnySegments });
-    }
-  }
-
-  function stopLockedSessionAndKeepSheet() {
-    const targetView = activeTargetView;
-    resetAllState({ abortAsr: true, closeCenter: false });
-    onFinishLockedSheet?.(targetView, { hasText: true, hadSegments: true });
   }
 
   function handleActiveMove(clientX, clientY) {
@@ -1346,9 +1191,9 @@ export function createVoiceCaptureController({
         leftDist > 0 ? leftDist / SLIDE_LEFT_CANCEL_PX : 0
       );
 
-      // Slide UP -> Lock into continuous dictation inside New Note / New Todo sheet!
+      // Slide UP -> Lock in-place right inside the centered voice modal!
       if (phase !== "canceling" && upDist >= effectiveUpLockPx && upDist >= Math.max(0, leftDist) * 1.1) {
-        transitionToLockedSheet({ fromSystemCancel: false });
+        enterLockedInCenterModal();
         return;
       }
 
@@ -1356,10 +1201,10 @@ export function createVoiceCaptureController({
       if ((phase === "holding" || phase === "preparing") && leftDist >= SLIDE_LEFT_CANCEL_PX && leftDist > Math.max(0, upDist) * 1.05) {
         phase = "canceling";
         triggerHaptic("cancel");
-        updateCenterModalUi();
+        updateModalUi();
       } else if (phase === "canceling" && leftDist <= SLIDE_RIGHT_RESUME_PX) {
         phase = recordStartedAt ? "holding" : "preparing";
-        updateCenterModalUi();
+        updateModalUi();
       }
     }
   }
@@ -1414,14 +1259,14 @@ export function createVoiceCaptureController({
     if (phase === "preparing" || phase === "holding" || phase === "canceling") {
       suppressNextClickUntil = Date.now() + 500;
       if (phase === "canceling") {
-        cancelCenterSession();
+        cancelSession();
         return;
       }
       if (isCancelEvent) {
-        transitionToLockedSheet({ fromSystemCancel: true });
+        enterLockedInCenterModal();
         return;
       }
-      void finishCenterSession();
+      void finishSession({ fromHoldRelease: true });
     } else {
       activeButtonEl = null;
       setButtonPressedUi(false);
@@ -1446,14 +1291,14 @@ export function createVoiceCaptureController({
     if (phase === "preparing" || phase === "holding" || phase === "canceling") {
       suppressNextClickUntil = Date.now() + 450;
       if (phase === "canceling") {
-        cancelCenterSession();
+        cancelSession();
         return;
       }
       if (isCancelEvent) {
-        transitionToLockedSheet({ fromSystemCancel: true });
+        enterLockedInCenterModal();
         return;
       }
-      void finishCenterSession();
+      void finishSession({ fromHoldRelease: true });
     } else {
       releaseActivePointerCapture();
       activePointerId = null;
@@ -1482,7 +1327,16 @@ export function createVoiceCaptureController({
   });
 
   document.getElementById("voice-capture-cancel-btn")?.addEventListener("click", () => {
-    cancelCenterSession();
+    cancelSession();
+  });
+  document.getElementById("voice-capture-locked-cancel")?.addEventListener("click", () => {
+    cancelSession();
+  });
+  document.getElementById("voice-capture-locked-pause")?.addEventListener("click", () => {
+    togglePauseLocked();
+  });
+  document.getElementById("voice-capture-locked-done")?.addEventListener("click", () => {
+    void finishSession({ fromHoldRelease: false });
   });
 
   window.__tzNativeMicPermission = (granted) => {
@@ -1521,7 +1375,7 @@ export function createVoiceCaptureController({
         suppressNextClickUntil = Date.now() + 800;
         setButtonTouchDownUi(null, false);
         setButtonPressedUi(true);
-        void beginCenterSession(view);
+        void beginSession(view);
       }, LONG_PRESS_MS);
     }, { passive: false });
 
@@ -1544,27 +1398,13 @@ export function createVoiceCaptureController({
         holdTimer = 0;
         suppressNextClickUntil = Date.now() + 800;
         setButtonPressedUi(true);
-        void beginCenterSession(view);
+        void beginSession(view);
       }, LONG_PRESS_MS);
     });
   }
 
   function shouldSuppressClick() {
     return Date.now() < suppressNextClickUntil || phase !== "idle";
-  }
-
-  function isActiveForModal(modalId) {
-    return (phase === "locked" || phase === "finishing-locked") && activeSheetModalId === modalId;
-  }
-
-  async function finishBeforeSubmit(modalId) {
-    if (phase !== "locked" || (modalId && activeSheetModalId !== modalId)) return;
-    await finishLockedSession({ keepSheetOpen: false });
-  }
-
-  function stopIfActiveForModal(modalId) {
-    if ((phase !== "locked" && phase !== "finishing-locked") || (modalId && activeSheetModalId !== modalId)) return;
-    resetAllState({ abortAsr: true, closeCenter: false });
   }
 
   function markVoiceHintSeen() {
@@ -1604,9 +1444,6 @@ export function createVoiceCaptureController({
     attachLongPress,
     shouldSuppressClick,
     maybeShowFirstTimeHint,
-    isActiveForModal,
-    finishBeforeSubmit,
-    stopIfActiveForModal,
-    cancel: () => cancelCenterSession()
+    cancel: (opts) => cancelSession(opts)
   };
 }
