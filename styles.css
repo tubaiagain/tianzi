@@ -6520,6 +6520,13 @@ html.tz-ime-active #todo-modal.todo-sheet-mode .todo-dialog{
   -webkit-user-select:none;
   -webkit-touch-callout:none
 }
+.mobile-bottom-nav-plus.is-voice-touch-down{
+  transform:translateX(-50%) scale(.93)
+}
+#mobile-note-add.is-voice-touch-down,
+#mobile-todo-add.is-voice-touch-down{
+  transform:scale(.93)
+}
 .mobile-bottom-nav-plus.is-voice-holding{
   transform:translateX(-50%) scale(1.12);
   box-shadow:0 0 0 8px rgba(40,70,56,.18),0 8px 22px rgba(24,42,33,.28)

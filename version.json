@@ -1,9 +1,9 @@
 {
-  "webVersion": "2026.11.30.2",
-  "webUpdatedAt": "2026-11-30 21:28",
-  "webNotes": "新增网页更新时间展示，修复移动端切换页面滚动锁定与回收箱单行对齐。",
-  "androidVersionCode": 1,
-  "androidVersionName": "1.0",
+  "webVersion": "2027.01.01.1",
+  "webUpdatedAt": "2027-01-01 02:35",
+  "webNotes": "小记与待办升级长按实时语音上屏、上滑锁定不限时持续听写与左滑取消，并修复安卓长按自动锁定。",
+  "androidVersionCode": 2,
+  "androidVersionName": "1.1",
   "androidApkUrl": "https://2633310.xyz/downloads/tianzi-latest.apk",
-  "androidNotes": "支持透明状态栏与应用内自动下载安装更新。"
+  "androidNotes": "支持麦克风录音权限、原生软键盘丝滑桥接与透明状态栏。"
 }

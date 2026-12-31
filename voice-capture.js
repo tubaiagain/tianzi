@@ -1,8 +1,7 @@
 // Live incremental voice dictation & cloud ASR module (Scheme C · Live Streaming + Slide-Up Lock).
-// Captures continuous 16kHz mono PCM WAV segments via Web Audio + adaptive VAD (zero gaps, unlimited locked duration)
-// with graceful MediaRecorder fallback, transcribing incrementally via either:
-// 1) Authenticated Supabase Edge Function (/functions/v1/transcribe), or
-// 2) Device-local direct OpenAI-compatible ASR endpoint (API key kept strictly in localStorage, never synced or exported).
+// Uses native touchstart/touchmove/touchend ownership on mobile (preventDefault on touchstart so Android WebView
+// never hijacks long-press into pointercancel/auto-lock), gesture-unlocked 16kHz mono PCM WAV + adaptive VAD
+// continuous chunked streaming (with automatic MediaRecorder fallback), and pointer events for mouse/stylus.
 
 export const VOICE_ASR_SETTINGS_KEY = "tianzi.voice-asr.v1";
 export const VOICE_HINT_SEEN_KEY = "tianzi.voice-hint-seen.v1";
@@ -29,21 +28,23 @@ export const VOICE_ASR_PRESETS = Object.freeze({
 });
 
 const LONG_PRESS_MS = 340;
+const SHORT_TAP_SLOP_PX = 18;
 const PRE_MOVE_CANCEL_PX = 28;
 const SLIDE_UP_LOCK_PX = 58;
 const SLIDE_LEFT_CANCEL_PX = 64;
 const SLIDE_RIGHT_RESUME_PX = 40;
-const MIN_HOLD_DURATION_MS = 420;
+const MIN_HOLD_DURATION_MS = 400;
 const TARGET_SAMPLE_RATE = 16000;
 const PRE_ROLL_MS = 320;
-const PAUSE_FLUSH_MS = 750;
-const MIN_SPEECH_ACTIVE_MS = 300;
-const SOFT_MAX_SEGMENT_MS = 5200;
-const SOFT_DIP_MS = 160;
-const HARD_MAX_SEGMENT_MS = 8500;
+const PAUSE_FLUSH_MS = 650;
+const MIN_SPEECH_ACTIVE_MS = 240;
+const SOFT_MAX_SEGMENT_MS = 4200;
+const SOFT_DIP_MS = 140;
+const HARD_MAX_SEGMENT_MS = 6500;
 const TRANSCRIBE_TIMEOUT_MS = 22000;
 const SUBMIT_FLUSH_WAIT_MS = 4500;
 const MIN_AUDIO_BYTES = 500;
+const PCM_WATCHDOG_MS = 1100;
 
 export function readVoiceAsrConfig() {
   const fallback = {
@@ -159,13 +160,13 @@ function encodePcm16ToWavBlob(int16Samples, sampleRate = TARGET_SAMPLE_RATE) {
   view.setUint32(4, 36 + dataBytes, true);
   writeStr(8, "WAVE");
   writeStr(12, "fmt ");
-  view.setUint32(16, 16, true); // PCM chunk size
-  view.setUint16(20, 1, true); // PCM format
-  view.setUint16(22, 1, true); // Mono
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
   view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * 2, true); // ByteRate
-  view.setUint16(32, 2, true); // BlockAlign
-  view.setUint16(34, 16, true); // BitsPerSample
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
   writeStr(36, "data");
   view.setUint32(40, dataBytes, true);
   const dst = new Int16Array(buffer, 44);
@@ -276,7 +277,10 @@ export function createVoiceCaptureController({
   let holdTimer = 0;
   let holdStartX = 0;
   let holdStartY = 0;
+  let activeTouchId = null;
   let activePointerId = null;
+  let touchMovedTooFarForTap = false;
+  let lastTouchEventAt = 0;
   let activeButtonEl = null;
   let activeTargetView = ""; // "notes" | "todos"
   let activeModalId = ""; // "entry-modal" | "todo-modal"
@@ -289,13 +293,15 @@ export function createVoiceCaptureController({
   let activeSessionToken = 0;
   let hintTimer = 0;
 
-  // Audio hardware & PCM VAD state
+  // Reusable gesture-unlocked AudioContext + PCM VAD state
+  let sharedAudioCtx = null;
   let mediaStream = null;
-  let audioCtx = null;
   let mediaSourceNode = null;
   let analyser = null;
   let pcmProcessor = null;
   let silentGainNode = null;
+  let pcmFrameCount = 0;
+  let pcmWatchdogTimer = 0;
   let fallbackRecorder = null;
   let fallbackChunks = [];
   let fallbackFormat = null;
@@ -319,7 +325,7 @@ export function createVoiceCaptureController({
   let segmentHasSpeech = false;
   let segmentPeakRms = 0;
   let sessionPeakRms = 0;
-  let noiseFloor = 0.008;
+  let noiseFloor = 0.004;
   let lastLiveRms = 0;
 
   // Ordered incremental ASR queue
@@ -333,6 +339,25 @@ export function createVoiceCaptureController({
   let activeControllers = new Set();
   let idleWaiters = [];
   let shownChunkErrorToastAt = 0;
+
+  function primeAudioContextInGesture() {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      if (!sharedAudioCtx || sharedAudioCtx.state === "closed") {
+        sharedAudioCtx = new Ctx();
+      }
+      if (sharedAudioCtx.state === "suspended") {
+        void sharedAudioCtx.resume().catch(() => {});
+      }
+    } catch { /* ignore */ }
+  }
+
+  function setButtonTouchDownUi(el, down) {
+    document.querySelectorAll("[data-bnav-center-add], #mobile-note-add, #mobile-todo-add").forEach((btn) => {
+      btn.classList.toggle("is-voice-touch-down", Boolean(down && btn === el));
+    });
+  }
 
   function setButtonPressedUi(pressed) {
     document.querySelectorAll("[data-bnav-center-add], #mobile-note-add, #mobile-todo-add").forEach((el) => {
@@ -521,6 +546,7 @@ export function createVoiceCaptureController({
   function stopAudioHardware() {
     if (waveRaf) { cancelAnimationFrame(waveRaf); waveRaf = 0; }
     if (timerInterval) { clearInterval(timerInterval); timerInterval = 0; }
+    if (pcmWatchdogTimer) { clearTimeout(pcmWatchdogTimer); pcmWatchdogTimer = 0; }
     releaseWakeLock();
     if (pcmProcessor) {
       try {
@@ -537,10 +563,9 @@ export function createVoiceCaptureController({
       try { mediaSourceNode.disconnect(); } catch { /* ignore */ }
       mediaSourceNode = null;
     }
-    if (audioCtx) {
-      try { void audioCtx.close(); } catch { /* ignore */ }
-      audioCtx = null;
-      analyser = null;
+    analyser = null;
+    if (sharedAudioCtx && sharedAudioCtx.state === "running") {
+      try { void sharedAudioCtx.suspend().catch(() => {}); } catch { /* ignore */ }
     }
     if (fallbackRecorder && fallbackRecorder.state !== "inactive") {
       try {
@@ -557,6 +582,7 @@ export function createVoiceCaptureController({
       mediaStream = null;
     }
     usingPcmPipeline = false;
+    pcmFrameCount = 0;
     preRollFrames = [];
     preRollSamples = 0;
     resetVadSegmentState();
@@ -579,7 +605,10 @@ export function createVoiceCaptureController({
     clearTimeout(holdTimer);
     holdTimer = 0;
     releaseActivePointerCapture();
+    activeTouchId = null;
     activePointerId = null;
+    touchMovedTooFarForTap = false;
+    setButtonTouchDownUi(null, false);
     setButtonPressedUi(false);
     activeButtonEl = null;
     isPaused = false;
@@ -617,9 +646,9 @@ export function createVoiceCaptureController({
                 sum += v * v;
               }
               const rms = Math.sqrt(sum / data.length);
-              level = Math.min(1, Math.max(0.08, Math.max(rms, lastLiveRms) * 5.2));
+              level = Math.min(1, Math.max(0.08, Math.max(rms, lastLiveRms) * 5.6));
             } else {
-              level = Math.min(1, Math.max(0.08, lastLiveRms * 5.2));
+              level = Math.min(1, Math.max(0.08, lastLiveRms * 5.6));
             }
           }
           const weights = bars.length === 5
@@ -788,22 +817,23 @@ export function createVoiceCaptureController({
   }
 
   function flushPcmSegment({ force = false } = {}) {
-    if (!usingPcmPipeline || !audioCtx) return false;
+    if (!usingPcmPipeline || !sharedAudioCtx) return false;
     if (!segmentFrames.length) return false;
     const shouldSend = force
-      ? (segmentHasSpeech || (segmentTotalMs >= 320 && segmentPeakRms >= 0.008))
+      ? (segmentHasSpeech || (segmentTotalMs >= 280 && segmentPeakRms >= 0.0055))
       : (segmentHasSpeech && segmentSpeechMs >= MIN_SPEECH_ACTIVE_MS);
     const framesToEncode = segmentFrames;
-    const sr = audioCtx.sampleRate || 48000;
+    const sr = sharedAudioCtx.sampleRate || 48000;
     resetVadSegmentState();
     if (!shouldSend) return false;
     const pcm16 = downsampleFloat32(framesToEncode, sr, TARGET_SAMPLE_RATE);
-    if (pcm16.length < TARGET_SAMPLE_RATE * 0.25) return false;
+    if (pcm16.length < TARGET_SAMPLE_RATE * 0.22) return false;
     const wavBlob = encodePcm16ToWavBlob(pcm16, TARGET_SAMPLE_RATE);
     return enqueueAudioForAsr(wavBlob, "wav");
   }
 
   function processPcmAudioFrame(inputData, sampleRate) {
+    pcmFrameCount += 1;
     if (phase !== "holding" && phase !== "canceling" && phase !== "locked") return;
     if (isPaused) return;
     const len = inputData.length;
@@ -822,12 +852,11 @@ export function createVoiceCaptureController({
     frameCopy.set(inputData);
     const frameMs = (len / (sampleRate || 48000)) * 1000;
 
-    const speechThreshold = Math.max(0.014, noiseFloor * 2.5);
-    const continueThreshold = Math.max(0.0095, noiseFloor * 1.75);
+    const speechThreshold = Math.max(0.008, noiseFloor * 2.3);
+    const continueThreshold = Math.max(0.0055, noiseFloor * 1.6);
     const isSpeech = segmentHasSpeech ? (rms >= continueThreshold) : (rms >= speechThreshold);
 
     if (!segmentHasSpeech) {
-      // Maintain rolling pre-roll so leading consonants are never clipped
       preRollFrames.push(frameCopy);
       preRollSamples += len;
       const maxPreRollSamples = Math.round(((sampleRate || 48000) * PRE_ROLL_MS) / 1000);
@@ -846,13 +875,11 @@ export function createVoiceCaptureController({
         segmentDipMs = 0;
         segmentPeakRms = rms;
       } else {
-        // Slowly adapt ambient noise floor while quiet
-        noiseFloor = noiseFloor * 0.94 + Math.min(rms, 0.025) * 0.06;
+        noiseFloor = noiseFloor * 0.94 + Math.min(rms, 0.02) * 0.06;
       }
       return;
     }
 
-    // Currently inside an active speech utterance
     segmentFrames.push(frameCopy);
     segmentTotalMs += frameMs;
     if (rms > segmentPeakRms) segmentPeakRms = rms;
@@ -872,66 +899,88 @@ export function createVoiceCaptureController({
       return;
     }
 
-    // 2. Long continuous monologue: flush at first micro-dip after SOFT_MAX_SEGMENT_MS
+    // 2. Long continuous monologue: flush at first brief dip after SOFT_MAX_SEGMENT_MS
     if (segmentTotalMs >= SOFT_MAX_SEGMENT_MS && segmentDipMs >= SOFT_DIP_MS && segmentSpeechMs >= MIN_SPEECH_ACTIVE_MS) {
       flushPcmSegment({ force: false });
       return;
     }
 
-    // 3. Hard cap so nonstop speech still streams onto screen every ~8.5s
+    // 3. Hard cap so nonstop speech still streams onto screen every ~6.5s
     if (segmentTotalMs >= HARD_MAX_SEGMENT_MS) {
       flushPcmSegment({ force: true });
     }
   }
 
-  function startAudioPipeline(stream) {
+  function startFallbackMediaRecorder(stream) {
+    if (!stream || typeof MediaRecorder === "undefined" || fallbackRecorder) return;
+    fallbackFormat = pickRecorderFormat();
+    fallbackChunks = [];
+    try {
+      fallbackRecorder = fallbackFormat?.mimeType
+        ? new MediaRecorder(stream, { mimeType: fallbackFormat.mimeType })
+        : new MediaRecorder(stream);
+    } catch {
+      fallbackRecorder = new MediaRecorder(stream);
+    }
+    fallbackRecorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) fallbackChunks.push(ev.data);
+    };
+    try {
+      fallbackRecorder.start(250);
+    } catch {
+      fallbackRecorder = null;
+    }
+  }
+
+  function startAudioPipeline(stream, myToken) {
     mediaStream = stream;
     usingPcmPipeline = false;
+    pcmFrameCount = 0;
     try {
       const Ctx = window.AudioContext || window.webkitAudioContext;
       if (Ctx) {
-        audioCtx = new Ctx();
-        if (audioCtx.state === "suspended") {
-          void audioCtx.resume().catch(() => {});
+        if (!sharedAudioCtx || sharedAudioCtx.state === "closed") {
+          sharedAudioCtx = new Ctx();
         }
-        mediaSourceNode = audioCtx.createMediaStreamSource(stream);
-        analyser = audioCtx.createAnalyser();
+        if (sharedAudioCtx.state === "suspended") {
+          void sharedAudioCtx.resume().catch(() => {});
+        }
+        mediaSourceNode = sharedAudioCtx.createMediaStreamSource(stream);
+        analyser = sharedAudioCtx.createAnalyser();
         analyser.fftSize = 128;
         mediaSourceNode.connect(analyser);
 
-        if (typeof audioCtx.createScriptProcessor === "function") {
-          pcmProcessor = audioCtx.createScriptProcessor(4096, 1, 1);
-          silentGainNode = audioCtx.createGain();
+        if (typeof sharedAudioCtx.createScriptProcessor === "function") {
+          pcmProcessor = sharedAudioCtx.createScriptProcessor(4096, 1, 1);
+          silentGainNode = sharedAudioCtx.createGain();
           silentGainNode.gain.value = 0;
           pcmProcessor.onaudioprocess = (ev) => {
             const ch = ev.inputBuffer?.getChannelData?.(0);
-            if (ch) processPcmAudioFrame(ch, audioCtx?.sampleRate || 48000);
+            if (ch) processPcmAudioFrame(ch, sharedAudioCtx?.sampleRate || 48000);
           };
           mediaSourceNode.connect(pcmProcessor);
           pcmProcessor.connect(silentGainNode);
-          silentGainNode.connect(audioCtx.destination);
+          silentGainNode.connect(sharedAudioCtx.destination);
           usingPcmPipeline = true;
+
+          // Safety watchdog: if Android WebView keeps AudioContext suspended and yields 0 PCM frames,
+          // seamlessly attach MediaRecorder fallback so user's speech is never lost.
+          pcmWatchdogTimer = setTimeout(() => {
+            pcmWatchdogTimer = 0;
+            if (myToken !== activeSessionToken || !mediaStream) return;
+            if (pcmFrameCount === 0) {
+              usingPcmPipeline = false;
+              startFallbackMediaRecorder(mediaStream);
+            }
+          }, PCM_WATCHDOG_MS);
         }
       }
     } catch {
       usingPcmPipeline = false;
     }
 
-    // Fallback to MediaRecorder if Web Audio PCM pipeline wasn't available
-    if (!usingPcmPipeline && typeof MediaRecorder !== "undefined") {
-      fallbackFormat = pickRecorderFormat();
-      fallbackChunks = [];
-      try {
-        fallbackRecorder = fallbackFormat?.mimeType
-          ? new MediaRecorder(stream, { mimeType: fallbackFormat.mimeType })
-          : new MediaRecorder(stream);
-      } catch {
-        fallbackRecorder = new MediaRecorder(stream);
-      }
-      fallbackRecorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) fallbackChunks.push(ev.data);
-      };
-      fallbackRecorder.start(250);
+    if (!usingPcmPipeline) {
+      startFallbackMediaRecorder(stream);
     }
   }
 
@@ -965,7 +1014,9 @@ export function createVoiceCaptureController({
   function enterLockedMode({ fromSystemCancel = false } = {}) {
     if (phase === "locked" || phase === "idle" || phase === "finishing") return;
     releaseActivePointerCapture();
+    activeTouchId = null;
     activePointerId = null;
+    setButtonTouchDownUi(null, false);
     setButtonPressedUi(false);
     activeButtonEl = null;
     phase = "locked";
@@ -982,7 +1033,6 @@ export function createVoiceCaptureController({
   function togglePauseLocked() {
     if (phase !== "locked") return;
     if (!isPaused) {
-      // Flush whatever was just spoken before pausing
       flushPcmSegment({ force: true });
       isPaused = true;
       if (mediaStream) {
@@ -998,8 +1048,8 @@ export function createVoiceCaptureController({
       if (mediaStream) {
         mediaStream.getAudioTracks().forEach((t) => { t.enabled = true; });
       }
-      if (audioCtx && audioCtx.state === "suspended") {
-        void audioCtx.resume().catch(() => {});
+      if (sharedAudioCtx && sharedAudioCtx.state === "suspended") {
+        void sharedAudioCtx.resume().catch(() => {});
       }
       void acquireWakeLock();
       updateDockUi();
@@ -1011,8 +1061,10 @@ export function createVoiceCaptureController({
     try {
       if (window.TianziAndroid?.hasMicPermission && !window.TianziAndroid.hasMicPermission()) {
         window.TianziAndroid.requestMicPermission?.();
+        setButtonTouchDownUi(null, false);
         setButtonPressedUi(false);
         activeButtonEl = null;
+        activeTouchId = null;
         activePointerId = null;
         showToast("请在系统弹窗允许麦克风权限，允许后再次长按即可说话");
         return;
@@ -1022,8 +1074,10 @@ export function createVoiceCaptureController({
     // 2. Verify ASR is configured before opening live sheet
     const avail = checkAsrAvailability();
     if (!avail.ok) {
+      setButtonTouchDownUi(null, false);
       setButtonPressedUi(false);
       activeButtonEl = null;
+      activeTouchId = null;
       activePointerId = null;
       showToast(avail.reason);
       if (avail.openSettings) onOpenSettings?.();
@@ -1032,8 +1086,10 @@ export function createVoiceCaptureController({
 
     // 3. Verify recording APIs
     if (!navigator.mediaDevices?.getUserMedia) {
+      setButtonTouchDownUi(null, false);
       setButtonPressedUi(false);
       activeButtonEl = null;
+      activeTouchId = null;
       activePointerId = null;
       showToast("当前环境不支持麦克风录音，请更新安卓安装包或在 HTTPS 环境下使用");
       return;
@@ -1051,7 +1107,7 @@ export function createVoiceCaptureController({
     totalAppendedChars = 0;
     sessionPeakRms = 0;
     activeSpeakingMsTotal = 0;
-    noiseFloor = 0.008;
+    noiseFloor = 0.004;
     pendingQueue = [];
     completedMap.clear();
     triggerHaptic("longPress");
@@ -1063,7 +1119,6 @@ export function createVoiceCaptureController({
       }
     } catch { /* ignore */ }
 
-    // Open New Note / New Todo sheet directly without triggering soft keyboard
     const sheetRefs = onOpenLiveSheet?.(targetView) || {};
     activeModalEl = sheetRefs.modalEl || document.getElementById(activeModalId);
     activeDockEl = sheetRefs.dockEl || null;
@@ -1091,10 +1146,9 @@ export function createVoiceCaptureController({
       return;
     }
 
-    startAudioPipeline(stream);
+    startAudioPipeline(stream, myToken);
     recordStartedAt = Date.now();
     lastTickAt = recordStartedAt;
-    // Preserve locked state if user already slid up (or system pointercancel promoted to locked) while mic was warming up!
     if (phase === "preparing") {
       phase = "holding";
     }
@@ -1121,7 +1175,7 @@ export function createVoiceCaptureController({
       if (discardSheet) {
         onCancelLiveSheet?.(targetView);
       } else {
-        onFinishLiveSheet?.(targetView, { hasText: true });
+        onFinishLiveSheet?.(targetView, { hasText: true, hadSegments: true });
       }
       showToast("已取消语音输入");
     }
@@ -1134,7 +1188,9 @@ export function createVoiceCaptureController({
     const elapsedMs = recordStartedAt ? (Date.now() - recordStartedAt) : 0;
 
     releaseActivePointerCapture();
+    activeTouchId = null;
     activePointerId = null;
+    setButtonTouchDownUi(null, false);
     setButtonPressedUi(false);
     activeButtonEl = null;
 
@@ -1152,14 +1208,12 @@ export function createVoiceCaptureController({
       return;
     }
 
-    // Flush any remaining buffered phrase
     if (usingPcmPipeline) {
       flushPcmSegment({ force: true });
     } else if (fallbackRecorder) {
       await flushFallbackRecorder();
     }
 
-    // Stop recording hardware immediately so mic indicator turns off
     stopAudioHardware();
     if (myToken !== activeSessionToken) return;
 
@@ -1180,22 +1234,27 @@ export function createVoiceCaptureController({
     }
   }
 
-  function onGlobalPointerMove(event) {
-    if (activePointerId === null || event.pointerId !== activePointerId) return;
-    const dx = event.clientX - holdStartX;
-    const dy = event.clientY - holdStartY;
+  function handleActiveMove(clientX, clientY) {
+    const dx = clientX - holdStartX;
+    const dy = clientY - holdStartY;
+    const dist = Math.hypot(dx, dy);
     if (holdTimer) {
-      if (Math.hypot(dx, dy) > PRE_MOVE_CANCEL_PX) {
+      if (dist > SHORT_TAP_SLOP_PX) {
+        touchMovedTooFarForTap = true;
+      }
+      if (dist > PRE_MOVE_CANCEL_PX) {
         clearTimeout(holdTimer);
         holdTimer = 0;
+        activeTouchId = null;
         activePointerId = null;
+        setButtonTouchDownUi(null, false);
         activeButtonEl = null;
       }
       return;
     }
     if (phase === "preparing" || phase === "holding" || phase === "canceling") {
-      const upDist = holdStartY - event.clientY;
-      const leftDist = holdStartX - event.clientX;
+      const upDist = holdStartY - clientY;
+      const leftDist = holdStartX - clientX;
       const effectiveUpLockPx = Math.min(SLIDE_UP_LOCK_PX, Math.max(24, holdStartY - 12));
       setGestureProgress(
         upDist > 0 ? upDist / effectiveUpLockPx : 0,
@@ -1220,6 +1279,79 @@ export function createVoiceCaptureController({
     }
   }
 
+  function findTouchById(touchList, id) {
+    if (!touchList || id === null) return null;
+    for (let i = 0; i < touchList.length; i += 1) {
+      if (touchList[i].identifier === id) return touchList[i];
+    }
+    return null;
+  }
+
+  // ---- Native Touch Listeners (Primary path on Android WebView & Mobile Browsers) ----
+  function onGlobalTouchMove(event) {
+    if (activeTouchId !== null) {
+      const t = findTouchById(event.touches, activeTouchId) || findTouchById(event.changedTouches, activeTouchId);
+      if (t) {
+        if (event.cancelable) event.preventDefault();
+        handleActiveMove(t.clientX, t.clientY);
+      }
+      return;
+    }
+    if (activePointerId !== null && (phase === "preparing" || phase === "holding" || phase === "canceling")) {
+      if (event.cancelable) event.preventDefault();
+    }
+  }
+
+  function onGlobalTouchEndOrCancel(event) {
+    if (activeTouchId === null) return;
+    const t = findTouchById(event.changedTouches, activeTouchId);
+    if (!t) return;
+    lastTouchEventAt = Date.now();
+    const isCancelEvent = event.type === "touchcancel";
+    const tappedBtn = activeButtonEl;
+    const movedTooFar = touchMovedTooFarForTap;
+    activeTouchId = null;
+    touchMovedTooFarForTap = false;
+    setButtonTouchDownUi(null, false);
+
+    if (holdTimer) {
+      clearTimeout(holdTimer);
+      holdTimer = 0;
+      activeButtonEl = null;
+      if (sharedAudioCtx && sharedAudioCtx.state === "running") {
+        try { void sharedAudioCtx.suspend().catch(() => {}); } catch { /* ignore */ }
+      }
+      // Because touchstart called preventDefault() to stop Android WebView long-press hijacking,
+      // replay a clean short tap directly inside this trusted touchend user gesture.
+      if (!isCancelEvent && !movedTooFar && tappedBtn) {
+        tappedBtn.click();
+      }
+      return;
+    }
+
+    if (phase === "preparing" || phase === "holding" || phase === "canceling") {
+      suppressNextClickUntil = Date.now() + 500;
+      if (phase === "canceling") {
+        cancelLiveSession({ discardSheet: true });
+        return;
+      }
+      if (isCancelEvent) {
+        enterLockedMode({ fromSystemCancel: true });
+        return;
+      }
+      void finishLiveSession({ keepSheetOpen: true, isShortRelease: true });
+    } else {
+      activeButtonEl = null;
+      setButtonPressedUi(false);
+    }
+  }
+
+  // ---- Non-Touch Pointer Listeners (Desktop Mouse / Stylus) ----
+  function onGlobalPointerMove(event) {
+    if (activePointerId === null || event.pointerId !== activePointerId) return;
+    handleActiveMove(event.clientX, event.clientY);
+  }
+
   function onGlobalPointerUpOrCancel(event) {
     if (activePointerId === null || event.pointerId !== activePointerId) return;
     const isCancelEvent = event.type === "pointercancel";
@@ -1237,8 +1369,6 @@ export function createVoiceCaptureController({
         return;
       }
       if (isCancelEvent) {
-        // Android WebView / 定制 ROM 长按时可能自动派发 pointercancel：
-        // 不丢弃用户录音，自动无缝切换为免按锁定持续听写态。
         enterLockedMode({ fromSystemCancel: true });
         return;
       }
@@ -1251,22 +1381,18 @@ export function createVoiceCaptureController({
     }
   }
 
-  function onGlobalTouchMove(event) {
-    if (activePointerId !== null && (phase === "preparing" || phase === "holding" || phase === "canceling")) {
-      if (event.cancelable) event.preventDefault();
-    }
-  }
-
   function onGlobalContextMenu(event) {
-    if (activePointerId !== null || phase === "preparing" || phase === "holding" || phase === "canceling") {
+    if (activeTouchId !== null || activePointerId !== null || phase === "preparing" || phase === "holding" || phase === "canceling") {
       event.preventDefault();
     }
   }
 
+  window.addEventListener("touchmove", onGlobalTouchMove, { passive: false });
+  window.addEventListener("touchend", onGlobalTouchEndOrCancel, { passive: true });
+  window.addEventListener("touchcancel", onGlobalTouchEndOrCancel, { passive: true });
   window.addEventListener("pointermove", onGlobalPointerMove, { passive: true });
   window.addEventListener("pointerup", onGlobalPointerUpOrCancel, { passive: true });
   window.addEventListener("pointercancel", onGlobalPointerUpOrCancel, { passive: true });
-  window.addEventListener("touchmove", onGlobalTouchMove, { passive: false });
   window.addEventListener("contextmenu", onGlobalContextMenu);
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible" && phase === "locked" && !isPaused) {
@@ -1287,13 +1413,48 @@ export function createVoiceCaptureController({
         event.preventDefault();
       }
     });
+
+    // Primary touch path for Android WebView / mobile touchscreens:
+    // preventDefault() on touchstart stops Android GestureProvider from running GestureLongPress / firing pointercancel.
+    buttonEl.addEventListener("touchstart", (event) => {
+      const view = getView?.();
+      if (view !== "notes" && view !== "todos") return;
+      if (phase !== "idle") return;
+      const touch = event.changedTouches?.[0];
+      if (!touch) return;
+      lastTouchEventAt = Date.now();
+      if (event.cancelable) event.preventDefault();
+      primeAudioContextInGesture();
+      clearTimeout(holdTimer);
+      activeTouchId = touch.identifier;
+      activePointerId = null;
+      touchMovedTooFarForTap = false;
+      activeButtonEl = buttonEl;
+      holdStartX = touch.clientX;
+      holdStartY = touch.clientY;
+      setButtonTouchDownUi(buttonEl, true);
+      holdTimer = window.setTimeout(() => {
+        holdTimer = 0;
+        suppressNextClickUntil = Date.now() + 800;
+        setButtonTouchDownUi(null, false);
+        setButtonPressedUi(true);
+        void beginLiveSession(view);
+      }, LONG_PRESS_MS);
+    }, { passive: false });
+
+    // Mouse / stylus path (skips touch pointers handled above)
     buttonEl.addEventListener("pointerdown", (event) => {
+      if (event.pointerType === "touch") return;
+      if (Date.now() - lastTouchEventAt < 650) return;
       if (event.button && event.button !== 0) return;
       const view = getView?.();
       if (view !== "notes" && view !== "todos") return;
       if (phase !== "idle") return;
+      primeAudioContextInGesture();
       clearTimeout(holdTimer);
       activePointerId = event.pointerId;
+      activeTouchId = null;
+      touchMovedTooFarForTap = false;
       activeButtonEl = buttonEl;
       holdStartX = event.clientX;
       holdStartY = event.clientY;
