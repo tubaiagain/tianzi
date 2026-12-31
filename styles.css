@@ -6702,3 +6702,179 @@ html.tz-ime-active #todo-modal.todo-sheet-mode .todo-dialog{
     animation:none!important
   }
 }
+
+/* ---- Global Modal / Form / Settings Horizontal Overflow Guard (All 23 Modals) ---- */
+.modal-backdrop,
+.novel-dialog-backdrop{
+  grid-template-columns:minmax(0,1fr);
+  max-width:100vw;
+  overflow-x:hidden
+}
+.modal,
+.novel-dialog,
+.settings-modal,
+.auth-modal,
+.kb-group-modal,
+.kb-create-dialog,
+.kb-trash-modal,
+.kb-trash-action-modal,
+.note-action-modal,
+.app-confirm-modal,
+.note-trash-preview-card,
+.note-source-preview-card{
+  min-width:0;
+  max-width:100%;
+  overflow-x:hidden
+}
+.modal-header{
+  gap:12px
+}
+.modal-header>div,
+.note-trash-preview-head>div{
+  min-width:0;
+  flex:1
+}
+.modal-header h2,
+.modal-header .eyebrow,
+.note-action-desc,
+.note-trash-preview-body,
+.note-source-preview-banner,
+.note-source-preview-related,
+.note-history-body,
+.kb-trash-action-body,
+#auth-error,
+#reset-status,
+#password-error{
+  overflow-wrap:anywhere;
+  word-break:break-word
+}
+.form-grid{
+  grid-template-columns:repeat(2,minmax(0,1fr))
+}
+.field,
+.settings-sections,
+.settings-section,
+.settings-update-box,
+.settings-voice-direct-box,
+.note-history-list,
+.novel-dialog-fields,
+.todo-form-fields,
+.kb-create-form,
+.kb-trash-list,
+.kb-trash-preview-list,
+.kb-trash-action-body,
+.kb-trash-choice-list,
+.kb-trash-choice-card,
+.kb-trash-choice-sub,
+.kb-ce-field,
+.na-preview-box{
+  grid-template-columns:minmax(0,1fr);
+  min-width:0;
+  max-width:100%
+}
+.settings-actions-grid,
+.novel-range-fields,
+.todo-form-inline{
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  min-width:0
+}
+.field>span,
+.field small,
+.settings-row strong,
+.settings-row small,
+.settings-update-box p{
+  min-width:0;
+  overflow-wrap:anywhere;
+  word-break:break-word
+}
+.field input,
+.field textarea,
+.field select,
+.select-filter{
+  min-width:0;
+  max-width:100%
+}
+.settings-row{
+  flex-wrap:wrap;
+  gap:10px 14px;
+  min-width:0
+}
+.settings-row>div{
+  flex:1 1 180px;
+  min-width:0
+}
+.settings-row>.button,
+.settings-row>.select-filter{
+  flex:0 1 auto;
+  max-width:100%
+}
+.settings-update-actions{
+  flex-wrap:wrap
+}
+.note-action-dup-banner{
+  flex-wrap:wrap;
+  min-width:0
+}
+.note-action-dup-banner>span{
+  min-width:0;
+  flex:1 1 160px;
+  overflow-wrap:anywhere
+}
+.note-action-options,
+.na-opt-card,
+.na-kb-picker,
+.na-kb-list{
+  min-width:0;
+  max-width:100%
+}
+.note-history-item{
+  min-width:0;
+  max-width:100%;
+  overflow:hidden
+}
+.note-history-head{
+  flex-wrap:wrap;
+  gap:6px
+}
+@media(max-width:700px){
+  .modal-backdrop:not(.note-sheet-mode):not(.todo-sheet-mode):not(.tag-manager-backdrop):not(.note-date-sheet-backdrop):not(.custom-slot-sheet-backdrop):not(.note-trash-backdrop):not(.kb-cmd-backdrop):not(.voice-capture-backdrop){
+    padding:14px
+  }
+  .modal-backdrop:not(.note-sheet-mode):not(.todo-sheet-mode):not(.tag-manager-backdrop):not(.note-date-sheet-backdrop):not(.custom-slot-sheet-backdrop):not(.note-trash-backdrop):not(.kb-cmd-backdrop):not(.voice-capture-backdrop):not(.is-note-delete-card):not(.note-trash-preview-backdrop) .modal{
+    padding:18px 16px
+  }
+  .form-grid,
+  .todo-form-inline{
+    grid-template-columns:minmax(0,1fr)
+  }
+  .settings-section{
+    padding:12px 13px
+  }
+  .settings-row{
+    align-items:flex-start
+  }
+  .settings-row>div{
+    flex:1 1 100%
+  }
+  .settings-row>.select-filter{
+    width:100%
+  }
+  .settings-voice-direct-box{
+    padding:11px 10px
+  }
+  .settings-voice-direct-box input,
+  .settings-voice-direct-box select{
+    font-size:15px
+  }
+  .settings-actions-grid{
+    grid-template-columns:repeat(2,minmax(0,1fr))
+  }
+  .settings-actions-grid .button{
+    min-width:0;
+    padding:9px 8px;
+    font-size:12px;
+    white-space:nowrap;
+    overflow:hidden;
+    text-overflow:ellipsis
+  }
+}
