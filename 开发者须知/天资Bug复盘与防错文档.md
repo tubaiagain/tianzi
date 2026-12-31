@@ -6,6 +6,8 @@
 
 ## 一、总览（跨模块高频坑点与防错原则）
 
+**保存与隐私更新**  云端单次查询受限会让已同步旧记录从缓存和导出中消失。按 UUID 升序分页并核对精确总数、用户和顺序。出错不替换缓存，旧成功响应不能清除新修改标记。缓存重建时先读后写。
+
 | 类别 | 典型风险 | 统一防错原则 |
 |---|---|---|
 | 云端同步与 Realtime | 自回声覆盖未保存本地修改、后台静默 `render()` 打断输入 | 状态变更第一时间打 `markPendingSync` / `markPendingDelete`；合并前在 `await` 返回后再读本地快照；编辑态禁止静默全量重绘 |
@@ -22,6 +24,8 @@
 ---
 
 ## 二、知识库
+
+**保存与隐私更新**  折叠标题和详情曾共写 text，改标题覆盖正文且搜索漏检。旧 text 迁入 detail，标题独立，检查重开、撤销和剪贴板。分屏曾共享 550ms 定时器，现按文档合并，永久删除时取消。旧密码曾进入 DOM 属性及备份，现取消录入、阻止含旧密码页上传，明确迁出清除后再同步。
 
 ### 1. Bug 与解决方案汇总
 
@@ -131,7 +135,7 @@
 - **问题与风险**：① 浏览器从地址栏复制 URL 时常同时写入 `text/plain` 与含 `<a>` 的 `text/html`，若按普通富文本走 `parseClipboardHtmlToBlocks` 或 `sanitizeInlineHtml` / `sanitizeNoteHtml`，会丢失结构化 `data-link-*` 属性；② 第三方站点 Favicon / OG 封面图存在跨域屏蔽（`ERR_BLOCKED_BY_ORB`）、404 或离线超时，直接插入 `<img>` 会出现裂图图标；③ 异步元数据回填卡片时若全量调用 `rerenderBlocksOnly()`，会打断用户正在其他块的输入并丢失焦点；④ 快选条打开原地输入「自定义名称」时，`focus()` 引发的微滚动会触发全局 `scroll` 自动关闭监听器导致输入框闪退；⑤ 旧版 `Microlink`（易 429 限流或把 B 站 `BV` 号当作标题返回）/ `JsonLink`（返回 HTML 错误页）/ `AllOrigins`（易超时）串行抓取失败后把 `deriveSiteNameFromDomain` 网站名直接写入 `siteTitle`（且有 `/favicon.ico` 时仍写入持久化缓存），导致「网页名称（原称网址名称）」模式长期只显示网站品牌名而非实际网页标题，且忽略了浏览器地址栏 HTML `<a>` 中自带的网页标题。
 - **防错**：
   - 在 `knowledge.js` 与 `app.js` 粘贴拦截前改用 `extractPastedLinkData(plainData, htmlData)` 识别单条合法 URL，并在浏览器附带单 `<a>` HTML（如 Edge 链接格式复制）时同步提取锚文本作为初始网页标题；`sanitizeInlineHtml` 与 `sanitizeNoteHtml` 统一委托 `sanitizeAnchorElement()` 校验并保留 `a.tz-web-link` 全部 `data-*` 元数据属性；
-  - `fetchLinkMetadata` 优先走同源与官方 CORS API（如维基百科 REST Summary）及支持 CORS 的 `open.iframe.ly/api/iframely`，未取到完整网页标题或子页面仅返回站名时并发回退 `oembed` / `microlink` / `noembed` / `allorigins`；在 `parseMetaFromHtmlString` 中当 `og:title` 仅等于站名时优先取 `<title>`，并通过 `isUrlOrDomainLike` 与 `isLikelyBareIdTitle` 过滤裸域名及 URL 末段 ID（如 `BV1xx411c7mD`）；抓取失败时 `siteTitle` 留空且不写入持久化缓存（`tianzi.link-meta-cache.v2`），仅在展示层由 `getLinkDisplayLabel` 兜底显示 `deriveSiteNameFromDomain`；切换至「网页名称」或「卡片简介」时若检测到 `needsLinkTitleHydration`（无标题或仅有兜底站名），自动触发异步补抓；
+  - `fetchLinkMetadata` 优先走同源与官方 CORS API（如维基百科 REST Summary）及旧方案（已由本节开头的隐私规则替代）使用 `open.iframe.ly/api/iframely`，未取到完整网页标题或子页面仅返回站名时并发回退 `oembed` / `microlink` / `noembed` / `allorigins`；在 `parseMetaFromHtmlString` 中当 `og:title` 仅等于站名时优先取 `<title>`，并通过 `isUrlOrDomainLike` 与 `isLikelyBareIdTitle` 过滤裸域名及 URL 末段 ID（如 `BV1xx411c7mD`）；抓取失败时 `siteTitle` 留空且不写入持久化缓存（`tianzi.link-meta-cache.v2`），仅在展示层由 `getLinkDisplayLabel` 兜底显示 `deriveSiteNameFromDomain`；切换至「网页名称」或「卡片简介」时若检测到 `needsLinkTitleHydration`（无标题或仅有兜底站名），自动触发异步补抓；
   - 配合 `probeImageUrl` 预探测及 `bindGlobalBrokenImageGuard()` 文档级捕获阶段（`useCapture = true`）`error` 监听，自动清理失败图标与封面图容器，杜绝裂图；卡片异步元数据回填仅局部替换所属 `[data-kb-block]` 节点；快选条与悬停气泡在 `editingCustom === true` 时暂停自动关闭，并使用 `focus({ preventScroll: true })`。
 
 #### （11）知识库大厅分组拖拽、启动迁移 TDZ 死区与时间戳污染（问题 28）
@@ -214,6 +218,8 @@
 
 ## 三、小记
 
+**保存与隐私更新**  粘贴链接曾自动把完整地址发给多个预览站。改成只在用户选择名称且确认后向单一服务查询，参数及本地链接禁止外发。 旧版转换按标题长度截断且未核实保存结果，可能丢失长文。超长内容写入备注，超过 4,000 字符或落盘、上传失败时保留原小记并提示。
+
 | 问题类型 | 现象与原因 | 解决方案与防错 |
 |---|---|---|
 | 卡片单击与编辑冲突 | 单击卡片直接进编辑弹窗导致无法划选复制文本 | 改为**单击可选中文本、双击卡片进入编辑**并在退出时自动保存 |
@@ -258,6 +264,8 @@
 ---
 
 ## 四、其他模块（待办 / 小说创作 / 移动端导航）
+
+**保存与隐私更新**  回归时模拟 1,001 条、低于客户端页长的返回上限、中途失败和连续两页编辑。同步状态覆盖所有模块，未成功落盘的内容应立刻导出。
 
 - **其他模块**：
   - 移动端仅靠 CSS `overscroll-behavior: none` 在 iOS Safari / 部分移动端浏览器仍会触发根视口橡皮筋回弹；需在 `≤700px` 锁定 `html, body { height: 100%; overflow: hidden }` 改由 `.main-area`（`100dvh`）承载滚动，并在 `document` 上通过 `{ passive: false }` 的 `touchmove` 边界拦截阻止越界拖拽。

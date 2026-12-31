@@ -17,7 +17,7 @@ import {
   handleKnowledgeBack,
   migrateKnowledgeEntries,
   openCreateKnowledgeBaseModal
-} from "./knowledge.js?v=ime-smooth-1";
+} from "./knowledge.js?v=integrity-1";
 import {
   extractPastedLinkData,
   needsLinkTitleHydration,
@@ -33,7 +33,7 @@ import {
   closeLinkFloatingUi,
   bindLinkHoverScope,
   bindGlobalBrokenImageGuard
-} from "./link-rich.js?v=ime-smooth-1";
+} from "./link-rich.js?v=integrity-1";
 
 const APP_WEB_VERSION = "2026.11.30.2";
 const APP_WEB_UPDATED_AT = "2026-11-30 21:28";
@@ -302,7 +302,7 @@ function readNoteTags() {
     return normalizeNoteTags([...stored, ...used]);
   } catch { return [...DEFAULT_NOTE_TAGS]; }
 }
-function persistNoteTagsLocal() { localStorage.setItem(NOTE_TAGS_KEY, JSON.stringify(noteTags)); }
+function persistNoteTagsLocal() { writeLocalValue(NOTE_TAGS_KEY, JSON.stringify(noteTags)); }
 function readPinnedNoteTags() {
   try {
     const parsed = JSON.parse(localStorage.getItem(NOTE_PINNED_TAGS_KEY) || "[]");
@@ -379,7 +379,7 @@ function writeLocalValue(key, value) {
 function persistLocal() {
   if (!writeLocalValue(STORAGE_KEY, JSON.stringify(entries))) return false;
   // 启动时先迁移缓存，不能在 Auth 初始化前把云端缓存改成本机模式。
-  if (cloud && session) return writeLocalValue(MODE_KEY, "cloud");
+  if (cloud && session && !storageFailures.has(PRE_CLOUD_KEY)) return writeLocalValue(MODE_KEY, "cloud");
   if (localStorage.getItem(MODE_KEY) !== "cloud") return writeLocalValue(MODE_KEY, "local");
   return true;
 }
@@ -5438,6 +5438,7 @@ function markPendingSync(id) {
   if (!id || (!session && localStorage.getItem(MODE_KEY) !== "cloud")) return;
   recordEntryMutation(id);
   updatePending(NOTE_PENDING_SYNC_KEY, id, true);
+  if (session) setSyncLabel("等待同步");
 }
 function clearPendingSync(id) {
   heldForPasswords.delete(id);
@@ -6211,7 +6212,12 @@ function queueRemoteWrite(id, operation) {
   return run;
 }
 async function saveRemote(entry) {
-  if (!cloud || !session) return true;
+  if (storageFailures.has(PRE_CLOUD_KEY)) return false;
+  if (!cloud || !session) {
+    if (localStorage.getItem(MODE_KEY) !== "cloud") return true;
+    markPendingSync(entry.id);
+    return false;
+  }
   const { id, updatedAt } = entry;
   const current = entries.find((item) => item.id === id);
   if (!current || current.updatedAt !== updatedAt || readPendingDeleteIds().includes(id)) return false;
@@ -6237,8 +6243,8 @@ async function saveRemote(entry) {
 }
 async function deleteRemote(id) {
   clearPendingSync(id);
-  if (!cloud || !session) return false;
   markPendingDelete(id);
+  if (!cloud || !session) return false;
   const seq = entryMutationSeq.get(id);
   setSyncLabel("正在同步…", "busy");
   const ok = await queueRemoteWrite(id, () => cloud.from("entries").delete().eq("id", id));
@@ -6313,12 +6319,10 @@ async function saveNoteRecord(htmlOrText, tags = [], id = "", { isDraft = false,
     } else render();
   }
   syncNoteDraftsSnapshot();
-  if (immediatePersist) persistLocal(); else schedulePersistLocal();
-  if (!silent) showToast(isDraft ? `未保存小记已自动存为「${DRAFT_NOTE_TAG}」` : old ? "小记已保存" : "小记已保存");
-  if (cloud && session) {
-    markPendingSync(entry.id);
-    void saveRemote(entry);
-  }
+  const saved = !immediatePersist || persistLocal();
+  if (!immediatePersist) schedulePersistLocal();
+  if (saved && !silent) showToast(isDraft ? `未保存小记已自动存为「${DRAFT_NOTE_TAG}」` : old ? "小记已保存" : "小记已保存");
+  void saveRemote(entry);
   return entry;
 }
 async function flushInlineNoteDraftAsDraft() {
@@ -7120,17 +7124,19 @@ function parseNoteForTodo(entry) {
 
   const first = lines[0];
   const hasMultipleOrStructured = lines.length > 1 || first.kind === "todo" || first.kind === "list";
-  const title = first.text.slice(0, 120);
+  const title = first.text.slice(0, 120).replace(/[\uD800-\uDBFF]$/, "");
+  const overflow = first.text.length > 120 || lines.some((line) => line.text.length > 160);
+  const original = overflow ? lines.map((line) => line.text).join("\n") : "";
   if (!hasMultipleOrStructured) {
-    return { title, subtasks: [] };
+    return { title, subtasks: [], original };
   }
   const sourceLines = first.kind === "text" ? lines.slice(1) : lines;
   const subtasks = sourceLines.map((item) => ({
     id: crypto.randomUUID(),
-    title: item.text.slice(0, 160),
+    title: item.text.slice(0, 160).replace(/[\uD800-\uDBFF]$/, ""),
     completed: Boolean(item.done)
   }));
-  return { title, subtasks };
+  return { title, subtasks, original };
 }
 
 let pendingNoteAction = null;
@@ -7233,7 +7239,8 @@ async function convertNoteToTodo(id, { deleteOriginal = false } = {}) {
   if (!parsedTodo) { showToast("小记内容为空，无法转换"); return; }
   const now = new Date().toISOString();
   const title = parsedTodo.title;
-  const contentText = "";
+  const contentText = parsedTodo.original.slice(0, 4000).replace(/[\uD800-\uDBFF]$/, "");
+  const keepOriginal = contentText.length < parsedTodo.original.length;
   const subtasks = parsedTodo.subtasks;
 
   const todoEntry = {
@@ -7249,11 +7256,15 @@ async function convertNoteToTodo(id, { deleteOriginal = false } = {}) {
   recordEntryMutation(todoEntry.id);
   if (cloud && session) markPendingSync(todoEntry.id);
   entries.unshift(todoEntry);
-  persistLocal();
+  const stored = persistLocal();
   render();
-  if (cloud && session) await saveRemote(todoEntry);
+  const uploaded = await saveRemote(todoEntry);
+  if (!stored || !uploaded || keepOriginal) {
+    showToast(keepOriginal ? "原文超出待办备注上限，已保留原小记" : "待办尚未完整保存，已保留原小记");
+    return;
+  }
   const convertedLabel = subtasks.length ? `已转为待办（含 ${subtasks.length} 条子待办）` : "已转为待办";
-  if (deleteOriginal) {
+  if (deleteOriginal && entries.find((item) => item.id === id) === entry) {
     await deleteEntryById(entry.id, { skipConfirm: true });
   }
   showToast(convertedLabel);
@@ -7285,10 +7296,14 @@ async function convertNoteToKnowledge(id, { deleteOriginal = false } = {}) {
     updatedAt: now
   };
   entries.unshift(knowledgeEntry);
-  persistLocal();
+  const stored = persistLocal();
   render();
-  if (cloud && session) await saveRemote(knowledgeEntry);
-  if (deleteOriginal) {
+  const uploaded = await saveRemote(knowledgeEntry);
+  if (!stored || !uploaded) {
+    showToast("文档尚未完整保存，已保留原小记");
+    return;
+  }
+  if (deleteOriginal && entries.find((item) => item.id === id) === entry) {
     await deleteEntryById(entry.id, { skipConfirm: true });
   }
   showToast("已转为知识库条目");
@@ -8484,9 +8499,11 @@ async function prepareExport() {
   flushScheduledPersist();
   flushKnowledgeSaves();
   if (!session && localStorage.getItem(MODE_KEY) !== "cloud") return "local";
-  if (session && await syncCloudEntries({ silent: true, includeTags: true })) return "synced-view";
+  if (session && !storageFailures.size && await syncCloudEntries({ silent: true, includeTags: true })) {
+    return "synced-view";
+  }
   const ok = await showConfirmDialog({
-    title: "云端数据未能完整读取",
+    title: "无法核实完整备份",
     desc: "仍可导出本机现有记录，但可能缺少其他设备的内容。备份不含账号卡旧密码。",
     confirmText: "仅导出本机缓存"
   });
@@ -8564,7 +8581,8 @@ function mergePendingLocalEntries(localEntries, serverRows, querySeq) {
     if (index === undefined) entries.push(local);
     else entries[index] = local;
     if (remoteWrites.has(id) || hasScheduledKnowledgeSave(id)) continue;
-    if (server && server.updatedAt === local.updatedAt && JSON.stringify(server) === JSON.stringify(local)) {
+    if (server && Date.parse(server.updatedAt) === Date.parse(local.updatedAt) && JSON.stringify(server.data) === JSON.stringify(local.data)
+        && server.title === local.title && server.content === local.content && JSON.stringify(server.tags) === JSON.stringify(local.tags)) {
       clearPendingSync(id);
     } else {
       void saveRemote(local);
@@ -8580,6 +8598,12 @@ async function syncCloudEntries({ silent = false, includeTags = false } = {}) {
   if (!cloud || !session) return false;
   const owner = session.user.id;
   if (cloudSyncPromise) return cloudSyncPromise;
+  if (storageFailures.has(PRE_CLOUD_KEY)) {
+    if (!writeLocalValue(PRE_CLOUD_KEY, JSON.stringify(entries))) return false;
+    writeLocalValue(NOTE_PENDING_SYNC_KEY, null);
+    writeLocalValue(PENDING_DELETE_KEY, null);
+    volatilePending.clear();
+  }
   cloudSyncPromise = (async () => {
     if (!silent) setSyncLabel("正在读取云端…", "busy");
     const querySeq = entryMutationSeqCounter;
@@ -8603,8 +8627,8 @@ async function syncCloudEntries({ silent = false, includeTags = false } = {}) {
     const kbEditingId = kbActiveEl ? (entries.find((e) => e.kind === "knowledge" && e.id === window.__tianziKbActivePageId)?.id || "") : "";
     const previousById = new Map(previousEntries.map((item) => [item.id, item]));
     const pendingDeletes = new Set(readPendingDeleteIds());
-    const remoteEntries = (data || []).map(rowToEntry).filter((remote) => !pendingDeletes.has(remote.id));
     const serverRows = new Map(data.map(rowToEntry).map((entry) => [entry.id, entry]));
+    const remoteEntries = [...serverRows.values()].filter((remote) => !pendingDeletes.has(remote.id));
     entries = remoteEntries.map((remote) => {
       const local = previousById.get(remote.id);
       if (local && (local.id === kbEditingId || new Date(local.updatedAt) >= new Date(remote.updatedAt) || (entryMutationSeq.get(local.id) || 0) > querySeq)) {
