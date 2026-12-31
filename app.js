@@ -1,6 +1,6 @@
 import { readCompleteEntries, hasLegacyPassword, omitPasswords } from "./record-integrity.js?v=integrity-1";
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from "./config.js";
-import { OverlayStore } from "./overlay-store.js?v=ime-smooth-1";
+import { OverlayStore } from "./overlay-store.js?v=stage1-links-1";
 import {
   flushKnowledgeSaves, cancelKnowledgeSaves, hasScheduledKnowledgeSave,
   setKnowledgeContext,
@@ -16,8 +16,9 @@ import {
   setActiveKbId,
   handleKnowledgeBack,
   migrateKnowledgeEntries,
-  openCreateKnowledgeBaseModal
-} from "./knowledge.js?v=kb-card-id-1";
+  openCreateKnowledgeBaseModal,
+  getKnowledgeRootId
+} from "./knowledge.js?v=stage1-links-1";
 import {
   extractPastedLinkData,
   needsLinkTitleHydration,
@@ -33,7 +34,7 @@ import {
   closeLinkFloatingUi,
   bindLinkHoverScope,
   bindGlobalBrokenImageGuard
-} from "./link-rich.js?v=integrity-1";
+} from "./link-rich.js?v=stage1-links-1";
 
 const APP_WEB_VERSION = "2026.11.30.2";
 const APP_WEB_UPDATED_AT = "2026-11-30 21:28";
@@ -44,6 +45,7 @@ const MOBILE_BOTTOM_NAV_DEFAULT_SLOTS = ["daily", "todos", "", "notes", "knowled
 const MOBILE_BOTTOM_NAV_ALL_VIEWS = ["daily", "todos", "notes", "knowledge", "home", "skills", "assets", "novels"];
 const WORKSPACE_BINDABLE_VIEWS = ["home", "knowledge", "notes", "skills", "assets", "novels", "todos"];
 const NOTE_DELETE_AFTER_CONVERT_KEY = "tianzi.note-delete-after-convert.v1";
+const NOTE_TO_KB_LAST_TARGET_KEY = "tianzi.note-to-kb-target.v1";
 const NOTE_HIDE_TAG_BAR_KEY = "tianzi.note-hide-tag-bar.v1";
 const NOTE_HIDE_TIME_KEY = "tianzi.note-hide-time.v1";
 const TODO_LIST_SCOPE_KEY = "tianzi.todo-list-scope.v1";
@@ -2434,12 +2436,30 @@ function syncTodoSheetSubtasksMetaDom(container) {
   metaEl.innerHTML = html;
   metaEl.hidden = !html;
 }
+function renderTodoSourceBarHtml(fromNoteId) {
+  if (!fromNoteId) return "";
+  const meta = getNoteSourceMeta(fromNoteId);
+  if (meta.state === "deleted") {
+    return `<div class="todo-source-bar is-deleted"><span class="todo-source-icon" aria-hidden="true">✎</span><span class="todo-source-text">原小记已删除</span></div>`;
+  }
+  const timeText = meta.timeLabel ? ` · ${meta.timeLabel}` : "";
+  const statusHint = meta.state === "trashed" ? "（在回收箱）" : "";
+  return `<div class="todo-source-bar${meta.state === "trashed" ? " is-trashed" : ""}">
+    <div class="todo-source-main">
+      <div class="todo-source-title"><span class="todo-source-icon" aria-hidden="true">✎</span><span>来自小记${esc(timeText)}${esc(statusHint)}</span></div>
+      ${meta.preview ? `<p class="todo-source-preview">${esc(meta.preview)}</p>` : ""}
+    </div>
+    <button type="button" class="todo-source-open-btn" data-open-source-note="${esc(fromNoteId)}">查看原文 ↗</button>
+  </div>`;
+}
 function renderTodoSheetFields(fields) {
   if (!fields || !todoDialogDraft) return;
   const isNew = todoDialogDraft.isNew;
   const prio = Number(todoDialogDraft.priority || 0);
   const metaHtml = renderTodoSheetSubtasksMetaHtml();
+  const sourceBarHtml = renderTodoSourceBarHtml(todoDialogDraft.fromNoteId);
   fields.innerHTML = `<div class="todo-sheet-body">
+    ${sourceBarHtml}
     <input type="text" name="title" class="todo-sheet-title-input" maxlength="120" value="${esc(todoDialogDraft.title)}" placeholder="要完成什么？" autocomplete="off" enterkeyhint="done" />
     <textarea name="content" class="todo-sheet-note-input" rows="1" maxlength="4000" placeholder="补充说明（可选）">${esc(todoDialogDraft.content)}</textarea>
     <div class="todo-sheet-subtasks" id="todo-sheet-subtasks">
@@ -2476,7 +2496,8 @@ function renderTodoDesktopFields(fields) {
   if (!fields || !todoDialogDraft) return;
   const tags = todoAllTags();
   const selectedSet = new Set(todoDialogDraft.tagIds);
-  fields.innerHTML = `<label class="field"><span>任务名称</span><input name="title" required maxlength="120" value="${esc(todoDialogDraft.title)}" placeholder="要完成什么？" /></label>
+  const sourceBarHtml = renderTodoSourceBarHtml(todoDialogDraft.fromNoteId);
+  fields.innerHTML = `${sourceBarHtml}<label class="field"><span>任务名称</span><input name="title" required maxlength="120" value="${esc(todoDialogDraft.title)}" placeholder="要完成什么？" /></label>
     <label class="field"><span>补充说明</span><textarea name="content" rows="3" maxlength="4000" placeholder="补充说明（可选）">${esc(todoDialogDraft.content)}</textarea></label>
     <div class="todo-form-inline">
       <label class="field"><span>状态</span><select name="status"><option value="pending"${todoDialogDraft.status !== "completed" && todoDialogDraft.status !== "in_progress" ? " selected" : ""}>待处理</option><option value="in_progress"${todoDialogDraft.status === "in_progress" ? " selected" : ""}>进行中</option><option value="completed"${todoDialogDraft.status === "completed" ? " selected" : ""}>已完成</option></select></label>
@@ -2526,7 +2547,8 @@ function openTodoDialog(action = "task", id = "") {
     subtasks: initialSubtasks,
     hideCompletedSubtasks: initialSubtasks.filter((item) => item.completed).length >= TODO_HIDE_COMPLETED_SUBTASKS_THRESHOLD,
     forceShowCompletedSubtasks: false,
-    status: record?.data?.status || "pending"
+    status: record?.data?.status || "pending",
+    fromNoteId: record?.data?.fromNoteId || ""
   };
 
   const titleEl = document.querySelector("#todo-modal-title");
@@ -4054,6 +4076,13 @@ function bindTodo() {
         syncTodoSheetSubtasksMetaDom(fieldsContainer);
         return;
       }
+      const sourceBtn = event.target.closest("[data-open-source-note]");
+      if (sourceBtn) {
+        event.preventDefault();
+        event.stopPropagation();
+        openNoteSourcePreview(sourceBtn.dataset.openSourceNote || "");
+        return;
+      }
       const toolBtn = event.target.closest("[data-todo-tool]");
       if (toolBtn) {
         const tool = toolBtn.dataset.todoTool;
@@ -4966,6 +4995,7 @@ function openEntry(entry = null, kind = "notes") {
     button.hidden = !isExistingNote;
     button.dataset.entryId = entry?.id || "";
   });
+  renderNoteModalDerivedLinks(isExistingNote ? entry.id : "");
   document.querySelector("#entry-modal").classList.toggle("note-sheet-mode", selectedKind === "notes");
   document.querySelector("#entry-modal").classList.toggle("is-new-note", selectedKind === "notes" && !entry);
   const cancelBtn = document.querySelector("#entry-cancel-button");
@@ -7036,13 +7066,12 @@ async function flushActiveModalNoteEdits(id) {
   }
 }
 /**
- * 将小记正文按文档顺序解析为待办结构：
- * - 单行纯文本 → 1 条普通待办（无子待办）
- * - 多行纯文本 / 列表（<ol>/<ul>）/ 清单勾选项（[data-todo="1"]）→
- *   首行作为总待办标题；若首行是普通文字，第 2 行起逐行拆为子待办；
- *   若首行本身就是清单或列表项，则所有项（含首行）全部保留为子待办，并保留清单原有勾选状态。
+ * 解析小记正文用于转为待办：
+ * - 包含显式待办清单（[data-todo="1"]）或列表（<ul>/<ol>）→ 自动提取结构化子待办并保留原勾选状态；
+ * - 普通多行纯文本 → 默认不强行拆分子待办（首行作标题，完整正文写入备注）；
+ *   当用户显式开启 splitPlainLines 时，才将第 2 行起逐行拆分为子待办。
  */
-function parseNoteForTodo(entry) {
+function parseNoteForTodo(entry, { splitPlainLines = false } = {}) {
   const html = noteDisplayHtml(entry);
   if (!html) return null;
   const parsed = new DOMParser().parseFromString(`<div>${html}</div>`, "text/html");
@@ -7123,20 +7152,606 @@ function parseNoteForTodo(entry) {
   if (!lines.length) return null;
 
   const first = lines[0];
-  const hasMultipleOrStructured = lines.length > 1 || first.kind === "todo" || first.kind === "list";
+  const hasExplicitList = lines.some((line) => line.kind === "todo" || line.kind === "list");
+  const canSplitLines = !hasExplicitList && lines.length > 1;
+  const shouldSplit = hasExplicitList || (canSplitLines && Boolean(splitPlainLines));
   const title = first.text.slice(0, 120).replace(/[\uD800-\uDBFF]$/, "");
-  const overflow = first.text.length > 120 || lines.some((line) => line.text.length > 160);
-  const original = overflow ? lines.map((line) => line.text).join("\n") : "";
-  if (!hasMultipleOrStructured) {
-    return { title, subtasks: [], original };
+  const fullJoined = lines.map((line) => line.text).join("\n");
+
+  if (!shouldSplit) {
+    const needBody = lines.length > 1 || first.text.length > 120;
+    return {
+      title,
+      subtasks: [],
+      original: needBody ? fullJoined : "",
+      hasExplicitList,
+      canSplitLines,
+      plainLineCount: lines.length,
+      splitSubCount: Math.max(0, lines.length - 1)
+    };
   }
-  const sourceLines = first.kind === "text" ? lines.slice(1) : lines;
+
+  let sourceLines = [];
+  let extraNoteLines = [];
+  if (hasExplicitList) {
+    sourceLines = lines.filter((line) => line.kind === "todo" || line.kind === "list");
+    extraNoteLines = lines.filter((line, idx) => idx > 0 && line.kind === "text");
+  } else {
+    sourceLines = lines.slice(1);
+  }
+  const overflow = first.text.length > 120
+    || sourceLines.some((line) => line.text.length > 160)
+    || extraNoteLines.length > 0;
+  const original = overflow ? fullJoined : "";
   const subtasks = sourceLines.map((item) => ({
     id: crypto.randomUUID(),
     title: item.text.slice(0, 160).replace(/[\uD800-\uDBFF]$/, ""),
     completed: Boolean(item.done)
   }));
-  return { title, subtasks, original };
+  return {
+    title,
+    subtasks,
+    original,
+    hasExplicitList,
+    canSplitLines,
+    plainLineCount: lines.length,
+    splitSubCount: Math.max(0, lines.length - 1)
+  };
+}
+
+function parseCnNumberToken(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return NaN;
+  if (/^\d+$/.test(s)) return Number(s);
+  const map = { "零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9 };
+  if (s === "十") return 10;
+  if (s.includes("十")) {
+    const [left, right] = s.split("十");
+    const tens = left ? map[left] : 1;
+    const ones = right ? map[right] : 0;
+    if (tens === undefined || ones === undefined) return NaN;
+    return tens * 10 + ones;
+  }
+  return map[s] !== undefined ? map[s] : NaN;
+}
+
+/**
+ * 纯本地正则识别小记正文中的明确日期/时间表达（零外部请求，仅用于转换弹窗建议，可一键取消）。
+ */
+function detectNoteDateSuggestion(rawText, now = new Date()) {
+  const text = String(rawText || "").replace(/\s+/g, " ").trim();
+  if (!text) return null;
+
+  const baseNow = new Date(now.getTime());
+  const todayStart = new Date(baseNow.getFullYear(), baseNow.getMonth(), baseNow.getDate(), 0, 0, 0, 0);
+  let targetDate = null;
+  let dateMatchEnd = -1;
+  let matchedDateStr = "";
+
+  const setCandidate = (year, month, day, matchStr, endIdx) => {
+    const d = new Date(year, month - 1, day, 0, 0, 0, 0);
+    if (Number.isNaN(d.getTime()) || d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day) return false;
+    targetDate = d;
+    matchedDateStr = matchStr;
+    dateMatchEnd = endIdx;
+    return true;
+  };
+
+  // 1. 完整年月日：2027年1月5日 / 2027-01-05 / 2027/1/5
+  let m = text.match(/(\d{4})\s*[年\-/.]\s*(\d{1,2})\s*[月\-/.]\s*(\d{1,2})\s*[日号]?/);
+  if (m) {
+    setCandidate(Number(m[1]), Number(m[2]), Number(m[3]), m[0], m.index + m[0].length);
+  }
+
+  // 2. 月日：12月19日 / 3月5号
+  if (!targetDate) {
+    m = text.match(/(?<!\d)(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]/);
+    if (m) {
+      const month = Number(m[1]);
+      const day = Number(m[2]);
+      let year = baseNow.getFullYear();
+      const candidate = new Date(year, month - 1, day, 0, 0, 0, 0);
+      if (!Number.isNaN(candidate.getTime()) && candidate < todayStart) {
+        year += 1;
+      }
+      setCandidate(year, month, day, m[0], m.index + m[0].length);
+    }
+  }
+
+  // 3. 相对天：大后天 / 后天 / 明天 / 明日 / 今天 / 今日
+  if (!targetDate) {
+    m = text.match(/(大后天|后天|明天|明日|今天|今日)/);
+    if (m) {
+      const offsetMap = { "今天": 0, "今日": 0, "明天": 1, "明日": 1, "后天": 2, "大后天": 3 };
+      const d = new Date(todayStart.getTime());
+      d.setDate(d.getDate() + offsetMap[m[1]]);
+      targetDate = d;
+      matchedDateStr = m[0];
+      dateMatchEnd = m.index + m[0].length;
+    }
+  }
+
+  // 4. 周几：(下|本|这)?(周|星期)[一二三四五六日天]
+  if (!targetDate) {
+    m = text.match(/(下|本|这)?(?:周|星期)([一二三四五六日天])/);
+    if (m) {
+      const wdMap = { "一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "日": 7, "天": 7 };
+      const targetWd = wdMap[m[2]];
+      const curWd = baseNow.getDay() === 0 ? 7 : baseNow.getDay();
+      let diff = targetWd - curWd;
+      if (m[1] === "下") {
+        diff += 7;
+      } else if (!m[1] && diff < 0) {
+        diff += 7;
+      }
+      const d = new Date(todayStart.getTime());
+      d.setDate(d.getDate() + diff);
+      targetDate = d;
+      matchedDateStr = m[0];
+      dateMatchEnd = m.index + m[0].length;
+    }
+  }
+
+  // 5. 时间解析（优先在日期后 16 字内查找；若无日期则仅当含明确时段词才匹配“今天/明天”）
+  let hour = null;
+  let minute = 0;
+  let matchedTimeStr = "";
+
+  const extractTime = (snippet, requirePeriod) => {
+    const cnRe = /(凌晨|早上|早晨|上午|中午|下午|傍晚|晚上|今晚|明晚)?\s*([0-2]?\d|十二|十一|十|两|[一二三四五六七八九])\s*[点时](?:(半)|([0-5]?\d|五十[一二三四五六七八九]?|四十[一二三四五六七八九]?|三十[一二三四五六七八九]?|二十[一二三四五六七八九]?|十[一二三四五六七八九]?|[零一二三四五六七八九])\s*分?)?/;
+    const tm = snippet.match(cnRe);
+    if (tm && (!requirePeriod || tm[1])) {
+      const period = tm[1] || "";
+      let h = parseCnNumberToken(tm[2]);
+      let min = 0;
+      if (tm[3] === "半") min = 30;
+      else if (tm[4]) min = parseCnNumberToken(tm[4]);
+      if (Number.isFinite(h) && Number.isFinite(min) && h >= 0 && h <= 23 && min >= 0 && min <= 59) {
+        if ((period === "下午" || period === "傍晚" || period === "晚上" || period === "今晚" || period === "明晚") && h >= 1 && h <= 11) h += 12;
+        else if (period === "中午" && h >= 1 && h <= 6) h += 12;
+        else if (period === "凌晨" && h === 12) h = 0;
+        return { hour: h, minute: min, period, raw: tm[0].trim() };
+      }
+    }
+    const colonRe = /(凌晨|早上|早晨|上午|中午|下午|傍晚|晚上|今晚|明晚)?\s*(\d{1,2})[:：]([0-5]\d)(?!\d)/;
+    const cm = snippet.match(colonRe);
+    if (cm && (!requirePeriod || cm[1])) {
+      const period = cm[1] || "";
+      let h = Number(cm[2]);
+      const min = Number(cm[3]);
+      if (h >= 0 && h <= 23) {
+        if ((period === "下午" || period === "傍晚" || period === "晚上" || period === "今晚" || period === "明晚") && h >= 1 && h <= 11) h += 12;
+        else if (period === "中午" && h >= 1 && h <= 6) h += 12;
+        return { hour: h, minute: min, period, raw: cm[0].trim() };
+      }
+    }
+    return null;
+  };
+
+  if (targetDate) {
+    const afterSnippet = text.slice(dateMatchEnd, dateMatchEnd + 16);
+    const tInfo = extractTime(afterSnippet, false);
+    if (tInfo) {
+      hour = tInfo.hour;
+      minute = tInfo.minute;
+      matchedTimeStr = tInfo.raw;
+    }
+  } else {
+    const tInfo = extractTime(text, true);
+    if (tInfo) {
+      const d = new Date(todayStart.getTime());
+      if (tInfo.period === "明晚") d.setDate(d.getDate() + 1);
+      targetDate = d;
+      hour = tInfo.hour;
+      minute = tInfo.minute;
+      matchedTimeStr = tInfo.raw;
+    }
+  }
+
+  if (!targetDate) return null;
+
+  if (hour === null) {
+    const isToday = targetDate.getTime() === todayStart.getTime();
+    if (isToday) {
+      hour = baseNow.getHours() >= 18 ? 23 : 18;
+      minute = baseNow.getHours() >= 18 ? 59 : 0;
+    } else {
+      hour = 9;
+      minute = 0;
+    }
+  }
+
+  const finalDate = new Date(
+    targetDate.getFullYear(),
+    targetDate.getMonth(),
+    targetDate.getDate(),
+    hour,
+    minute,
+    0,
+    0
+  );
+  if (Number.isNaN(finalDate.getTime())) return null;
+  const iso = finalDate.toISOString();
+  const label = formatTodoSheetDueChip(iso) || todoDateLabel(iso);
+  return {
+    iso,
+    label,
+    matchedText: [matchedDateStr, matchedTimeStr].filter(Boolean).join(" ").trim()
+  };
+}
+
+function getDerivedLinksForNote(noteId) {
+  if (!noteId) return { todos: [], docs: [] };
+  const todos = [];
+  const docs = [];
+  for (const item of entries) {
+    if (!item || item.data?.fromNoteId !== noteId || item.data?.trashedAt || item.data?.deletedAt != null) continue;
+    if (item.kind === "todos" && item.data?.entityType === "task") {
+      todos.push(item);
+    } else if (item.kind === "knowledge" && item.data?.entityType !== "kb_group" && item.data?.entityType !== "kb") {
+      docs.push(item);
+    }
+  }
+  const byNewest = (a, b) => new Date(b.updatedAt || b.createdAt || 0) - new Date(a.updatedAt || a.createdAt || 0);
+  todos.sort(byNewest);
+  docs.sort(byNewest);
+  return { todos, docs };
+}
+
+function getNoteSourceMeta(noteId) {
+  if (!noteId) return { state: "deleted", note: null, preview: "", timeLabel: "" };
+  const note = entries.find((item) => item.id === noteId && item.kind === "notes");
+  if (!note) return { state: "deleted", note: null, preview: "", timeLabel: "" };
+  const plain = notePlainText(note.content, note.data?.richText).replace(/\s+/g, " ").trim();
+  const created = note.createdAt || note.updatedAt;
+  const d = new Date(created);
+  const timeLabel = !Number.isNaN(d.getTime())
+    ? `${d.getMonth() + 1}月${d.getDate()}日 ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`
+    : "";
+  return {
+    state: note.data?.trashedAt ? "trashed" : "active",
+    note,
+    preview: plain ? (plain.length > 48 ? `${plain.slice(0, 48)}…` : plain) : (note.title || ""),
+    timeLabel
+  };
+}
+
+function renderNoteModalDerivedLinks(noteId) {
+  const field = document.querySelector("#note-derived-links-field");
+  const listEl = document.querySelector("#note-derived-links-list");
+  const toTodoBtn = document.querySelector("#note-to-todo-button");
+  const toKbBtn = document.querySelector("#note-to-knowledge-button");
+  if (!noteId) {
+    if (field) field.hidden = true;
+    if (listEl) listEl.innerHTML = "";
+    if (toTodoBtn) toTodoBtn.textContent = "转为待办";
+    if (toKbBtn) toKbBtn.textContent = "转为知识库";
+    return;
+  }
+  const { todos, docs } = getDerivedLinksForNote(noteId);
+  if (toTodoBtn) toTodoBtn.textContent = todos.length ? `转为待办 · ${todos.length}` : "转为待办";
+  if (toKbBtn) toKbBtn.textContent = docs.length ? `转为知识库 · ${docs.length}` : "转为知识库";
+  if (!field || !listEl) return;
+  if (!todos.length && !docs.length) {
+    field.hidden = true;
+    listEl.innerHTML = "";
+    return;
+  }
+  const pills = [
+    ...todos.map((task) => {
+      const done = task.data?.status === "completed";
+      const label = (task.title || "无标题待办").slice(0, 26);
+      return `<button type="button" class="note-derived-pill is-todo${done ? " is-done" : ""}" data-jump-derived-todo="${esc(task.id)}" title="${esc(task.title || "")}"><span class="note-derived-pill-ico" aria-hidden="true">${done ? "☑" : "☐"}</span><span class="note-derived-pill-type">待办</span><span class="note-derived-pill-name">${esc(label)}</span></button>`;
+    }),
+    ...docs.map((doc) => {
+      const rootKbId = getKnowledgeRootId(doc.id);
+      const rootKb = rootKbId ? entries.find((item) => item.id === rootKbId) : null;
+      const scope = rootKb ? (rootKb.title || "知识库") : "待归档";
+      const label = (doc.title || "无标题页面").slice(0, 22);
+      return `<button type="button" class="note-derived-pill is-kb" data-jump-derived-doc="${esc(doc.id)}" title="${esc(doc.title || "")}（${esc(scope)}）"><span class="note-derived-pill-ico" aria-hidden="true">${esc(doc.data?.emoji || "📄")}</span><span class="note-derived-pill-type">${esc(scope)}</span><span class="note-derived-pill-name">${esc(label)}</span></button>`;
+    })
+  ];
+  listEl.innerHTML = pills.join("");
+  field.hidden = false;
+}
+
+document.querySelector("#note-derived-links-list")?.addEventListener("click", async (event) => {
+  const todoBtn = event.target.closest("[data-jump-derived-todo]");
+  if (todoBtn) {
+    const todoId = todoBtn.dataset.jumpDerivedTodo;
+    const noteId = form.elements.id.value;
+    if (noteId) await flushActiveModalNoteEdits(noteId);
+    activeModalNoteState = null;
+    dismissEntryModal("jump");
+    jumpToTodoById(todoId);
+    return;
+  }
+  const docBtn = event.target.closest("[data-jump-derived-doc]");
+  if (docBtn) {
+    const docId = docBtn.dataset.jumpDerivedDoc;
+    const noteId = form.elements.id.value;
+    if (noteId) await flushActiveModalNoteEdits(noteId);
+    activeModalNoteState = null;
+    dismissEntryModal("jump");
+    setView("knowledge");
+    openKnowledgePage(docId);
+  }
+});
+
+let noteSourcePreviewId = "";
+let jumpCardHighlightTimer = null;
+
+function openNoteSourcePreview(noteId) {
+  if (!noteId) return;
+  const meta = getNoteSourceMeta(noteId);
+  if (meta.state === "deleted" || !meta.note) {
+    showToast("原小记已删除");
+    return;
+  }
+  const note = meta.note;
+  noteSourcePreviewId = note.id;
+  const metaEl = document.querySelector("#note-source-preview-meta");
+  const bannerEl = document.querySelector("#note-source-preview-banner");
+  const bodyEl = document.querySelector("#note-source-preview-body");
+  const relatedEl = document.querySelector("#note-source-preview-related");
+  const jumpBtn = document.querySelector("#note-source-preview-jump-btn");
+  const tagsPart = (note.tags || []).length ? ` · ${(note.tags || []).map((t) => `#${t}`).join(" ")}` : "";
+  if (metaEl) metaEl.textContent = `${formatFullDate(note.createdAt || note.updatedAt)}${tagsPart}`;
+  if (bannerEl) {
+    if (meta.state === "trashed") {
+      bannerEl.textContent = "该小记目前在回收箱中，可点击下方按钮恢复并查看。";
+      bannerEl.hidden = false;
+    } else {
+      bannerEl.textContent = "";
+      bannerEl.hidden = true;
+    }
+  }
+  if (bodyEl) bodyEl.innerHTML = noteDisplayHtml(note) || esc(note.title || "（无内容）");
+  if (relatedEl) {
+    const { todos, docs } = getDerivedLinksForNote(note.id);
+    if (todos.length + docs.length > 1) {
+      const parts = [];
+      if (todos.length) parts.push(`${todos.length} 条待办`);
+      if (docs.length) parts.push(`${docs.length} 篇知识文档`);
+      relatedEl.textContent = `此小记共关联 ${parts.join(" · ")}`;
+      relatedEl.hidden = false;
+    } else {
+      relatedEl.textContent = "";
+      relatedEl.hidden = true;
+    }
+  }
+  if (jumpBtn) {
+    jumpBtn.textContent = meta.state === "trashed" ? "恢复并跳转 ↗" : "跳转到小记 ↗";
+  }
+  const modal = document.getElementById("note-source-preview-modal");
+  if (!modal) return;
+  OverlayStore.pushModal({
+    id: "note-source-preview-modal",
+    type: "dialog",
+    level: "L3",
+    el: modal,
+    backdrop: true,
+    closeOnBackdrop: true,
+    backdropClass: "is-sheet-backdrop",
+    exitDurationMs: 200,
+    backdropExitMs: 180
+  });
+}
+
+function pulseElementHighlight(el) {
+  if (!el) return;
+  document.querySelectorAll(".is-jump-highlight").forEach((node) => node.classList.remove("is-jump-highlight"));
+  void el.offsetWidth;
+  el.classList.add("is-jump-highlight");
+  if (jumpCardHighlightTimer) clearTimeout(jumpCardHighlightTimer);
+  jumpCardHighlightTimer = setTimeout(() => {
+    el.classList.remove("is-jump-highlight");
+    jumpCardHighlightTimer = null;
+  }, 650);
+}
+
+function jumpToNoteById(noteId) {
+  if (!noteId) return;
+  const note = entries.find((item) => item.id === noteId && item.kind === "notes" && !item.data?.trashedAt);
+  if (!note) {
+    showToast("原小记已不存在");
+    return;
+  }
+  if (searchQuery) {
+    searchQuery = "";
+    const globalSearchInput = document.querySelector("#global-search");
+    if (globalSearchInput) globalSearchInput.value = "";
+  }
+  if (activeNoteTagFilter && !(note.tags || []).includes(activeNoteTagFilter)) {
+    activeNoteTagFilter = "";
+  }
+  setView("notes");
+  requestAnimationFrame(() => {
+    const cardEl = document.querySelector(`.note-card[data-note-card="${CSS.escape(noteId)}"]`);
+    if (cardEl) {
+      cardEl.scrollIntoView({ behavior: "smooth", block: "center" });
+      setTimeout(() => pulseElementHighlight(cardEl), 220);
+    }
+  });
+}
+
+function jumpToTodoById(todoId) {
+  if (!todoId) return;
+  const task = entries.find((item) => item.id === todoId && item.kind === "todos" && item.data?.entityType === "task" && !item.data?.trashedAt);
+  if (!task) {
+    showToast("该待办已不存在");
+    return;
+  }
+  if (searchQuery) {
+    searchQuery = "";
+    const globalSearchInput = document.querySelector("#global-search");
+    if (globalSearchInput) globalSearchInput.value = "";
+  }
+  const isCompleted = task.data?.status === "completed";
+  if ((isCompleted && todoStatusFilter === "pending") || (!isCompleted && todoStatusFilter === "completed")) {
+    todoStatusFilter = "all";
+    persistTodoStatusFilter("all");
+  }
+  if (todoTagFilterId && !todoTaskTagIds(task).includes(todoTagFilterId)) {
+    todoTagFilterId = "";
+    pendingStoredTodoTagFilterId = "";
+    persistTodoTagFilter("");
+  }
+  if (todoMode !== "list") {
+    todoMode = "list";
+    persistTodoMode("list");
+  }
+  setView("todos");
+  requestAnimationFrame(() => {
+    const taskEl = document.querySelector(`.todo-task[data-todo-task-id="${CSS.escape(todoId)}"]`);
+    if (taskEl) {
+      taskEl.scrollIntoView({ behavior: "smooth", block: "center" });
+      setTimeout(() => pulseElementHighlight(taskEl), 220);
+    }
+  });
+}
+
+document.querySelector("#note-source-preview-copy-btn")?.addEventListener("click", async () => {
+  const note = entries.find((item) => item.id === noteSourcePreviewId && item.kind === "notes");
+  if (!note) return;
+  const ok = await copyNoteFullText(note);
+  showToast(ok ? "原文已复制" : "复制失败，请手动复制");
+});
+
+document.querySelector("#note-source-preview-jump-btn")?.addEventListener("click", async () => {
+  const targetId = noteSourcePreviewId;
+  if (!targetId) return;
+  const note = entries.find((item) => item.id === targetId && item.kind === "notes");
+  if (!note) {
+    OverlayStore.popModal("note-source-preview-modal", "jump");
+    showToast("原小记已删除");
+    return;
+  }
+  OverlayStore.popModal("note-source-preview-modal", "jump");
+  if (!document.getElementById("todo-modal")?.hidden) {
+    closeModal("todo-modal");
+  }
+  if (note.data?.trashedAt) {
+    await restoreTrashedNotes([targetId]);
+  }
+  jumpToNoteById(targetId);
+});
+
+function getNoteToKbTargetGroups(entry) {
+  const activeBases = entries
+    .filter((item) => item.kind === "knowledge" && item.data?.entityType === "kb" && !item.data?.trashedAt && item.data?.deletedAt == null)
+    .sort((a, b) => {
+      const pinDiff = Number(Boolean(b.data?.isPinned ?? b.data?.pinned)) - Number(Boolean(a.data?.isPinned ?? a.data?.pinned));
+      if (pinDiff) return pinDiff;
+      return new Date(b.data?.updatedAt || b.updatedAt || 0) - new Date(a.data?.updatedAt || a.updatedAt || 0);
+    });
+  const baseById = new Map(activeBases.map((kb) => [kb.id, kb]));
+  const rawLastId = localStorage.getItem(NOTE_TO_KB_LAST_TARGET_KEY) || "";
+  const lastTargetKb = rawLastId && baseById.has(rawLastId) ? baseById.get(rawLastId) : null;
+
+  const customTags = (entry?.tags || []).filter((t) => t && !DEFAULT_NOTE_TAGS.includes(t));
+  const customTagLowers = customTags.map((t) => t.toLowerCase());
+  const plain = notePlainText(entry?.content, entry?.data?.richText).toLowerCase();
+
+  const kbDocCount = new Map();
+  const kbDocTagSet = new Map();
+  const kbDocTextSample = new Map();
+  const kbTagHistoryScore = new Map();
+
+  for (const item of entries) {
+    if (item.kind !== "knowledge" || item.data?.entityType === "kb" || item.data?.entityType === "kb_group") continue;
+    if (item.data?.trashedAt || item.data?.deletedAt != null) continue;
+    const rootId = getKnowledgeRootId(item.id);
+    if (!rootId || !baseById.has(rootId)) continue;
+    kbDocCount.set(rootId, (kbDocCount.get(rootId) || 0) + 1);
+    if (!kbDocTagSet.has(rootId)) kbDocTagSet.set(rootId, new Set());
+    const tSet = kbDocTagSet.get(rootId);
+    (item.tags || []).forEach((t) => { if (t) tSet.add(String(t).toLowerCase()); });
+    const titleLow = String(item.title || "").toLowerCase();
+    if (titleLow) kbDocTextSample.set(rootId, `${kbDocTextSample.get(rootId) || ""} ${titleLow}`);
+    if (item.data?.fromNoteId && customTagLowers.length) {
+      const hasOverlapTag = (item.tags || []).some((t) => customTagLowers.includes(String(t).toLowerCase()));
+      if (hasOverlapTag) kbTagHistoryScore.set(rootId, (kbTagHistoryScore.get(rootId) || 0) + 4);
+    }
+  }
+
+  const latinTokens = [...new Set((plain.match(/[a-z0-9][a-z0-9_-]{1,24}/g) || []))].slice(0, 12);
+  const extractCnBigrams = (str) => {
+    const out = new Set();
+    const stop = new Set(["的是", "一个", "可以", "没有", "这个", "那个", "我们", "你们", "他们", "自己", "因为", "所以", "如果", "但是", "还是", "或者", "已经", "今天", "明天", "昨天", "现在", "时候", "觉得", "希望", "需要", "进行", "相关", "内容", "记录", "知识"]);
+    const runs = String(str || "").match(/[\u4e00-\u9fff]{2,}/g) || [];
+    for (const run of runs) {
+      for (let i = 0; i < run.length - 1; i += 1) {
+        const bg = run.slice(i, i + 2);
+        if (!stop.has(bg)) out.add(bg);
+      }
+    }
+    return out;
+  };
+  const noteCnBigrams = extractCnBigrams(plain);
+
+  const scored = activeBases.map((kb) => {
+    let score = kbTagHistoryScore.get(kb.id) || 0;
+    const kbTitleLow = String(kb.title || "").trim().toLowerCase();
+    const kbDescLow = String(kb.data?.description || "").trim().toLowerCase();
+    const kbTags = kbDocTagSet.get(kb.id) || new Set();
+    const kbTitlesJoined = kbDocTextSample.get(kb.id) || "";
+
+    for (const tagLow of customTagLowers) {
+      if (kbTitleLow.includes(tagLow) || tagLow.includes(kbTitleLow)) score += 6;
+      if (kbDescLow && kbDescLow.includes(tagLow)) score += 4;
+      if (kbTags.has(tagLow)) score += 5;
+      if (kbTitlesJoined.includes(tagLow)) score += 2;
+    }
+    if (kbTitleLow.length >= 2 && plain.includes(kbTitleLow)) score += 5;
+    for (const token of latinTokens) {
+      if (kbTitleLow.includes(token)) score += 4;
+      else if (kbDescLow.includes(token) || kbTags.has(token)) score += 2;
+      else if (kbTitlesJoined.includes(token)) score += 1;
+    }
+    if (noteCnBigrams.size) {
+      let titleHits = 0;
+      for (const bg of extractCnBigrams(kbTitleLow)) {
+        if (noteCnBigrams.has(bg)) titleHits += 1;
+      }
+      let descHits = 0;
+      for (const bg of extractCnBigrams(kbDescLow)) {
+        if (noteCnBigrams.has(bg)) descHits += 1;
+      }
+      score += Math.min(titleHits, 3) * 3 + Math.min(descHits, 3) * 2;
+    }
+    return { kb, score, docCount: kbDocCount.get(kb.id) || 0 };
+  });
+
+  const recommendedIds = new Set(
+    scored
+      .filter((item) => item.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 2)
+      .map((item) => item.kb.id)
+  );
+
+  const quickItems = [];
+  const usedIds = new Set();
+  if (lastTargetKb) {
+    quickItems.push({
+      kb: lastTargetKb,
+      badge: recommendedIds.has(lastTargetKb.id) ? "上次 · 相关" : "上次选择",
+      docCount: kbDocCount.get(lastTargetKb.id) || 0
+    });
+    usedIds.add(lastTargetKb.id);
+  }
+  for (const item of scored) {
+    if (recommendedIds.has(item.kb.id) && !usedIds.has(item.kb.id)) {
+      quickItems.push({ kb: item.kb, badge: "相关推荐", docCount: item.docCount });
+      usedIds.add(item.kb.id);
+    }
+  }
+  const otherItems = scored
+    .filter((item) => !usedIds.has(item.kb.id))
+    .map((item) => ({ kb: item.kb, badge: "", docCount: item.docCount }));
+
+  return { quickItems, otherItems };
 }
 
 let pendingNoteAction = null;
@@ -7145,9 +7760,191 @@ function syncNoteActionDefaultButton() {
   const isDefaultOn = localStorage.getItem(NOTE_DELETE_AFTER_CONVERT_KEY) === "true";
   const btn = document.querySelector("#note-action-default-toggle");
   if (!btn) return;
-  btn.textContent = isDefaultOn ? "默认：删除" : "默认：不删除";
+  btn.textContent = isDefaultOn ? "默认：删除原小记" : "默认：保留原小记";
   btn.classList.toggle("is-on", isDefaultOn);
 }
+
+function renderNoteActionConversionUi() {
+  const current = pendingNoteAction;
+  const dupBanner = document.querySelector("#note-action-dup-banner");
+  const optionsEl = document.querySelector("#note-action-options");
+  const descEl = document.querySelector("#note-action-desc");
+  if (!current || !optionsEl || !dupBanner) return;
+
+  const entry = entries.find((item) => item.id === current.id);
+  if (!entry) return;
+
+  if (current.action === "to-todo") {
+    const opts = current.options;
+    const parsedTodo = parseNoteForTodo(entry, { splitPlainLines: opts.splitPlainLines });
+    const subCount = parsedTodo?.subtasks?.length || 0;
+    const shortTitle = parsedTodo?.title ? (parsedTodo.title.length > 26 ? `${parsedTodo.title.slice(0, 26)}…` : parsedTodo.title) : "";
+    const noteLen = parsedTodo?.original?.length || 0;
+    if (descEl) {
+      descEl.textContent = subCount
+        ? `将生成 1 条总待办及 ${subCount} 条子待办，并自动关联来源小记。`
+        : "将生成 1 条待办并自动关联来源小记，原始小记可随时回看。";
+    }
+
+    const existingTodos = getDerivedLinksForNote(entry.id).todos;
+    if (existingTodos.length) {
+      const latest = existingTodos[0];
+      const latestName = (latest.title || "待办").slice(0, 18);
+      dupBanner.innerHTML = `<span>已关联 ${existingTodos.length} 条待办（最近：「${esc(latestName)}」）</span><button type="button" class="note-action-dup-link" data-na-jump-todo="${esc(latest.id)}">直接查看 ↗</button>`;
+      dupBanner.hidden = false;
+    } else {
+      dupBanner.innerHTML = "";
+      dupBanner.hidden = true;
+    }
+
+    const tagsHtml = opts.candidateTags.length
+      ? `<div class="na-opt-row">
+          <span class="na-opt-label">继承标签</span>
+          <div class="na-opt-pills">
+            ${opts.candidateTags.map((tag) => {
+              const active = opts.selectedTags.includes(tag);
+              return `<button type="button" class="na-pill${active ? " is-active" : ""}" data-na-toggle-tag="${esc(tag)}" aria-pressed="${active}"># ${esc(tag)}${active ? " ✓" : ""}</button>`;
+            }).join("")}
+          </div>
+        </div>`
+      : "";
+
+    const dateHtml = opts.detectedDate
+      ? `<div class="na-opt-row">
+          <span class="na-opt-label">识别到时间</span>
+          <div class="na-opt-pills">
+            ${opts.useDetectedDate
+              ? `<span class="na-pill is-active is-date"><span>📅 ${esc(opts.detectedDate.label)}</span><button type="button" class="na-pill-clear" data-na-clear-date aria-label="取消识别的时间">×</button></span>`
+              : `<button type="button" class="na-pill is-muted" data-na-restore-date>已取消 · 点击恢复（${esc(opts.detectedDate.label)}）</button>`}
+          </div>
+        </div>`
+      : "";
+
+    const splitHtml = parsedTodo?.canSplitLines
+      ? `<label class="na-opt-row is-toggle-row">
+          <span class="na-opt-label">按行拆分为 ${parsedTodo.splitSubCount} 条子待办</span>
+          <input type="checkbox" class="na-switch-input" data-na-split-toggle${opts.splitPlainLines ? " checked" : ""} />
+          <span class="na-switch-track" aria-hidden="true"></span>
+        </label>`
+      : "";
+
+    const previewNoteSummary = subCount
+      ? `子待办：${subCount} 条${noteLen ? ` · 备注保留完整原文（${noteLen} 字）` : ""}`
+      : (noteLen ? `备注：保留完整原文（${noteLen} 字）` : "备注：无（单行直接作标题）");
+
+    optionsEl.innerHTML = `<div class="na-preview-box">
+        <div class="na-preview-line"><strong>标题：</strong><span>${esc(shortTitle || "（空）")}</span></div>
+        <div class="na-preview-sub">${esc(previewNoteSummary)}</div>
+      </div>
+      ${(tagsHtml || dateHtml || splitHtml) ? `<div class="na-opt-card">${tagsHtml}${dateHtml}${splitHtml}</div>` : ""}`;
+    optionsEl.hidden = false;
+  } else if (current.action === "to-knowledge") {
+    const opts = current.options;
+    if (descEl) descEl.textContent = "默认先存入知识库大厅「待归档」，也可直接选入已有知识库。";
+    const existingDocs = getDerivedLinksForNote(entry.id).docs;
+    if (existingDocs.length) {
+      const latest = existingDocs[0];
+      const latestName = (latest.title || "文档").slice(0, 18);
+      dupBanner.innerHTML = `<span>已转为 ${existingDocs.length} 篇知识文档（最近：「${esc(latestName)}」）</span><button type="button" class="note-action-dup-link" data-na-jump-doc="${esc(latest.id)}">直接打开 ↗</button>`;
+      dupBanner.hidden = false;
+    } else {
+      dupBanner.innerHTML = "";
+      dupBanner.hidden = true;
+    }
+
+    const { quickItems, otherItems } = getNoteToKbTargetGroups(entry);
+    const renderKbOption = (kb, badge, docCount) => {
+      const selected = opts.targetKbId === kb.id;
+      const emoji = kb.data?.emoji || "▤";
+      return `<button type="button" class="na-kb-option${selected ? " is-selected" : ""}" data-na-kb-target="${esc(kb.id)}" aria-pressed="${selected}">
+        <span class="na-kb-opt-main">
+          <span class="na-kb-opt-ico" aria-hidden="true">${esc(emoji)}</span>
+          <span class="na-kb-opt-name">${esc(kb.title || "未命名知识库")}</span>
+          ${badge ? `<span class="na-kb-opt-badge">${esc(badge)}</span>` : ""}
+        </span>
+        <span class="na-kb-opt-meta">${docCount} 篇${selected ? " ✓" : ""}</span>
+      </button>`;
+    };
+    const isUnfiledSelected = !opts.targetKbId;
+    optionsEl.innerHTML = `<div class="na-kb-picker">
+      <div class="na-kb-picker-title">归档位置</div>
+      <div class="na-kb-list">
+        <button type="button" class="na-kb-option is-unfiled${isUnfiledSelected ? " is-selected" : ""}" data-na-kb-target="" aria-pressed="${isUnfiledSelected}">
+          <span class="na-kb-opt-main">
+            <span class="na-kb-opt-ico" aria-hidden="true">📥</span>
+            <span class="na-kb-opt-texts">
+              <span class="na-kb-opt-name">待归档</span>
+              <small>暂存到知识库大厅，稍后整理</small>
+            </span>
+          </span>
+          <span class="na-kb-opt-meta">${isUnfiledSelected ? "默认 ✓" : ""}</span>
+        </button>
+        ${quickItems.length ? `<div class="na-kb-group-label">快捷推荐</div>${quickItems.map((item) => renderKbOption(item.kb, item.badge, item.docCount)).join("")}` : ""}
+        ${otherItems.length ? `<div class="na-kb-group-label">${quickItems.length ? "全部知识库" : "已有知识库"}</div>${otherItems.map((item) => renderKbOption(item.kb, "", item.docCount)).join("")}` : ""}
+      </div>
+    </div>`;
+    optionsEl.hidden = false;
+  } else {
+    dupBanner.innerHTML = "";
+    dupBanner.hidden = true;
+    optionsEl.innerHTML = "";
+    optionsEl.hidden = true;
+  }
+}
+
+document.querySelector("#note-action-dup-banner")?.addEventListener("click", (event) => {
+  const todoBtn = event.target.closest("[data-na-jump-todo]");
+  if (todoBtn) {
+    pendingNoteAction = null;
+    closeModal("note-action-modal");
+    jumpToTodoById(todoBtn.dataset.naJumpTodo || "");
+    return;
+  }
+  const docBtn = event.target.closest("[data-na-jump-doc]");
+  if (docBtn) {
+    pendingNoteAction = null;
+    closeModal("note-action-modal");
+    setView("knowledge");
+    openKnowledgePage(docBtn.dataset.naJumpDoc || "");
+  }
+});
+
+document.querySelector("#note-action-options")?.addEventListener("click", (event) => {
+  if (!pendingNoteAction) return;
+  const tagBtn = event.target.closest("[data-na-toggle-tag]");
+  if (tagBtn && pendingNoteAction.action === "to-todo") {
+    const tag = tagBtn.dataset.naToggleTag;
+    const list = pendingNoteAction.options.selectedTags;
+    const idx = list.indexOf(tag);
+    if (idx >= 0) list.splice(idx, 1);
+    else list.push(tag);
+    renderNoteActionConversionUi();
+    return;
+  }
+  if (event.target.closest("[data-na-clear-date]") && pendingNoteAction.action === "to-todo") {
+    pendingNoteAction.options.useDetectedDate = false;
+    renderNoteActionConversionUi();
+    return;
+  }
+  if (event.target.closest("[data-na-restore-date]") && pendingNoteAction.action === "to-todo") {
+    pendingNoteAction.options.useDetectedDate = true;
+    renderNoteActionConversionUi();
+    return;
+  }
+  const kbBtn = event.target.closest("[data-na-kb-target]");
+  if (kbBtn && pendingNoteAction.action === "to-knowledge") {
+    pendingNoteAction.options.targetKbId = kbBtn.dataset.naKbTarget || "";
+    renderNoteActionConversionUi();
+  }
+});
+
+document.querySelector("#note-action-options")?.addEventListener("change", (event) => {
+  if (!pendingNoteAction || pendingNoteAction.action !== "to-todo") return;
+  if (event.target.matches("[data-na-split-toggle]")) {
+    pendingNoteAction.options.splitPlainLines = Boolean(event.target.checked);
+    renderNoteActionConversionUi();
+  }
+});
 
 async function openNoteActionModal(action, id) {
   await flushActiveModalNoteEdits(id);
@@ -7157,7 +7954,22 @@ async function openNoteActionModal(action, id) {
     activeModalNoteState = null;
     dismissEntryModal("action");
   }
-  pendingNoteAction = { action, id };
+  const plainText = notePlainText(entry.content, entry.data?.richText);
+  const candidateTags = (entry.tags || []).filter((tag) => tag && !DEFAULT_NOTE_TAGS.includes(tag));
+  const detectedDate = action === "to-todo" ? detectNoteDateSuggestion(plainText) : null;
+  pendingNoteAction = {
+    action,
+    id,
+    options: {
+      splitPlainLines: false,
+      candidateTags,
+      selectedTags: [...candidateTags],
+      detectedDate,
+      useDetectedDate: Boolean(detectedDate),
+      targetKbId: ""
+    }
+  };
+
   const eyebrowEl = document.querySelector("#note-action-eyebrow");
   const titleEl = document.querySelector("#note-action-title");
   const descEl = document.querySelector("#note-action-desc");
@@ -7171,23 +7983,17 @@ async function openNoteActionModal(action, id) {
   const actionModal = document.querySelector("#note-action-modal");
   const isNoteDeleteCard = action !== "to-todo" && action !== "to-knowledge" && entry.kind === "notes";
   actionModal?.classList.toggle("is-note-delete-card", isNoteDeleteCard);
+  actionModal?.classList.toggle("is-note-convert-modal", action === "to-todo" || action === "to-knowledge");
 
   if (action === "to-todo") {
-    const parsedTodo = parseNoteForTodo(entry);
-    const subCount = parsedTodo?.subtasks?.length || 0;
-    const shortTitle = parsedTodo?.title ? (parsedTodo.title.length > 20 ? `${parsedTodo.title.slice(0, 20)}…` : parsedTodo.title) : "";
     eyebrowEl.textContent = "小记转化";
     titleEl.textContent = "转为待办";
-    descEl.textContent = subCount
-      ? `将把第一行「${shortTitle}」设为总待办标题，并将 ${subCount} 行拆分为子待办。`
-      : "将把这条小记转为 1 条待办。";
     deleteWrap.hidden = false;
     confirmBtn.textContent = "确认转为待办";
     confirmBtn.className = "button primary";
   } else if (action === "to-knowledge") {
     eyebrowEl.textContent = "小记转化";
     titleEl.textContent = "转为知识库";
-    descEl.textContent = "将把这条小记的正文与标签保存到知识库。";
     deleteWrap.hidden = false;
     confirmBtn.textContent = "确认转为知识库";
     confirmBtn.className = "button primary";
@@ -7201,6 +8007,7 @@ async function openNoteActionModal(action, id) {
     confirmBtn.textContent = entry.kind === "notes" ? "移入回收箱" : "确认删除";
     confirmBtn.className = "button danger";
   }
+  renderNoteActionConversionUi();
   showModal("note-action-modal");
 }
 
@@ -7209,33 +8016,43 @@ document.querySelector("#note-action-default-toggle").addEventListener("click", 
   localStorage.setItem(NOTE_DELETE_AFTER_CONVERT_KEY, String(nextDefault));
   document.querySelector("#note-action-delete-original").checked = nextDefault;
   syncNoteActionDefaultButton();
-  showToast(nextDefault ? "已设为默认删除原小记" : "已设为默认不删除原小记");
+  showToast(nextDefault ? "已设为默认删除原小记" : "已设为默认保留原小记");
 });
 
 document.querySelector("#note-action-confirm").addEventListener("click", async () => {
   const current = pendingNoteAction;
   if (!current) return;
   const deleteOriginal = Boolean(document.querySelector("#note-action-delete-original").checked);
+  const opts = current.options || {};
   pendingNoteAction = null;
   closeModal("note-action-modal");
   if (current.action === "delete") {
     await deleteEntryById(current.id, { skipConfirm: true });
   } else if (current.action === "to-todo") {
-    await convertNoteToTodo(current.id, { deleteOriginal });
+    await convertNoteToTodo(current.id, {
+      deleteOriginal,
+      splitPlainLines: Boolean(opts.splitPlainLines),
+      inheritTags: Array.isArray(opts.selectedTags) ? opts.selectedTags : [],
+      dueStart: opts.useDetectedDate && opts.detectedDate?.iso ? opts.detectedDate.iso : ""
+    });
   } else if (current.action === "to-knowledge") {
-    await convertNoteToKnowledge(current.id, { deleteOriginal });
+    await convertNoteToKnowledge(current.id, {
+      deleteOriginal,
+      targetKbId: opts.targetKbId || ""
+    });
   }
 });
 
 /**
  * 将小记转为待办：
- * - 单行纯文本 → 生成 1 条普通待办（无子待办）
- * - 多行纯文本 / 列表 / 待办清单勾选项 → 首行作标题，其余（或全部清单/列表项）逐行拆为子待办并保留勾选状态
+ * - 结构化列表 / 待办清单 → 自动拆为子待办并保留原勾选状态；
+ * - 普通多行纯文本 → 默认首行作标题、完整原文写入备注（可按需勾选 splitPlainLines）；
+ * - 自动继承自定义小记标签（过滤系统默认「随笔」「草稿」）并支持写入本地正则识别的日期时间。
  */
-async function convertNoteToTodo(id, { deleteOriginal = false } = {}) {
+async function convertNoteToTodo(id, { deleteOriginal = false, splitPlainLines = false, inheritTags = null, dueStart = "" } = {}) {
   const entry = entries.find((item) => item.id === id && item.kind === "notes");
   if (!entry) return;
-  const parsedTodo = parseNoteForTodo(entry);
+  const parsedTodo = parseNoteForTodo(entry, { splitPlainLines });
   if (!parsedTodo) { showToast("小记内容为空，无法转换"); return; }
   const now = new Date().toISOString();
   const title = parsedTodo.title;
@@ -7243,13 +8060,41 @@ async function convertNoteToTodo(id, { deleteOriginal = false } = {}) {
   const keepOriginal = contentText.length < parsedTodo.original.length;
   const subtasks = parsedTodo.subtasks;
 
+  const rawTagNames = Array.isArray(inheritTags)
+    ? inheritTags
+    : (entry.tags || []).filter((tag) => tag && !DEFAULT_NOTE_TAGS.includes(tag));
+  const resolvedTagIds = [];
+  const resolvedTagNames = [];
+  for (const rawName of rawTagNames) {
+    const clean = String(rawName || "").trim();
+    if (!clean || DEFAULT_NOTE_TAGS.includes(clean)) continue;
+    const { entry: tagEntry } = findOrCreateGlobalTodoTag(clean);
+    if (tagEntry && !resolvedTagIds.includes(tagEntry.id)) {
+      resolvedTagIds.push(tagEntry.id);
+      resolvedTagNames.push(tagEntry.title);
+    }
+  }
+
   const todoEntry = {
     id: crypto.randomUUID(),
     kind: "todos",
     title,
     content: contentText,
-    tags: [],
-    data: { entityType: "task", status: "pending", priority: 0, tagIds: [], tagId: "", completedAt: "", dueStart: "", dueEnd: "", remindAt: "", subtasks, fromNoteId: entry.id, listMigratedAt: now },
+    tags: resolvedTagNames,
+    data: {
+      entityType: "task",
+      status: "pending",
+      priority: 0,
+      tagIds: resolvedTagIds,
+      tagId: resolvedTagIds[0] || "",
+      completedAt: "",
+      dueStart: dueStart || "",
+      dueEnd: "",
+      remindAt: "",
+      subtasks,
+      fromNoteId: entry.id,
+      listMigratedAt: now
+    },
     createdAt: now,
     updatedAt: now
   };
@@ -7269,12 +8114,14 @@ async function convertNoteToTodo(id, { deleteOriginal = false } = {}) {
   }
   showToast(convertedLabel);
 }
-async function convertNoteToKnowledge(id, { deleteOriginal = false } = {}) {
+
+async function convertNoteToKnowledge(id, { deleteOriginal = false, targetKbId = "" } = {}) {
   const entry = entries.find((item) => item.id === id && item.kind === "notes");
   if (!entry) return;
   const plain = notePlainText(entry.content, entry.data?.richText).trim();
   if (!plain) { showToast("小记内容为空，无法转换"); return; }
   const now = new Date().toISOString();
+  const nowMs = Date.parse(now);
   const isRich = Boolean(entry.data?.richText || NOTE_RICH_TAG_PATTERN.test(entry.content || ""));
   const blocks = isRich
     ? htmlToKnowledgeBlocks(noteDisplayHtml(entry))
@@ -7285,20 +8132,52 @@ async function convertNoteToKnowledge(id, { deleteOriginal = false } = {}) {
         text: line,
         indent: 0
       }));
+
+  const targetKb = targetKbId
+    ? entries.find((item) => item.id === targetKbId && item.kind === "knowledge" && item.data?.entityType === "kb" && !item.data?.trashedAt && item.data?.deletedAt == null)
+    : null;
+  const effectiveParentId = targetKb ? targetKb.id : "";
+  const siblingCount = effectiveParentId
+    ? entries.filter((item) => item.kind === "knowledge" && item.data?.entityType !== "kb" && item.data?.entityType !== "kb_group" && !item.data?.trashedAt && item.data?.deletedAt == null && item.data?.parentId === effectiveParentId).length
+    : 0;
+
   const knowledgeEntry = {
     id: crypto.randomUUID(),
     kind: "knowledge",
     title: makeNoteTitle(entry.content, entry.createdAt || now),
     content: blocksToPlainText(blocks),
     tags: [...(entry.tags || [])],
-    data: { entityType: "doc", fromNoteId: entry.id, parentId: "", sortOrder: 0, emoji: "📝", font: "sans", deletedAt: null, deleteType: null, blocks },
+    data: {
+      entityType: "doc",
+      fromNoteId: entry.id,
+      parentId: effectiveParentId,
+      kbId: effectiveParentId,
+      sortOrder: siblingCount,
+      emoji: "📝",
+      font: "sans",
+      deletedAt: null,
+      deleteType: null,
+      blocks
+    },
     createdAt: now,
     updatedAt: now
   };
+  recordEntryMutation(knowledgeEntry.id);
+  if (cloud && session) markPendingSync(knowledgeEntry.id);
   entries.unshift(knowledgeEntry);
+
+  if (targetKb) {
+    targetKb.updatedAt = now;
+    targetKb.data = { ...(targetKb.data || {}), updatedAt: nowMs };
+    recordEntryMutation(targetKb.id);
+    if (cloud && session) markPendingSync(targetKb.id);
+    try { localStorage.setItem(NOTE_TO_KB_LAST_TARGET_KEY, targetKb.id); } catch {}
+  }
+
   const stored = persistLocal();
   render();
   const uploaded = await saveRemote(knowledgeEntry);
+  if (targetKb) void saveRemote(targetKb);
   if (!stored || !uploaded) {
     showToast("文档尚未完整保存，已保留原小记");
     return;
@@ -7306,7 +8185,7 @@ async function convertNoteToKnowledge(id, { deleteOriginal = false } = {}) {
   if (deleteOriginal && entries.find((item) => item.id === id) === entry) {
     await deleteEntryById(entry.id, { skipConfirm: true });
   }
-  showToast("已转为知识库条目");
+  showToast(targetKb ? `已存入「${targetKb.title || "知识库"}」` : "已转为知识库文档（暂存至「待归档」）");
 }
 function openNoteHistory(id) {
   const entry = entries.find((item) => item.id === id && item.kind === "notes");
@@ -8665,8 +9544,10 @@ async function syncCloudEntries({ silent = false, includeTags = false } = {}) {
     const todoTrashOpen = Boolean(!document.getElementById("todo-trash-modal")?.hidden);
     const todoTagOpen = Boolean(!document.getElementById("todo-tag-manager-modal")?.hidden);
     const todoQuickTyping = Boolean(document.activeElement?.closest?.("#todo-quick-form"));
+    const sourcePreviewOpen = Boolean(!document.getElementById("note-source-preview-modal")?.hidden);
+    const noteActionOpen = Boolean(!document.getElementById("note-action-modal")?.hidden);
     const todoBusy = todoAutoCompleteTimers.size > 0 || todoMultiSelect;
-    if ((JSON.stringify(entries) !== prevSnapshot || !silent) && !(silent && (kbTyping || noteModalOpen || inlineNoteTyping || todoModalOpen || todoTrashOpen || todoTagOpen || todoQuickTyping || todoBusy))) render();
+    if ((JSON.stringify(entries) !== prevSnapshot || !silent) && !(silent && (kbTyping || noteModalOpen || inlineNoteTyping || todoModalOpen || todoTrashOpen || todoTagOpen || todoQuickTyping || sourcePreviewOpen || noteActionOpen || todoBusy))) render();
     setSyncLabel("已同步");
     return true;
   })().finally(() => {
@@ -8989,7 +9870,9 @@ setKnowledgeContext({
   formatFullDate,
   showModal,
   closeModal,
-  setView
+  setView,
+  getNoteSourceMeta,
+  openNoteSourcePreview
 });
 
 const edgeHotzone = document.querySelector("#app-edge-hotzone");

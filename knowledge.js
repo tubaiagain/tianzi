@@ -18,7 +18,7 @@ import {
   compressFileToCoverImage,
   searchOnlineCovers
 } from "./kb-pickers.js?v=knowledge-notion-46";
-import { OverlayStore } from "./overlay-store.js?v=ime-smooth-1";
+import { OverlayStore } from "./overlay-store.js?v=stage1-links-1";
 import {
   CARD_STYLES,
   NOTE_CARD_TONES,
@@ -27,7 +27,7 @@ import {
   createWebLinkInfoCard,
   renderCardBlockMarkup,
   openCardEditorPopover
-} from "./kb-cards.js?v=integrity-1";
+} from "./kb-cards.js?v=stage1-links-1";
 import {
   ATOM_THEMES,
   ATOM_THEME_KEYS,
@@ -62,17 +62,19 @@ import {
   showLinkQuickBar,
   refreshLinkFloatingUi,
   bindLinkHoverScope
-} from "./link-rich.js?v=integrity-1";
+} from "./link-rich.js?v=stage1-links-1";
 
 const KB_SIDEBAR_WIDTH_KEY = "tianzi.kb-sidebar-width.v1";
 const KB_SIDEBAR_COLLAPSED_KEY = "tianzi.kb-sidebar-collapsed.v1";
 const KB_RECENT_KEY = "tianzi.kb-recent.v1";
 const KB_SPLIT_LAYOUT_KEY = "tianzi.kb-split-layout.v1";
 const KB_GROUP_COLLAPSED_KEY = "tianzi.kb-group-collapsed.v1";
+const KB_UNFILED_COLLAPSED_KEY = "tianzi.kb-unfiled-collapsed.v1";
 const KB_SORT_MODE_KEY = "tianzi.kb-sort-mode.v1";
 const KB_VIEW_MODE_KEY = "tianzi.kb-view-mode.v1";
 const KB_RECENT_MODE_KEY = "tianzi.kb-recent-mode.v1";
 const KB_ATOM_DEFAULT_THEME_KEY = "tianzi.kb-atom-theme.v1";
+const KB_UNFILED_ID = "__unfiled__";
 const KB_MIN_PANE_WIDTH = 300;
 const KB_MIN_PANE_HEIGHT = 180;
 const KB_SPLIT_RESIZER_SIZE = 6;
@@ -654,7 +656,7 @@ function setActivePane(paneId) {
     kbState.activePageId = pane.activeTabId;
     kbState.showHome = false;
   }
-  const nextRootKb = kbState.activePageId ? getRootKbId(kbState.activePageId) : null;
+  const nextRootKb = kbState.activePageId ? (getRootKbId(kbState.activePageId) || KB_UNFILED_ID) : null;
   const kbChanged = Boolean(kbState.activeKbId && nextRootKb && nextRootKb !== kbState.activeKbId);
   if (kbChanged) {
     kbState.activeKbId = nextRootKb;
@@ -1157,7 +1159,7 @@ function getOriginalKbInfo(doc) {
   return {
     kb: null,
     kbId: "",
-    kbName: "未归类知识库",
+    kbName: "待归档",
     isDeleted: false,
     isPurged: false
   };
@@ -1801,14 +1803,94 @@ export function createKnowledgeBase({ name, emoji = "📚", icon = null, groupId
 
 function getRootKbId(pageId) {
   let cur = findPage(pageId);
+  if (!cur || cur.data?.trashedAt || cur.data?.deletedAt != null) return null;
+  if (isKnowledgeBaseEntry(cur)) return cur.id;
   const seen = new Set();
   while (cur && cur.data?.parentId && !seen.has(cur.id)) {
     seen.add(cur.id);
     const parent = findPage(cur.data.parentId);
-    if (!parent || parent.data?.trashedAt) break;
+    if (!parent || parent.data?.trashedAt || parent.data?.deletedAt != null) break;
     cur = parent;
+    if (isKnowledgeBaseEntry(cur)) return cur.id;
   }
-  return cur?.id || null;
+  return null;
+}
+
+export function getKnowledgeRootId(pageId) {
+  return getRootKbId(pageId);
+}
+
+function unfiledRootDocs() {
+  return childrenOf("").sort(
+    (a, b) => toTimestampMs(b.data?.updatedAt ?? b.updatedAt, 0) - toTimestampMs(a.data?.updatedAt ?? a.updatedAt, 0)
+  );
+}
+
+function isUnfiledSectionCollapsed() {
+  return localStorage.getItem(KB_UNFILED_COLLAPSED_KEY) === "true";
+}
+
+function archiveDocToKnowledgeBase(docId, targetKbId) {
+  const doc = findPage(docId);
+  const targetKb = findPage(targetKbId);
+  if (!doc || !targetKb || !isKnowledgeBaseEntry(targetKb) || isKnowledgeTrashed(targetKb)) return false;
+  doc.data = {
+    ...(doc.data || {}),
+    parentId: targetKb.id,
+    kbId: targetKb.id,
+    sortOrder: childrenOf(targetKb.id).length
+  };
+  savePage(doc, { immediate: true });
+  kbState.collapsedNodes.delete(targetKb.id);
+  try { localStorage.setItem("tianzi.note-to-kb-target.v1", targetKb.id); } catch {}
+  if (kbState.activeKbId === KB_UNFILED_ID && kbState.activePageId === doc.id) {
+    kbState.activeKbId = targetKb.id;
+  }
+  kbCtx.render();
+  kbCtx.showToast(`已归档到「${targetKb.title || "知识库"}」`);
+  return true;
+}
+
+function openArchiveToKbPopover(docId, anchorEl) {
+  if (!docId || !anchorEl) return;
+  OverlayStore.togglePopover(`kb-archive-doc:${docId}`, () => {
+    const bases = knowledgeBases();
+    const menu = document.createElement("div");
+    menu.className = "kb-popover-menu kb-archive-popover";
+    menu.setAttribute("role", "menu");
+    if (bases.length) {
+      menu.innerHTML = `<div class="kb-menu-label">移入目标知识库</div>
+        <div class="kb-archive-popover-list">
+          ${bases.map((kb) => `<button type="button" class="kb-menu-item" data-kb-archive-pick="${esc(kb.id)}" role="menuitem">
+            <span class="kb-archive-pick-main">${renderPageIconHtml(kb, { size: 14, fallback: "▤", className: "kb-archive-pick-ico" })}<span>${esc(kb.title || "未命名知识库")}</span></span>
+          </button>`).join("")}
+        </div>`;
+    } else {
+      menu.innerHTML = `<div class="kb-menu-label">暂无知识库</div>
+        <button type="button" class="kb-menu-item" data-kb-archive-new-kb role="menuitem"><span>＋ 新建知识库</span></button>`;
+    }
+    menu.querySelectorAll("[data-kb-archive-pick]").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        OverlayStore.closePopover("select");
+        archiveDocToKnowledgeBase(docId, btn.dataset.kbArchivePick || "");
+      });
+    });
+    menu.querySelector("[data-kb-archive-new-kb]")?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      OverlayStore.closePopover("action");
+      openCreateKnowledgeBaseModal();
+    });
+    OverlayStore.openPopover({
+      id: `kb-archive-doc:${docId}`,
+      type: "kb-archive-doc",
+      el: menu,
+      anchorEl,
+      placement: "bottom-end",
+      offset: 6,
+      removeOnClose: true
+    });
+  });
 }
 
 function countKbDescendants(kbId) {
@@ -1839,8 +1921,9 @@ export async function createKnowledgePage({ parentId = "", title = "无标题页
     openCreateKnowledgeBaseModal();
     return null;
   }
-  const effectiveParentId = parentId || kbState.activeKbId || "";
-  if (!effectiveParentId) {
+  const inUnfiledMode = !parentId && kbState.activeKbId === KB_UNFILED_ID;
+  const effectiveParentId = parentId || (inUnfiledMode ? "" : (kbState.activeKbId || ""));
+  if (!effectiveParentId && !inUnfiledMode) {
     openCreateKnowledgeBaseModal();
     return null;
   }
@@ -1872,7 +1955,7 @@ export async function createKnowledgePage({ parentId = "", title = "无标题页
   kbCtx.getEntries().unshift(entry);
   if (effectiveParentId) kbState.collapsedNodes.delete(effectiveParentId);
   if (!kbState.activeKbId) {
-    kbState.activeKbId = getRootKbId(entry.id) || effectiveParentId;
+    kbState.activeKbId = getRootKbId(entry.id) || (effectiveParentId || KB_UNFILED_ID);
   }
   kbState.showHome = false;
   kbCtx.markPendingSync?.(entry.id);
@@ -1890,14 +1973,17 @@ export async function createKnowledgePage({ parentId = "", title = "无标题页
 }
 
 export function openKnowledgePage(id, options = {}) {
+  const page = findPage(id);
+  if (!page || isKnowledgeTrashed(page)) return;
   const rootKb = getRootKbId(id);
-  if (rootKb) kbState.activeKbId = rootKb;
+  kbState.activeKbId = rootKb || KB_UNFILED_ID;
   kbState.showHome = false;
   openPageInPane(id, options);
 }
 
 export function openKnowledgeTrash(options = {}) {
-  const scopedKb = options?.scopeKbId !== undefined ? String(options.scopeKbId || "") : String(kbState.activeKbId || "");
+  const defaultScope = kbState.activeKbId === KB_UNFILED_ID ? "" : String(kbState.activeKbId || "");
+  const scopedKb = options?.scopeKbId !== undefined ? String(options.scopeKbId || "") : defaultScope;
   kbState.trashScopeKbId = scopedKb;
   kbState.trashSearch = "";
   kbState.trashExpandedKbs.clear();
@@ -2248,7 +2334,12 @@ function renderTreeNodes(parentId = "", depth = 0) {
 }
 
 function renderFavoritesSection() {
-  const favs = knowledgePages().filter((p) => p.data?.favorite && (!kbState.activeKbId || getRootKbId(p.id) === kbState.activeKbId));
+  const favs = knowledgePages().filter((p) => {
+    if (!p.data?.favorite) return false;
+    if (!kbState.activeKbId) return true;
+    const rootId = getRootKbId(p.id);
+    return kbState.activeKbId === KB_UNFILED_ID ? !rootId : rootId === kbState.activeKbId;
+  });
   if (!favs.length) return "";
   return `<div class="kb-side-section">
     <button type="button" class="kb-side-heading" data-kb-toggle-favs><span>${kbState.favoritesOpen ? "▾" : "▸"} 库内收藏</span><small>${favs.length}</small></button>
@@ -2380,7 +2471,7 @@ function renderRecentByTime(recentEntries, nowMs) {
     <div class="kb-recent-list">${bucket.items.map(({ page, timeMs }) => {
       const rootKbId = getRootKbId(page.id);
       const rootKb = rootKbId ? findPage(rootKbId) : null;
-      const kbName = rootKb?.title || "未归类知识库";
+      const kbName = rootKb?.title || "待归档";
       return `<button type="button" class="kb-recent-item" data-kb-open="${esc(page.id)}">
         <div class="kb-recent-row-top">
           <span class="kb-recent-title">${renderRecentDocIcon(page)}<strong>${esc(page.title || "无标题页面")}</strong></span>
@@ -2423,7 +2514,7 @@ function renderRecentByKb(recentEntries, nowMs) {
               ${renderPageIconHtml(grp.kb, { size: 15, fallback: "▤", className: "kb-recent-kb-icon" })}
               <span class="kb-recent-kb-name">${esc(grp.kb.title || "未命名知识库")}</span>
             </button>`
-          : `<span class="kb-recent-kb-link is-static"><span class="kb-recent-kb-name">未归类</span></span>`}
+          : `<button type="button" class="kb-recent-kb-link" data-kb-enter-unfiled title="查看待归档文档"><span class="kb-recent-kb-icon" aria-hidden="true">📥</span><span class="kb-recent-kb-name">待归档</span></button>`}
         <span class="kb-recent-date">${esc(formatRecentAccessTime(grp.latestTimeMs, nowMs))}</span>
       </div>
       ${isCollapsed ? "" : `<div class="kb-recent-kb-body">
@@ -2573,10 +2664,42 @@ function renderDashboardBody(bases, allGroups, docsByKb, isListView, q) {
   </div>`;
 }
 
+function renderUnfiledInboxCard(unfiledDocs) {
+  if (!unfiledDocs.length) return "";
+  const collapsed = isUnfiledSectionCollapsed();
+  return `<section class="kb-unfiled-card${collapsed ? " is-collapsed" : ""}" aria-label="待归档文档">
+    <div class="kb-unfiled-head">
+      <button type="button" class="kb-unfiled-toggle" data-kb-unfiled-toggle aria-expanded="${collapsed ? "false" : "true"}">
+        <span class="kb-unfiled-ico" aria-hidden="true">📥</span>
+        <span class="kb-unfiled-title">待归档 <span class="kb-unfiled-count">(${unfiledDocs.length})</span></span>
+        <span class="kb-unfiled-sub">暂未放入知识库</span>
+        <span class="kb-unfiled-caret" aria-hidden="true">${collapsed ? "▸" : "▾"}</span>
+      </button>
+    </div>
+    ${collapsed ? "" : `<div class="kb-unfiled-list">
+      ${unfiledDocs.map((doc) => `<div class="kb-unfiled-row" data-kb-unfiled-doc="${esc(doc.id)}">
+        <button type="button" class="kb-unfiled-row-open" data-kb-open="${esc(doc.id)}">
+          ${renderPageIconHtml(doc, { size: 15, fallback: "📝", className: "kb-unfiled-doc-ico" })}
+          <span class="kb-unfiled-doc-title">${esc(doc.title || "无标题页面")}</span>
+          <span class="kb-unfiled-doc-date">${esc(kbCtx.shortDate(doc.data?.updatedAt ?? doc.updatedAt))}</span>
+        </button>
+        <div class="kb-unfiled-row-actions">
+          <button type="button" class="kb-unfiled-move-btn" data-kb-archive-doc="${esc(doc.id)}" aria-haspopup="menu">移入知识库 ▾</button>
+          <button type="button" class="kb-unfiled-trash-btn" data-kb-unfiled-trash="${esc(doc.id)}" title="移入回收站" aria-label="移入回收站">${KB_TRASH_SVG}</button>
+        </div>
+      </div>`).join("")}
+    </div>`}
+  </section>`;
+}
+
 function renderDashboard() {
   const q = (kbCtx.getSearchQuery?.() ?? kbState.homeSearchQuery ?? "").trim().toLowerCase();
   const allGroups = knowledgeGroups();
   const allBases = knowledgeBases();
+  const allUnfiledDocs = unfiledRootDocs();
+  const unfiledDocs = q
+    ? allUnfiledDocs.filter((d) => `${d.title} ${d.content} ${(d.tags || []).join(" ")}`.toLowerCase().includes(q))
+    : allUnfiledDocs;
   const bases = q
     ? allBases.filter((kb) => `${kb.title} ${kb.data?.description || ""} ${kb.content}`.toLowerCase().includes(q))
     : allBases;
@@ -2639,6 +2762,7 @@ function renderDashboard() {
           </div>
         </div>
 
+        ${renderUnfiledInboxCard(unfiledDocs)}
         ${renderDashboardBody(bases, allGroups, docsByKb, isListView, q)}
       </div>
     </section>
@@ -3231,6 +3355,23 @@ function renderEditor(page, pane, totalPanes = 1) {
   const hasCover = Boolean(page.data?.cover && (KB_COVERS[page.data.cover] || /^(https?:\/\/|data:image\/)/i.test(page.data.cover)));
   const backlinks = getBacklinks(page.id);
   const tags = page.tags || [];
+  const isUnfiledDoc = isKnowledgeDocEntry(page) && !getRootKbId(page.id);
+  const fromNoteId = page.data?.fromNoteId || "";
+  const sourceMeta = fromNoteId && kbCtx.getNoteSourceMeta ? kbCtx.getNoteSourceMeta(fromNoteId) : null;
+  let sourcePillHtml = "";
+  if (fromNoteId && sourceMeta) {
+    if (sourceMeta.state === "deleted") {
+      sourcePillHtml = `<span class="kb-source-pill is-deleted" title="原始小记已被彻底删除">✎ 原小记已删除</span>`;
+    } else if (sourceMeta.state === "trashed") {
+      sourcePillHtml = `<button type="button" class="kb-source-pill is-trashed" data-kb-open-source-note="${esc(fromNoteId)}" title="原小记在回收箱中，点击可预览或恢复">✎ 来自小记（在回收箱）</button>`;
+    } else {
+      const tPart = sourceMeta.timeLabel ? ` · ${sourceMeta.timeLabel}` : "";
+      sourcePillHtml = `<button type="button" class="kb-source-pill" data-kb-open-source-note="${esc(fromNoteId)}" title="点击查看来源小记原文">✎ 来自小记${esc(tPart)}</button>`;
+    }
+  }
+  const archivePillHtml = isUnfiledDoc
+    ? `<button type="button" class="kb-archive-btn" data-kb-archive-doc="${esc(page.id)}" aria-haspopup="menu" title="将此待归档文档移入指定知识库">📥 归档到知识库 ▾</button>`
+    : "";
 
   const isReadMode = Boolean(kbState.readMode);
   const readModeClass = isReadMode ? " is-read-mode" : "";
@@ -3254,6 +3395,8 @@ function renderEditor(page, pane, totalPanes = 1) {
             <div class="kb-page-tags">
               ${tags.map((tag) => `<span class="kb-page-tag">${esc(tag)}<button type="button" data-kb-remove-tag="${esc(tag)}" aria-label="移除标签">×</button></span>`).join("")}
               <input type="text" class="kb-tag-add-input" maxlength="24" placeholder="＋ 标签" />
+              ${sourcePillHtml}
+              ${archivePillHtml}
             </div>
             <small class="kb-page-dates">更新于 ${kbCtx.formatFullDate(page.updatedAt)}</small>
           </div>
@@ -3350,14 +3493,19 @@ function renderSplitNode(node, totalPanes, isBottomRight = true, isFirstPane = t
 }
 
 function renderKbSidebarInner(activeKbFinal) {
-  const kbId = activeKbFinal?.id || kbState.activeKbId || "";
+  const isUnfiledMode = kbState.activeKbId === KB_UNFILED_ID;
+  const kbId = isUnfiledMode ? "" : (activeKbFinal?.id || kbState.activeKbId || "");
   const treeHtml = renderTreeNodes(kbId, 0);
+  const headerName = isUnfiledMode ? "待归档" : (activeKbFinal?.title || "未命名知识库");
+  const headerIconHtml = isUnfiledMode
+    ? `<span class="kb-header-kb-icon" aria-hidden="true">📥</span>`
+    : renderPageIconHtml(activeKbFinal, { size: 14, fallback: "▤", className: "kb-header-kb-icon" });
   return `<div class="kb-focus-header">
       <button type="button" class="kb-back-home-btn" data-kb-back-home title="返回知识库首页">← 知识库</button>
       <span class="kb-focus-sep">/</span>
-      <div class="kb-header-kb-link" title="${esc(activeKbFinal?.title || "未命名知识库")}">
-        ${renderPageIconHtml(activeKbFinal, { size: 14, fallback: "▤", className: "kb-header-kb-icon" })}
-        <span class="kb-header-kb-name">${esc(activeKbFinal?.title || "未命名知识库")}</span>
+      <div class="kb-header-kb-link" title="${esc(headerName)}">
+        ${headerIconHtml}
+        <span class="kb-header-kb-name">${esc(headerName)}</span>
       </div>
       <button type="button" class="kb-focus-collapse-btn" data-kb-collapse-sidebar title="收起目录 (Cmd/Ctrl+\\)" aria-label="收起目录">◧</button>
     </div>
@@ -3366,13 +3514,13 @@ function renderKbSidebarInner(activeKbFinal) {
         <button type="button" class="kb-side-btn" data-kb-open-cmd><span>⌕ 快速搜索</span><kbd>⌘K</kbd></button>
         <button type="button" class="kb-side-icon-btn${kbState.selectedTag ? " active" : ""}" data-kb-tag-filter-btn title="按标签筛选">🏷</button>
       </div>
-      <button type="button" class="kb-side-btn${kbState.activePageId === kbId ? " active" : ""}" data-kb-open="${esc(kbId)}"><span>${esc(activeKbFinal?.data?.emoji || "▤")} 知识库首页 / 简介</span></button>
+      ${isUnfiledMode ? "" : `<button type="button" class="kb-side-btn${kbState.activePageId === kbId ? " active" : ""}" data-kb-open="${esc(kbId)}"><span>${esc(activeKbFinal?.data?.emoji || "▤")} 知识库首页 / 简介</span></button>`}
     </div>
     <div class="kb-side-scroll">
       ${renderFavoritesSection()}
       <div class="kb-side-section">
-        <div class="kb-side-heading"><span>文档目录</span><button type="button" class="kb-side-add-inline" data-kb-new-root title="新建文档">＋</button></div>
-        <div class="kb-tree" id="kb-tree">${treeHtml || `<div class="kb-tree-empty">暂无子文档</div>`}</div>
+        <div class="kb-side-heading"><span>${isUnfiledMode ? "待归档文档" : "文档目录"}</span><button type="button" class="kb-side-add-inline" data-kb-new-root title="新建文档">＋</button></div>
+        <div class="kb-tree" id="kb-tree">${treeHtml || `<div class="kb-tree-empty">${isUnfiledMode ? "暂无待归档文档" : "暂无子文档"}</div>`}</div>
       </div>
     </div>
     <div class="kb-multi-bar" id="kb-multi-bar" ${kbState.selectedPages.size >= 2 ? "" : "hidden"}>
@@ -3387,8 +3535,12 @@ function renderKbSidebarInner(activeKbFinal) {
 
 export function renderKnowledgeWorkspace() {
   if (kbState.activeKbId) {
-    const kb = findPage(kbState.activeKbId);
-    if (!kb || kb.data?.trashedAt) kbState.activeKbId = null;
+    if (kbState.activeKbId === KB_UNFILED_ID) {
+      if (!unfiledRootDocs().length) kbState.activeKbId = null;
+    } else {
+      const kb = findPage(kbState.activeKbId);
+      if (!kb || kb.data?.trashedAt) kbState.activeKbId = null;
+    }
   }
 
   // 状态 2：知识库首页 / 全局模式（activeSpaceModule === 'kb' && activeKbId === null）
@@ -3399,12 +3551,17 @@ export function renderKnowledgeWorkspace() {
     </div>`;
   }
 
-  // 状态 3：单库聚焦模式（activeSpaceModule === 'kb' && activeKbId !== null）
-  const currentKb = findPage(kbState.activeKbId);
+  // 状态 3：单库聚焦模式（含虚拟「待归档」聚焦态）
+  const isUnfiledMode = kbState.activeKbId === KB_UNFILED_ID;
+  const currentKb = isUnfiledMode ? null : findPage(kbState.activeKbId);
   let activePage = kbState.activePageId ? findPage(kbState.activePageId) : null;
-  if (activePage?.data?.trashedAt || (activePage && getRootKbId(activePage.id) !== kbState.activeKbId)) activePage = null;
+  if (activePage?.data?.trashedAt) activePage = null;
+  if (activePage) {
+    const pageRoot = getRootKbId(activePage.id) || KB_UNFILED_ID;
+    if (pageRoot !== kbState.activeKbId) activePage = null;
+  }
   if (!activePage) {
-    activePage = childrenOf(kbState.activeKbId)[0] || currentKb;
+    activePage = isUnfiledMode ? unfiledRootDocs()[0] : (childrenOf(kbState.activeKbId)[0] || currentKb);
     kbState.activePageId = activePage?.id || "";
   }
   kbState.showHome = false;
@@ -3416,11 +3573,11 @@ export function renderKnowledgeWorkspace() {
     const panePage = findPage(activePane.activeTabId);
     if (panePage && !panePage.data?.trashedAt) {
       kbState.activePageId = panePage.id;
-      const paneRoot = getRootKbId(panePage.id);
+      const paneRoot = getRootKbId(panePage.id) || KB_UNFILED_ID;
       if (paneRoot && paneRoot !== kbState.activeKbId) kbState.activeKbId = paneRoot;
     }
   }
-  const activeKbFinal = findPage(kbState.activeKbId) || currentKb;
+  const activeKbFinal = kbState.activeKbId === KB_UNFILED_ID ? null : (findPage(kbState.activeKbId) || currentKb);
   window.__tianziKbActivePageId = kbState.activePageId || "";
 
   return `<div class="kb-workspace${kbState.sidebarCollapsed ? " is-collapsed" : ""}" id="kb-workspace" data-kb-mobile-tab="${kbState.mobileTab}" style="--kb-sidebar-width:${kbState.sidebarWidth}px">
@@ -4610,7 +4767,7 @@ function renderCommandPaletteList() {
   const q = kbState.cmdQuery.trim().toLowerCase();
   const scopedKbId = kbState.cmdGlobalMode ? null : (kbState.activeKbId || null);
   const pool = scopedKbId
-    ? knowledgePages().filter((p) => getRootKbId(p.id) === scopedKbId)
+    ? knowledgePages().filter((p) => (scopedKbId === KB_UNFILED_ID ? !getRootKbId(p.id) : getRootKbId(p.id) === scopedKbId))
     : knowledgePages();
 
   let results = [];
@@ -4653,7 +4810,7 @@ function renderCommandPaletteList() {
     const kbTagStyle = isNeutralColor ? "" : ` style="--kb-tag-color:${esc(kbColor)}"`;
     const kbTagHtml = kb
       ? `<span class="kb-cmd-kb-tag${isNeutralColor ? " is-neutral" : ""}"${kbTagStyle}>${renderPageIconHtml(kb, { size: 12, fallback: "▤", className: "kb-cmd-kb-icon" })}<span class="kb-cmd-kb-name">${esc(kbTitle)}</span></span>`
-      : "";
+      : (isKnowledgeDocEntry(page) ? `<span class="kb-cmd-kb-tag is-neutral"><span class="kb-cmd-kb-name">📥 待归档</span></span>` : "");
     return `<button type="button" class="kb-cmd-item${idx === kbState.cmdIndex ? " active" : ""}" data-kb-cmd-pick="${esc(page.id)}" data-kb-body-hit="${bodyHit ? "1" : "0"}">
       <span class="kb-cmd-main">
         ${renderPageIconHtml(page, { size: 15, fallback: "📄", className: "kb-cmd-icon" })}
@@ -5045,8 +5202,9 @@ function syncTreeMultiSelect(workspace) {
 function rerenderKbSidebarOnly() {
   const workspace = document.querySelector("#kb-workspace");
   const sidebar = workspace?.querySelector("#kb-sidebar");
-  const activeKb = kbState.activeKbId ? findPage(kbState.activeKbId) : null;
-  if (!workspace || !sidebar || !activeKb) return;
+  const isUnfiledMode = kbState.activeKbId === KB_UNFILED_ID;
+  const activeKb = (!isUnfiledMode && kbState.activeKbId) ? findPage(kbState.activeKbId) : null;
+  if (!workspace || !sidebar || (!activeKb && !isUnfiledMode)) return;
   sidebar.innerHTML = renderKbSidebarInner(activeKb);
   bindKbSidebarEvents(sidebar, workspace);
 }
@@ -6780,6 +6938,26 @@ export function bindKnowledgeWorkspace() {
   workspace.querySelectorAll("[data-kb-new-base]").forEach((btn) => btn.addEventListener("click", () => {
     openCreateKnowledgeBaseModal();
   }));
+  workspace.querySelectorAll("[data-kb-unfiled-toggle]").forEach((btn) => btn.addEventListener("click", () => {
+    const nextCollapsed = !isUnfiledSectionCollapsed();
+    try { localStorage.setItem(KB_UNFILED_COLLAPSED_KEY, String(nextCollapsed)); } catch {}
+    kbCtx.render();
+  }));
+  workspace.querySelectorAll("[data-kb-enter-unfiled]").forEach((btn) => btn.addEventListener("click", () => {
+    const firstDoc = unfiledRootDocs()[0];
+    if (firstDoc) openKnowledgePage(firstDoc.id);
+  }));
+  workspace.querySelectorAll("[data-kb-unfiled-trash]").forEach((btn) => btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    trashKnowledgePage(btn.dataset.kbUnfiledTrash || "");
+  }));
+  workspace.querySelectorAll("[data-kb-archive-doc]").forEach((btn) => {
+    if (btn.closest("[data-kb-pane]")) return;
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openArchiveToKbPopover(btn.dataset.kbArchiveDoc || "", btn);
+    });
+  });
   workspace.querySelectorAll("[data-kb-open-trash]").forEach((btn) => btn.addEventListener("click", openKnowledgeTrash));
   workspace.querySelectorAll("[data-kb-expand-sidebar]").forEach((btn) => btn.addEventListener("click", () => { kbState.sidebarCollapsed = false; localStorage.setItem(KB_SIDEBAR_COLLAPSED_KEY, "false"); kbCtx.render(); }));
   workspace.querySelectorAll("[data-kb-toggle-tags]").forEach((btn) => btn.addEventListener("click", () => { kbState.tagsOpen = !kbState.tagsOpen; kbCtx.render(); }));
@@ -7644,6 +7822,14 @@ function openCoverPicker(page, anchorEl) {
       page.tags = (page.tags || []).filter((t) => t !== btn.dataset.kbRemoveTag);
       savePage(page, { immediate: true });
       kbCtx.render();
+    }));
+    paneEl.querySelectorAll("[data-kb-open-source-note]").forEach((btn) => btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      kbCtx.openNoteSourcePreview?.(btn.dataset.kbOpenSourceNote || "");
+    }));
+    paneEl.querySelectorAll("[data-kb-archive-doc]").forEach((btn) => btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openArchiveToKbPopover(btn.dataset.kbArchiveDoc || "", btn);
     }));
 
     attachBlocksRuntime(paneEl, page, blocks);

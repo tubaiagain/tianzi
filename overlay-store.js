@@ -31,6 +31,7 @@ const PORTAL_MODAL_IDS = [
   "note-action-modal",
   "note-trash-modal",
   "note-trash-preview-modal",
+  "note-source-preview-modal",
   "settings-modal",
   "kb-create-modal",
   "kb-group-modal",

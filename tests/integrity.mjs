@@ -45,7 +45,7 @@ try {
   page.on("pageerror", e => {errors.push(e.message); console.error(e.stack);});
   const origin = "http://127.0.0.1:8024";
   const hook = [
-    "window.check = { setView, openKnowledgePage, convertNoteToTodo, convertNoteToKnowledge, saveRemote, deleteRemote, syncCloudEntries, exportBackupFile,",
+    "window.check = { setView, openKnowledgePage, convertNoteToTodo, convertNoteToKnowledge, parseNoteForTodo, detectNoteDateSuggestion, getKnowledgeRootId, openNoteActionModal, openNoteSourcePreview, openTodoDialog, openEntry, saveRemote, deleteRemote, syncCloudEntries, exportBackupFile,",
     "get entries(){return entries}, get pending(){return readPendingSyncIds()},",
     "get deletes(){return readPendingDeleteIds()}, persistLocal,",
     "attach(client){cloud = client; session = client ? {user:{id:'owner'}} : null;},",
@@ -233,6 +233,94 @@ try {
   });
   assert.deepEqual(converted,[[120,184,false],[120,4000,false],false]);
   console.log("PASS long conversions and failed upload preserve original");
+
+  const stage1 = await page.evaluate(async () => {
+    const refNow = new Date(2026, 5, 10, 10, 0, 0, 0);
+    const d1 = check.detectNoteDateSuggestion("明天下午3点发设计方案", refNow);
+    const d2 = check.detectNoteDateSuggestion("下周三上午10点半评审", refNow);
+    const d1Date = d1 ? new Date(d1.iso) : null;
+    const d2Date = d2 ? new Date(d2.iso) : null;
+
+    const noteId = "note-stage1-multi";
+    check.entries.unshift({
+      id: noteId,
+      kind: "notes",
+      title: "客户觉得首页像说明书",
+      content: "客户觉得首页像说明书\n明天下午3点发两版设计方案",
+      tags: ["随笔", "客户"],
+      data: { richText: false },
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    });
+    await check.convertNoteToTodo(noteId, { dueStart: d1?.iso || "" });
+    const todo = check.entries.find((e) => e.kind === "todos" && e.data?.fromNoteId === noteId);
+
+    const checkNoteId = "note-stage1-checklist";
+    check.entries.unshift({
+      id: checkNoteId,
+      kind: "notes",
+      title: "上线前核对",
+      content: `<div>上线前核对</div><div class="note-todo-item" data-todo="1" data-done="1"><span class="note-todo-check" data-todo-check="1"></span><span class="note-todo-text" data-todo-text="1">备份数据</span></div><div class="note-todo-item" data-todo="1" data-done="0"><span class="note-todo-check" data-todo-check="1"></span><span class="note-todo-text" data-todo-text="1">发布版本</span></div>`,
+      tags: ["发布"],
+      data: { richText: true },
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    });
+    await check.convertNoteToTodo(checkNoteId);
+    const checkTodo = check.entries.find((e) => e.kind === "todos" && e.data?.fromNoteId === checkNoteId);
+
+    await check.convertNoteToKnowledge(noteId, { targetKbId: "" });
+    const unfiledDoc = check.entries.find((e) => e.kind === "knowledge" && e.data?.fromNoteId === noteId);
+    const unfiledRoot = unfiledDoc ? check.getKnowledgeRootId(unfiledDoc.id) : "missing";
+
+    check.setView("notes");
+    const noteCardLinks = document.querySelectorAll(".note-card .note-derived-pill").length;
+    check.setView("todos");
+    const todoCardSources = document.querySelectorAll(".todo-task .todo-source-bar").length;
+
+    return {
+      d1Hour: d1Date ? [d1Date.getDate(), d1Date.getHours(), d1Date.getMinutes()] : null,
+      d2Hour: d2Date ? [d2Date.getDate(), d2Date.getHours(), d2Date.getMinutes()] : null,
+      plainSubs: todo?.data?.subtasks?.length,
+      plainHasBody: Boolean(todo?.content?.includes("希望") || todo?.content?.includes("明天下午3点")),
+      inheritedTags: todo?.tags || [],
+      hasDue: Boolean(todo?.data?.dueStart),
+      checklistSubs: checkTodo?.data?.subtasks?.map((s) => [s.title, s.completed]),
+      unfiledRoot,
+      unfiledDocId: unfiledDoc?.id || "",
+      todoId: todo?.id || "",
+      noteId,
+      noteCardLinks,
+      todoCardSources
+    };
+  });
+  assert.deepEqual(stage1.d1Hour, [11, 15, 0]);
+  assert.deepEqual(stage1.d2Hour, [17, 10, 30]);
+  assert.equal(stage1.plainSubs, 0);
+  assert.equal(stage1.plainHasBody, true);
+  assert.deepEqual(stage1.inheritedTags, ["客户"]);
+  assert.equal(stage1.hasDue, true);
+  assert.deepEqual(stage1.checklistSubs, [["备份数据", true], ["发布版本", false]]);
+  assert.equal(stage1.unfiledRoot, null);
+  assert.equal(stage1.noteCardLinks, 0);
+  assert.equal(stage1.todoCardSources, 0);
+
+  await page.evaluate(() => check.setView("knowledge"));
+  await page.locator(".kb-unfiled-card").waitFor();
+  await page.evaluate((docId) => check.openKnowledgePage(docId), stage1.unfiledDocId);
+  await page.locator(".kb-source-pill").waitFor();
+  await page.locator(".kb-archive-btn").waitFor();
+
+  await page.evaluate((todoId) => { check.setView("todos"); check.openTodoDialog("task", todoId); }, stage1.todoId);
+  await page.locator("#todo-modal .todo-source-open-btn").click();
+  await page.locator("#note-source-preview-modal").waitFor();
+  await page.keyboard.press("Escape");
+  await page.locator("#note-source-preview-modal").waitFor({ state: "hidden" });
+  assert.equal(await page.locator("#todo-modal").isVisible(), true);
+  await page.keyboard.press("Escape");
+  await page.locator("#todo-modal").waitFor({ state: "hidden" });
+  console.log("PASS Stage 1 date regex, tag inherit, non-mis-split, unfiled inbox, minimal list cards & L3 preview stack");
+
   await page.setViewportSize({width:390,height:844});
   await page.evaluate(()=>check.setView("notes"));
   await page.locator("[data-bnav-center-add]").first().click();

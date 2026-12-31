@@ -5812,3 +5812,701 @@ html.tz-ime-active #todo-modal.todo-sheet-mode .todo-dialog{
     transition-duration:1ms!important
   }
 }
+
+/* ---- Stage 1: Bidirectional Note <-> Todo / Knowledge Links & Unfiled Inbox ---- */
+.note-action-modal{
+  max-height:min(86dvh,680px);
+  display:flex;
+  flex-direction:column;
+  overflow:hidden
+}
+#note-action-modal.is-note-convert-modal .note-action-modal{
+  width:min(440px,100%);
+  padding:22px 22px 18px;
+  border-radius:20px;
+  background:#faf9f6;
+  border:1px solid rgba(36,42,39,.06);
+  box-shadow:0 20px 54px rgba(24,34,28,.18)
+}
+#note-action-modal.is-note-convert-modal .note-action-desc{
+  margin:0 0 12px;
+  font-size:12.5px;
+  line-height:1.55;
+  color:#6c746c
+}
+.note-action-dup-banner{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  margin:0 0 12px;
+  padding:9px 12px;
+  border-radius:11px;
+  border:1px solid #d9e4d7;
+  background:#eef4ec;
+  font-size:12px;
+  color:#2e4a38
+}
+.note-action-dup-link{
+  flex:none;
+  border:0;
+  border-radius:999px;
+  background:#284638;
+  color:#fff;
+  padding:4px 10px;
+  font:500 11.5px/1.2 "Noto Sans SC",sans-serif;
+  cursor:pointer;
+  transition:opacity .15s
+}
+.note-action-dup-link:hover{opacity:.88}
+.note-action-options{
+  flex:0 1 auto;
+  min-height:0;
+  overflow-y:auto;
+  overscroll-behavior:contain;
+  margin:0 0 12px;
+  display:flex;
+  flex-direction:column;
+  gap:10px
+}
+.na-preview-box{
+  padding:11px 13px;
+  border-radius:12px;
+  border:1px solid #e7e6de;
+  background:#f4f3ed;
+  display:grid;
+  gap:4px
+}
+.na-preview-line{
+  font-size:13px;
+  line-height:1.45;
+  color:var(--ink);
+  word-break:break-word
+}
+.na-preview-line strong{
+  font-weight:600;
+  color:#4f5a51
+}
+.na-preview-sub{
+  font-size:12px;
+  color:#7c847c
+}
+.na-opt-card{
+  border-radius:14px;
+  border:1px solid #e8e7df;
+  background:#fff;
+  overflow:hidden
+}
+.na-opt-row{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  padding:10px 13px;
+  min-height:42px
+}
+.na-opt-row + .na-opt-row{
+  border-top:1px solid #f0efe9
+}
+.na-opt-label{
+  flex:none;
+  font-size:12.5px;
+  font-weight:500;
+  color:#343c36
+}
+.na-opt-pills{
+  display:flex;
+  align-items:center;
+  justify-content:flex-end;
+  flex-wrap:wrap;
+  gap:6px;
+  min-width:0
+}
+.na-pill{
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  border:1px solid #d9dcd3;
+  border-radius:999px;
+  background:transparent;
+  color:#525b52;
+  padding:4px 10px;
+  font:400 12px/1.25 "Noto Sans SC",sans-serif;
+  cursor:pointer;
+  transition:background .15s,border-color .15s,color .15s
+}
+.na-pill.is-active{
+  border-color:#c6d7c4;
+  background:#eaf0e8;
+  color:#284638;
+  font-weight:500
+}
+.na-pill.is-muted{
+  border-style:dashed;
+  color:#8a9188
+}
+.na-pill.is-date{
+  cursor:default;
+  padding-right:6px
+}
+.na-pill-clear{
+  width:18px;
+  height:18px;
+  border:0;
+  border-radius:50%;
+  background:rgba(40,70,56,.12);
+  color:#284638;
+  display:grid;
+  place-items:center;
+  font-size:13px;
+  line-height:1;
+  cursor:pointer
+}
+.na-pill-clear:hover{background:rgba(40,70,56,.22)}
+.na-opt-row.is-toggle-row{
+  cursor:pointer;
+  user-select:none
+}
+.na-switch-input{
+  position:absolute;
+  opacity:0;
+  width:1px;
+  height:1px;
+  pointer-events:none
+}
+.na-switch-track{
+  position:relative;
+  flex:none;
+  width:38px;
+  height:22px;
+  border-radius:999px;
+  background:#d9dbd4;
+  transition:background 180ms ease
+}
+.na-switch-track::after{
+  content:"";
+  position:absolute;
+  top:3px;
+  left:3px;
+  width:16px;
+  height:16px;
+  border-radius:50%;
+  background:#fff;
+  box-shadow:0 1px 3px rgba(0,0,0,.16);
+  transition:transform 180ms cubic-bezier(.34,1.56,.64,1)
+}
+.na-switch-input:checked + .na-switch-track{
+  background:#3d5a4b
+}
+.na-switch-input:checked + .na-switch-track::after{
+  transform:translateX(16px)
+}
+
+/* Note -> KB Target Picker */
+.na-kb-picker{
+  display:flex;
+  flex-direction:column;
+  gap:6px
+}
+.na-kb-picker-title{
+  font-size:12px;
+  font-weight:600;
+  color:#5b645c
+}
+.na-kb-list{
+  max-height:224px;
+  overflow-y:auto;
+  overscroll-behavior:contain;
+  border-radius:14px;
+  border:1px solid #e7e6de;
+  background:#fff;
+  padding:6px;
+  display:flex;
+  flex-direction:column;
+  gap:4px
+}
+.na-kb-group-label{
+  padding:6px 8px 2px;
+  font-size:11px;
+  font-weight:600;
+  color:#8f968d
+}
+.na-kb-option{
+  width:100%;
+  border:1px solid transparent;
+  border-radius:10px;
+  background:transparent;
+  padding:8px 10px;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  text-align:left;
+  color:var(--ink);
+  cursor:pointer;
+  transition:background .14s,border-color .14s
+}
+.na-kb-option:hover{
+  background:#f4f6f1
+}
+.na-kb-option.is-selected{
+  background:#eaf0e8;
+  border-color:#c6d7c4;
+  color:#233d30
+}
+.na-kb-opt-main{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  min-width:0
+}
+.na-kb-opt-ico{
+  flex:none;
+  font-size:15px;
+  line-height:1
+}
+.na-kb-opt-texts{
+  display:flex;
+  flex-direction:column;
+  gap:2px;
+  min-width:0
+}
+.na-kb-opt-texts small{
+  font-size:11px;
+  color:#7f877f
+}
+.na-kb-opt-name{
+  font-size:13px;
+  font-weight:500;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap
+}
+.na-kb-opt-badge{
+  flex:none;
+  padding:2px 6px;
+  border-radius:999px;
+  background:#eef3ec;
+  border:1px solid #d5e2d3;
+  color:#3c5b48;
+  font-size:10.5px;
+  font-weight:500
+}
+.na-kb-opt-meta{
+  flex:none;
+  font-size:11.5px;
+  color:#7d857d
+}
+.na-kb-option.is-selected .na-kb-opt-meta{
+  color:#284638;
+  font-weight:600
+}
+
+/* Note Edit Modal Derived Links (Edit View Only - List Cards Stay Minimal) */
+.note-derived-links-field{
+  display:flex;
+  flex-direction:column;
+  gap:6px
+}
+.note-derived-links-label{
+  font-size:11.5px;
+  font-weight:500;
+  color:#858d84
+}
+.note-derived-links-list{
+  display:flex;
+  flex-wrap:wrap;
+  gap:6px
+}
+.note-derived-pill{
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  max-width:100%;
+  border:1px solid #d9e4d7;
+  border-radius:999px;
+  background:#eef4ec;
+  color:#2c4a38;
+  padding:4px 10px;
+  font:400 12px/1.25 "Noto Sans SC",sans-serif;
+  cursor:pointer;
+  transition:background .15s,border-color .15s
+}
+.note-derived-pill:hover{
+  background:#e2ece0;
+  border-color:#c2d4bf
+}
+.note-derived-pill.is-done{
+  opacity:.72
+}
+.note-derived-pill.is-done .note-derived-pill-name{
+  text-decoration:line-through
+}
+.note-derived-pill-ico{
+  flex:none;
+  font-size:12px
+}
+.note-derived-pill-type{
+  flex:none;
+  font-size:11px;
+  color:#5b7361
+}
+.note-derived-pill-name{
+  min-width:0;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+  font-weight:500
+}
+
+/* Todo Edit Dialog / Mobile Sheet Source Note Bar (Edit View Only) */
+.todo-source-bar{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  margin:0 0 10px;
+  padding:9px 12px;
+  border-radius:12px;
+  border:1px solid #dfe8dd;
+  background:#f1f6ef
+}
+.todo-source-bar.is-trashed,
+.todo-source-bar.is-deleted{
+  border-color:#e8e7e0;
+  background:#f6f5f0;
+  color:#8a9088
+}
+.todo-source-main{
+  min-width:0;
+  display:flex;
+  flex-direction:column;
+  gap:2px
+}
+.todo-source-title{
+  display:flex;
+  align-items:center;
+  gap:5px;
+  font-size:12px;
+  font-weight:500;
+  color:#2d4a39
+}
+.todo-source-bar.is-trashed .todo-source-title,
+.todo-source-bar.is-deleted .todo-source-title{
+  color:#7e857d
+}
+.todo-source-icon{
+  flex:none;
+  font-size:12px
+}
+.todo-source-text{
+  font-size:12px;
+  color:#8a9088
+}
+.todo-source-preview{
+  margin:0;
+  font-size:12px;
+  line-height:1.35;
+  color:#6c756d;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap
+}
+.todo-source-open-btn{
+  flex:none;
+  border:0;
+  border-radius:999px;
+  background:rgba(40,70,56,.1);
+  color:#284638;
+  padding:5px 10px;
+  font:500 11.5px/1.2 "Noto Sans SC",sans-serif;
+  cursor:pointer;
+  transition:background .15s
+}
+.todo-source-open-btn:hover{
+  background:rgba(40,70,56,.18)
+}
+
+/* Source Note Preview Modal (L3 Portal) */
+.note-source-preview-banner{
+  flex:none;
+  margin:10px 0 0;
+  padding:8px 11px;
+  border-radius:10px;
+  background:#f6efe4;
+  border:1px solid #eadcc6;
+  font-size:12px;
+  color:#7b5c34
+}
+.note-source-preview-related{
+  flex:none;
+  padding:0 0 12px;
+  font-size:12px;
+  color:#6d7b6f
+}
+.note-trash-batch-btn.is-secondary{
+  background:#eeefe9;
+  color:#2e3530
+}
+.note-trash-batch-btn.is-secondary:hover{
+  background:#e4e6de
+}
+
+/* Jump Arrival Highlight Pulse for Note & Todo Cards */
+.note-card.is-jump-highlight,
+.todo-task.is-jump-highlight{
+  animation:tz-card-jump-pulse 650ms ease-out
+}
+@keyframes tz-card-jump-pulse{
+  0%{box-shadow:0 0 0 0 rgba(73,108,87,.35),0 2px 10px rgba(28,38,30,.04);border-color:#5a8468}
+  55%{box-shadow:0 0 0 6px rgba(73,108,87,.14),0 4px 16px rgba(28,38,30,.08);border-color:#496c57}
+  100%{box-shadow:0 2px 10px rgba(28,38,30,.04);border-color:rgba(36,42,39,.045)}
+}
+
+/* Knowledge Base Lobby Unfiled Inbox Card */
+.kb-unfiled-card{
+  margin:0 0 18px;
+  border-radius:14px;
+  border:1px solid #d7e3d5;
+  background:#fff;
+  box-shadow:0 2px 10px rgba(28,38,30,.035);
+  overflow:hidden
+}
+.kb-unfiled-head{
+  background:#f3f7f2
+}
+.kb-unfiled-card.is-collapsed .kb-unfiled-head{
+  background:#f7faf6
+}
+.kb-unfiled-toggle{
+  width:100%;
+  border:0;
+  background:transparent;
+  padding:11px 14px;
+  display:flex;
+  align-items:center;
+  gap:8px;
+  text-align:left;
+  cursor:pointer;
+  color:var(--ink)
+}
+.kb-unfiled-ico{
+  flex:none;
+  font-size:15px
+}
+.kb-unfiled-title{
+  font-size:13.5px;
+  font-weight:600;
+  color:#233d30
+}
+.kb-unfiled-count{
+  font-weight:500;
+  color:#5b7361
+}
+.kb-unfiled-sub{
+  font-size:11.5px;
+  color:#79877b;
+  background:#e6efe4;
+  border-radius:999px;
+  padding:2px 8px
+}
+.kb-unfiled-caret{
+  margin-left:auto;
+  font-size:12px;
+  color:#6c7b6f
+}
+.kb-unfiled-list{
+  border-top:1px solid #e7eee6
+}
+.kb-unfiled-row{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  padding:8px 12px 8px 14px;
+  min-height:44px;
+  transition:background .14s
+}
+.kb-unfiled-row + .kb-unfiled-row{
+  border-top:1px solid #f1f2ec
+}
+.kb-unfiled-row:hover{
+  background:#f7faf6
+}
+.kb-unfiled-row-open{
+  flex:1;
+  min-width:0;
+  border:0;
+  background:transparent;
+  padding:2px 0;
+  display:flex;
+  align-items:center;
+  gap:8px;
+  text-align:left;
+  color:var(--ink);
+  cursor:pointer
+}
+.kb-unfiled-doc-ico{
+  flex:none
+}
+.kb-unfiled-doc-title{
+  flex:1;
+  min-width:0;
+  font-size:13.5px;
+  font-weight:500;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap
+}
+.kb-unfiled-doc-date{
+  flex:none;
+  font-size:12px;
+  color:#8f968e;
+  font-variant-numeric:tabular-nums
+}
+.kb-unfiled-row-actions{
+  flex:none;
+  display:flex;
+  align-items:center;
+  gap:6px
+}
+.kb-unfiled-move-btn{
+  border:1px solid #d4dfd2;
+  border-radius:8px;
+  background:#fff;
+  color:#2d4c39;
+  padding:5px 10px;
+  font:500 12px/1.2 "Noto Sans SC",sans-serif;
+  cursor:pointer;
+  transition:background .14s,border-color .14s
+}
+.kb-unfiled-move-btn:hover{
+  background:#ebf2ea;
+  border-color:#b9ccb7
+}
+.kb-unfiled-trash-btn{
+  width:28px;
+  height:28px;
+  border:0;
+  border-radius:7px;
+  background:transparent;
+  color:#979e96;
+  display:grid;
+  place-items:center;
+  cursor:pointer
+}
+.kb-unfiled-trash-btn:hover{
+  background:#f7ebe8;
+  color:#b45448
+}
+.kb-archive-popover{
+  min-width:196px;
+  max-width:260px
+}
+.kb-archive-popover-list{
+  max-height:240px;
+  overflow-y:auto;
+  overscroll-behavior:contain
+}
+.kb-archive-pick-main{
+  display:inline-flex;
+  align-items:center;
+  gap:7px;
+  min-width:0
+}
+.kb-archive-pick-ico{
+  flex:none
+}
+
+/* Knowledge Doc Header Source Pill & Archive Button */
+.kb-source-pill,
+.kb-archive-btn{
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+  border-radius:999px;
+  padding:3px 9px;
+  font:500 11.5px/1.3 "Noto Sans SC",sans-serif;
+  transition:background .14s,border-color .14s
+}
+.kb-source-pill{
+  border:1px solid #d5e2d3;
+  background:#eef4ec;
+  color:#2d4b39;
+  cursor:pointer
+}
+.kb-source-pill:hover{
+  background:#e1ece0;
+  border-color:#bccfb9
+}
+.kb-source-pill.is-trashed{
+  border-color:#e4e3dc;
+  background:#f5f4ef;
+  color:#7c837b
+}
+.kb-source-pill.is-deleted{
+  border:1px dashed #e2e2da;
+  background:transparent;
+  color:#9ea49c;
+  cursor:default
+}
+.kb-archive-btn{
+  border:1px solid #cadac7;
+  background:#fff;
+  color:#284638;
+  cursor:pointer
+}
+.kb-archive-btn:hover{
+  background:#eaf0e8;
+  border-color:#a9c2a6
+}
+
+@media(max-width:700px){
+  #entry-modal.note-sheet-mode #note-derived-links-field{
+    order:0;
+    flex:none;
+    flex-direction:row;
+    align-items:center;
+    gap:6px;
+    margin:0 0 10px;
+    width:100%;
+    min-width:0;
+    max-width:100%
+  }
+  #entry-modal.note-sheet-mode #note-derived-links-field .note-derived-links-list{
+    flex:1;
+    min-width:0;
+    flex-wrap:nowrap;
+    overflow-x:auto;
+    scrollbar-width:none
+  }
+  #entry-modal.note-sheet-mode #note-derived-links-field .note-derived-links-list::-webkit-scrollbar{
+    display:none
+  }
+  #entry-modal.note-sheet-mode .note-derived-pill{
+    flex:none;
+    max-width:190px
+  }
+  .kb-unfiled-sub{
+    display:none
+  }
+  .kb-unfiled-row{
+    flex-wrap:wrap;
+    row-gap:6px;
+    padding:10px 12px
+  }
+  .kb-unfiled-row-open{
+    flex:1 1 100%
+  }
+  .kb-unfiled-row-actions{
+    width:100%;
+    justify-content:flex-end
+  }
+}
+
+@media(prefers-reduced-motion:reduce){
+  .note-card.is-jump-highlight,
+  .todo-task.is-jump-highlight{
+    animation:none!important
+  }
+}
