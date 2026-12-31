@@ -723,11 +723,100 @@ function createBlock(type = "paragraph", extra = {}) {
   };
 }
 
+function refreshClonedCardIds(card) {
+  if (!card || typeof card !== "object") return;
+  card.id = crypto.randomUUID();
+  if (card.webLink && typeof card.webLink === "object") {
+    card.webLink.id = crypto.randomUUID();
+  }
+  if (Array.isArray(card.navItems)) {
+    card.navItems.forEach((item) => {
+      if (item && typeof item === "object") item.id = crypto.randomUUID();
+    });
+  }
+}
+
+/**
+ * 幂等检测并无损修复块数组中的重复/缺失 ID（含 cardRow.columns、webLink 与 navItems），
+ * 仅补新 UUID，绝不改动任何标题、账号、简介或历史字段内容。
+ */
+function dedupeKnowledgeBlocksIds(blocks) {
+  if (!Array.isArray(blocks) || !blocks.length) return false;
+  let changed = false;
+  const seenBlockIds = new Set();
+  const seenCardIds = new Set();
+  const seenLinkIds = new Set();
+  const seenNavItemIds = new Set();
+  const seenCardObjects = new WeakSet();
+
+  const ensureUniqueCard = (card, isTopLevelCard = false) => {
+    if (!card || typeof card !== "object") return;
+    if (!card.id || seenCardIds.has(card.id) || (!isTopLevelCard && seenBlockIds.has(card.id))) {
+      card.id = crypto.randomUUID();
+      changed = true;
+    }
+    seenCardIds.add(card.id);
+    if (isTopLevelCard) seenBlockIds.add(card.id);
+    seenCardObjects.add(card);
+    if (card.webLink && typeof card.webLink === "object") {
+      if (!card.webLink.id || seenLinkIds.has(card.webLink.id)) {
+        card.webLink.id = crypto.randomUUID();
+        changed = true;
+      }
+      seenLinkIds.add(card.webLink.id);
+    }
+    if (Array.isArray(card.navItems)) {
+      for (const item of card.navItems) {
+        if (!item || typeof item !== "object") continue;
+        if (!item.id || seenNavItemIds.has(item.id)) {
+          item.id = crypto.randomUUID();
+          changed = true;
+        }
+        seenNavItemIds.add(item.id);
+      }
+    }
+  };
+
+  for (let i = 0; i < blocks.length; i += 1) {
+    let block = blocks[i];
+    if (!block || typeof block !== "object") continue;
+    if (block.type === "card") {
+      if (seenCardObjects.has(block)) {
+        block = JSON.parse(JSON.stringify(block));
+        blocks[i] = block;
+        changed = true;
+      }
+      ensureUniqueCard(block, true);
+      continue;
+    }
+    if (!block.id || seenBlockIds.has(block.id) || seenCardIds.has(block.id)) {
+      block.id = crypto.randomUUID();
+      changed = true;
+    }
+    seenBlockIds.add(block.id);
+    if (block.type === "cardRow" && Array.isArray(block.columns)) {
+      for (let c = 0; c < block.columns.length; c += 1) {
+        let col = block.columns[c];
+        if (!col || typeof col !== "object") continue;
+        if (seenCardObjects.has(col)) {
+          // 保留全部已有内容（含旧字段），仅断开共享对象引用
+          col = JSON.parse(JSON.stringify(col));
+          block.columns[c] = col;
+          changed = true;
+        }
+        ensureUniqueCard(col, false);
+      }
+    }
+  }
+  return changed;
+}
+
 /**
  * 将历史纯文本知识库条目无损转换为块数组。
  */
 export function ensureKnowledgeBlocks(entry) {
   if (Array.isArray(entry?.data?.blocks) && entry.data.blocks.length) {
+    dedupeKnowledgeBlocksIds(entry.data.blocks);
     return entry.data.blocks;
   }
   const raw = String(entry?.content || "").trim();
@@ -921,8 +1010,11 @@ export function migrateKnowledgeEntries(list = []) {
     if (Array.isArray(data.blocks)) {
       let upgraded = false;
       for (const block of data.blocks) if (normalizeToggle(block)) upgraded = true;
+      const deduped = dedupeKnowledgeBlocksIds(data.blocks);
       if (upgraded) {
         entry.content = blocksToPlainText(data.blocks);
+        changed = true;
+      } else if (deduped) {
         changed = true;
       }
     }
@@ -2614,6 +2706,18 @@ function cloneBlockDeep(block) {
   const copy = JSON.parse(JSON.stringify(block || {}, omitPasswords));
   normalizeToggle(copy);
   copy.id = crypto.randomUUID();
+  if (copy.type === "cardRow" && Array.isArray(copy.columns)) {
+    copy.columns.forEach(refreshClonedCardIds);
+  } else if (copy.type === "card") {
+    if (copy.webLink && typeof copy.webLink === "object") {
+      copy.webLink.id = crypto.randomUUID();
+    }
+    if (Array.isArray(copy.navItems)) {
+      copy.navItems.forEach((item) => {
+        if (item && typeof item === "object") item.id = crypto.randomUUID();
+      });
+    }
+  }
   return copy;
 }
 
@@ -4065,7 +4169,7 @@ function trashKnowledgePage(id) {
 function duplicateKnowledgePage(id, paneId = "") {
   const src = findPage(id);
   if (!src) return;
-  const blocks = ensureKnowledgeBlocks(src).map((b) => ({ ...b, id: crypto.randomUUID() }));
+  const blocks = ensureKnowledgeBlocks(src).map(cloneBlockDeep);
   void createKnowledgePage({
     parentId: src.data?.parentId || "",
     title: `${src.title || "无标题页面"} (副本)`,
@@ -8288,7 +8392,37 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
   });
 
   // 卡片式布局组件交互（选中蓝框、8点缩放、信息卡内编辑、切换样式、编辑内容、删除、跳转、音频、列宽拖拽）
-  const findCardLocation = (cardId) => {
+  const findCardLocation = (cardId, sourceEl = null) => {
+    if (sourceEl && typeof sourceEl.closest === "function") {
+      const rowEl = sourceEl.closest("[data-kb-card-row]");
+      const colEl = sourceEl.closest("[data-kb-card-col]");
+      if (rowEl && colEl) {
+        const rowBlockId = rowEl.dataset.kbCardRow;
+        const colIdx = Number(colEl.dataset.kbCardCol);
+        const bIdx = blocks.findIndex((b) => b.id === rowBlockId && b.type === "cardRow");
+        if (bIdx >= 0 && Number.isInteger(colIdx) && blocks[bIdx].columns?.[colIdx]) {
+          const card = blocks[bIdx].columns[colIdx];
+          if (!cardId || card.id === cardId) {
+            return { block: blocks[bIdx], blockIdx: bIdx, colIdx, card };
+          }
+        }
+      } else {
+        const blockEl = sourceEl.closest("[data-kb-block]");
+        if (blockEl) {
+          const bIdx = blocks.findIndex((b) => b.id === blockEl.dataset.kbBlock);
+          if (bIdx >= 0) {
+            const b = blocks[bIdx];
+            if (b.type === "callout" && (!cardId || b.id === cardId)) {
+              Object.assign(b, createCardData("info", { id: b.id, icon: b.emoji || "💡", showIcon: true, showTitle: false, bodyHtml: b.html || "", summary: b.text || "" }), { type: "card" });
+              return { block: b, blockIdx: bIdx, colIdx: -1, card: b };
+            }
+            if (b.type === "card" && (!cardId || b.id === cardId)) {
+              return { block: b, blockIdx: bIdx, colIdx: -1, card: b };
+            }
+          }
+        }
+      }
+    }
     for (let i = 0; i < blocks.length; i += 1) {
       const b = blocks[i];
       if (b.type === "callout" && b.id === cardId) {
@@ -8303,18 +8437,24 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
     }
     return null;
   };
-  const selectCardInDom = (cardId) => {
+  const selectCardInDom = (cardId, targetCardEl = null) => {
     kbState.selectedCardId = cardId;
     document.querySelectorAll(".kb-card-unit.is-selected").forEach((el) => {
-      if (el.dataset.kbCardId !== cardId) el.classList.remove("is-selected");
+      if (targetCardEl ? el !== targetCardEl : el.dataset.kbCardId !== cardId) {
+        el.classList.remove("is-selected");
+      }
     });
-    root.querySelectorAll(`.kb-card-unit[data-kb-card-id="${CSS.escape(cardId)}"]`).forEach((el) => el.classList.add("is-selected"));
+    if (targetCardEl) {
+      targetCardEl.classList.add("is-selected");
+    } else if (cardId) {
+      root.querySelectorAll(`.kb-card-unit[data-kb-card-id="${CSS.escape(cardId)}"]`).forEach((el) => el.classList.add("is-selected"));
+    }
   };
   root.querySelectorAll(".kb-card-unit").forEach((cardEl) => {
     cardEl.addEventListener("pointerdown", (e) => {
       if (kbState.readMode) return;
       if (e.target.closest("[data-kb-card-resize]")) return;
-      selectCardInDom(cardEl.dataset.kbCardId);
+      selectCardInDom(cardEl.dataset.kbCardId, cardEl);
     });
   });
   root.querySelectorAll("[data-kb-card-resize]").forEach((handle) => {
@@ -8323,9 +8463,9 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
       e.stopPropagation();
       const cardId = handle.dataset.kbCardResize;
       const cardEl = handle.closest(".kb-card-unit");
-      const loc = findCardLocation(cardId);
+      const loc = findCardLocation(cardId, cardEl || handle);
       if (!cardEl || !loc) return;
-      selectCardInDom(cardId);
+      selectCardInDom(cardId, cardEl);
       const dir = handle.dataset.dir || "se";
       const rect = cardEl.getBoundingClientRect();
       const parentW = Math.max(220, cardEl.parentElement?.clientWidth || rect.width);
@@ -8383,7 +8523,7 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
     });
     ed.addEventListener("input", (e) => {
       e.stopPropagation();
-      const loc = findCardLocation(ed.dataset.kbCardEditable);
+      const loc = findCardLocation(ed.dataset.kbCardEditable, ed);
       if (!loc) return;
       const html = ed.innerHTML;
       const plain = stripHtmlText(html);
@@ -8412,7 +8552,7 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
   });
   root.querySelectorAll("[data-kb-info-tone]").forEach((btn) => btn.addEventListener("click", (e) => {
     e.stopPropagation();
-    const loc = findCardLocation(btn.dataset.kbInfoTone);
+    const loc = findCardLocation(btn.dataset.kbInfoTone, btn);
     if (!loc) return;
     pushUndoSnapshot(page);
     loc.card.noteTone = btn.dataset.tone;
@@ -8422,7 +8562,7 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
   }));
   root.querySelectorAll("[data-kb-info-toggle-icon]").forEach((btn) => btn.addEventListener("click", (e) => {
     e.stopPropagation();
-    const loc = findCardLocation(btn.dataset.kbInfoToggleIcon);
+    const loc = findCardLocation(btn.dataset.kbInfoToggleIcon, btn);
     if (!loc) return;
     pushUndoSnapshot(page);
     loc.card.showIcon = loc.card.showIcon === false;
@@ -8432,7 +8572,7 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
   }));
   root.querySelectorAll("[data-kb-info-toggle-title]").forEach((btn) => btn.addEventListener("click", (e) => {
     e.stopPropagation();
-    const loc = findCardLocation(btn.dataset.kbInfoToggleTitle);
+    const loc = findCardLocation(btn.dataset.kbInfoToggleTitle, btn);
     if (!loc) return;
     pushUndoSnapshot(page);
     loc.card.showTitle = loc.card.showTitle === false;
@@ -8442,7 +8582,7 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
   }));
   root.querySelectorAll("[data-kb-info-icon-pick]").forEach((btn) => btn.addEventListener("click", (e) => {
     e.stopPropagation();
-    const loc = findCardLocation(btn.dataset.kbInfoIconPick);
+    const loc = findCardLocation(btn.dataset.kbInfoIconPick, btn);
     if (!loc) return;
     OverlayStore.togglePopover(`kb-info-icon:${loc.card.id}`, () => {
       const pop = getKbPickerPopoverEl();
@@ -8473,7 +8613,7 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
   }));
   root.querySelectorAll("[data-kb-info-media]").forEach((btn) => btn.addEventListener("click", (e) => {
     e.stopPropagation();
-    const loc = findCardLocation(btn.dataset.kbInfoMedia);
+    const loc = findCardLocation(btn.dataset.kbInfoMedia, btn);
     if (!loc) return;
     const side = btn.dataset.side;
     if (side === "clear") {
@@ -8543,7 +8683,7 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
   }));
   root.querySelectorAll("[data-kb-card-style-btn]").forEach((btn) => btn.addEventListener("click", (e) => {
     e.stopPropagation();
-    const loc = findCardLocation(btn.dataset.kbCardStyleBtn);
+    const loc = findCardLocation(btn.dataset.kbCardStyleBtn, btn);
     if (!loc) return;
     OverlayStore.togglePopover(`kb-card-style:${loc.card.id}`, () => {
       const menu = getKbNodeMenuEl();
@@ -8581,7 +8721,7 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
   }));
   root.querySelectorAll("[data-kb-card-edit-btn]").forEach((btn) => btn.addEventListener("click", (e) => {
     e.stopPropagation();
-    const loc = findCardLocation(btn.dataset.kbCardEditBtn);
+    const loc = findCardLocation(btn.dataset.kbCardEditBtn, btn);
     if (!loc) return;
     openCardEditorPopover(loc.card, {
       allEntries: kbCtx.getEntries(),
@@ -8596,7 +8736,7 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
   }));
   root.querySelectorAll("[data-kb-card-del-btn]").forEach((btn) => btn.addEventListener("click", (e) => {
     e.stopPropagation();
-    const loc = findCardLocation(btn.dataset.kbCardDelBtn);
+    const loc = findCardLocation(btn.dataset.kbCardDelBtn, btn);
     if (!loc) return;
     pushUndoSnapshot(page);
     if (loc.colIdx >= 0) {
@@ -8618,7 +8758,7 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
   }));
   root.querySelectorAll("[data-kb-card-to-inline]").forEach((btn) => btn.addEventListener("click", (e) => {
     e.stopPropagation();
-    convertKbCardToInlineLink(page, btn.dataset.kbCardToInline, findCardLocation);
+    convertKbCardToInlineLink(page, btn.dataset.kbCardToInline, (cid) => findCardLocation(cid, btn));
   }));
   root.querySelectorAll("[data-kb-web-url]").forEach((cardEl) => cardEl.addEventListener("click", (e) => {
     if (e.target.closest(".kb-card-toolbar, .kb-info-quickbar, .kb-card-resize-handles")) return;
@@ -8669,7 +8809,7 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
   root.querySelectorAll("[data-kb-clear-legacy]").forEach((btn) => btn.addEventListener("click", async (e) => {
     e.stopPropagation();
     const id = btn.dataset.kbClearLegacy;
-    const card = findCardLocation(id)?.card;
+    const card = findCardLocation(id, btn)?.card;
     if (!card?.password) return;
     const ok = await kbCtx.showConfirmDialog({
       title: "已将旧密码转存到密码管理器？",
@@ -8677,7 +8817,7 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
       danger: true, confirmText: "已转存，清除"
     });
     if (!ok) return;
-    if (page !== findPage(page.id) || findCardLocation(id)?.card !== card) {
+    if (page !== findPage(page.id) || findCardLocation(id, btn)?.card !== card) {
       kbCtx.showToast("页面已变化，请重新打开后操作");
       return;
     }
@@ -8691,7 +8831,7 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
     e.stopPropagation();
     const key = btn.dataset.kbAccountCopy;
     const label = btn.dataset.kbAccountLabel || "内容";
-    const loc = findCardLocation(btn.dataset.kbCardId);
+    const loc = findCardLocation(btn.dataset.kbCardId, btn);
     const val = key === "account" ? (loc?.card?.account || "") : (loc?.card?.password || "");
     if (!val) {
       kbCtx.showToast(`该行${label}为空，请先点击左侧填写`);
@@ -8713,7 +8853,7 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
   }));
   root.querySelectorAll("[data-kb-account-del-summary]").forEach((btn) => btn.addEventListener("click", (e) => {
     e.stopPropagation();
-    const loc = findCardLocation(btn.dataset.kbAccountDelSummary);
+    const loc = findCardLocation(btn.dataset.kbAccountDelSummary, btn);
     if (!loc) return;
     pushUndoSnapshot(page);
     loc.card.hideSummary = true;
@@ -8725,7 +8865,7 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
   }));
   root.querySelectorAll("[data-kb-account-restore-summary]").forEach((btn) => btn.addEventListener("click", (e) => {
     e.stopPropagation();
-    const loc = findCardLocation(btn.dataset.kbAccountRestoreSummary);
+    const loc = findCardLocation(btn.dataset.kbAccountRestoreSummary, btn);
     if (!loc) return;
     pushUndoSnapshot(page);
     loc.card.hideSummary = false;
@@ -9017,6 +9157,7 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
         else cols.push(moved[0]);
         const ratios = cols.map(() => 1 / cols.length);
         blocks.splice(adjustedTo, 1, { id: targetBlock.type === "cardRow" ? targetBlock.id : crypto.randomUUID(), type: "cardRow", columns: cols, ratios });
+        dedupeKnowledgeBlocksIds(blocks);
         savePage(page);
         rerenderBlocksOnly(page);
         return;

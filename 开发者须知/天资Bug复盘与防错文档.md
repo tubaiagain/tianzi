@@ -64,6 +64,7 @@
 | 31 | 窄分屏下大纲刻度线贴靠宽表格右边框、分屏可被无限拖窄、极窄屏正文右半截消失及 Tab 栏左右按钮挤压/下拉菜单被大纲遮挡 | **统一 `KB_MIN_PANE_WIDTH = 300` 约束 + `.kb-canvas-scroll` 右侧安全走廊与刻度线 `right: 14px`（`14/10/7/5px`）+ 全链路 `min-width: 0` 与表格独立横向滚动 + `.kb-tabbar` 严格 Flex 隔离（`z-index: 15`）及 `@container kbpane (< 380px)` 折叠次要按钮** |
 | 32 | 斜杠菜单原子组件标题竖排挤压且靠近视口底部被裁切、金字塔切换配色后梯形层仍显示默认绿、组件悬浮条遮挡标题 | **将 `.kb-float-item span` 收窄为直接子图标选择器 `> span:first-child` 并放宽 `.kb-slash-menu` 最小宽 `252px` 且在 `positionAnchoredMenu` 中增加底部空间不足向上翻转；金字塔梯形层直接继承父容器 `theme` 并随容器改色同步刷新未覆盖子节点；`.kb-atom-quickbar` 统一改用 `bottom: calc(100% + 6px)` 置于组件上方** |
 | 33 | 知识库卡片（如账号卡）右上角悬浮工具栏 `kb-card-toolbar` 遮挡卡片顶部标题，或与选中态快捷条 `kb-info-quickbar` 横向碰撞 | **在 `kb-cards.js` 中抽出 `.kb-card-topbars` 统一包裹 `.kb-info-quickbar` 与 `.kb-card-toolbar` 并定位至 `bottom: calc(100% + 8px)`，配合 `flex-wrap: wrap-reverse` 自动上下错行、`.kb-card-toolbar::after` 悬停桥接（选中态关闭防遮挡）及 `:hover` 提升 `z-index: 7`** |
+| 34 | 知识库多列卡片行（如 3 行 × 2 列共 6 张账号卡）点击第 1 行第 1 张卡时多行同列卡片一并被蓝框选中，且修改标题/账号/简介时文字莫名消失或跳到其他行卡片上 | **`cloneBlockDeep()` 深度刷新 `cardRow.columns[]` / `webLink` / `navItems` 的 UUID、`duplicateKnowledgePage()` 改走 `cloneBlockDeep()`；`ensureKnowledgeBlocks()` 与 `migrateKnowledgeEntries()` 内置无损幂等 `dedupeKnowledgeBlocksIds()` 自动修复存量重复 ID（保留全部已有文字与旧字段）；`findCardLocation(cardId, sourceEl)` 优先按 `[data-kb-card-row]` + `[data-kb-card-col]` DOM 位置精确定位，`selectCardInDom()` 优先单选目标 DOM 节点** |
 
 ### 2. 根本原因分析与防错规范
 
@@ -213,6 +214,16 @@
   1. 在 `kb-cards.js` 通过 `renderCardTopbars()` 将 `.kb-info-quickbar` 与 `.kb-card-toolbar` 统一收口进 `.kb-card-topbars`（`position: absolute; left: 0; right: 0; bottom: calc(100% + 8px); pointer-events: none; z-index: 10;`），置于卡片外上方且清空卡片顶部遮挡。
   2. `.kb-card-topbars` 采用 `flex-wrap: wrap-reverse` + `.kb-info-quickbar { margin-right: auto }` + `.kb-card-toolbar { margin-left: auto }`：宽卡时左右同排零碰撞，窄卡或多列模式下自动将 `.kb-card-toolbar` 折到 `.kb-info-quickbar` 上方一行。
   3. 未选中卡片悬停时通过 `.kb-card-toolbar::after`（`top: 100%; height: 10px`）桥接 `8px` 悬停间隙；选中态 `.kb-card-unit.is-selected .kb-card-toolbar::after` 置为 `display: none` 防止折行后遮挡 `.kb-info-quickbar` 点击区；同时 `.kb-card-unit:hover, .kb-card-unit:focus-within` 设为 `z-index: 7`（高于 `.is-selected` 的 `6`），避免跨卡上下遮挡。
+
+#### （18）知识库多列卡片行（`cardRow`）复制后嵌套卡片 ID 碰撞导致多选串行与编辑丢字/错位（问题 34）
+- **现象与原因**：
+  1. **复制整行未刷新嵌套卡片 ID**：`knowledge.js` 的 `cloneBlockDeep(block)` 先前只重置了外层块 `copy.id = crypto.randomUUID()`，却未重新生成 `cardRow.columns[]` 中每张卡片的 `id`（以及卡片内部的 `webLink.id`、`navItems[].id`）。当用户先把两张账号卡拖成一行（`cardRow`），再复制整行生成第 2、3 行（共 3 行 6 张账号卡）时，三行左侧卡共享同一个 `id_A`，三行右侧卡共享同一个 `id_B`。
+  2. **复制页面浅拷贝共享列引用**：`duplicateKnowledgePage()` 先前仅做浅拷贝 `{ ...b, id: crypto.randomUUID() }`，使副本页面与原页面的 `cardRow.columns` 指向同一数组与卡片对象引用。
+  3. **按 `cardId` 线性扫描与全局匹配放大串行**：`selectCardInDom(cardId)` 使用 `root.querySelectorAll('.kb-card-unit[data-kb-card-id="..."]')` 且 `kb-cards.js` 按 `ctx.selectedCardId === card.id` 渲染选中态，导致选中第 1 行第 1 张卡时 3 行第 1 张卡同时高亮；`findCardLocation(cardId)` 从 `blocks[0]` 起线性查找首个匹配 `cardId`，导致编辑第 2/3 行卡片时内容被写到第 1 行卡片上，刷新或重绘后表现出“刚改完的内容消失或跳到了另一张卡”。
+- **预防与修复规范**：
+  1. **深度复制必刷全部嵌套实体 ID**：`cloneBlockDeep()` 对 `cardRow` 遍历 `copy.columns` 调用 `refreshClonedCardIds()`（刷新 `card.id`、`webLink.id`、`navItems[].id`），对单张 `card` 同样刷新 `webLink.id` 与 `navItems[].id`；`duplicateKnowledgePage()` 统一改用 `ensureKnowledgeBlocks(src).map(cloneBlockDeep)`，严禁对包含嵌套数组/对象的块使用浅展开 `{ ...b }`。
+  2. **加载与同步入口无损幂等自愈**：新增 `dedupeKnowledgeBlocksIds(blocks)` 并在 `ensureKnowledgeBlocks(entry)`、`migrateKnowledgeEntries(list)`（覆盖冷启动读取 `localStorage` 与每次云端 `syncCloudEntries` 合并）及拖拽并列合卡后调用；检测到重复/缺失 ID 或共享对象引用（`WeakSet`）时仅断开引用并补新 UUID，**严禁清空或修改任何已有标题、账号、简介、样式及旧密码字段**，也不改写 `entry.updatedAt`，确保存量已串号页面下次打开即可无损自愈，二次遍历严格幂等。
+  3. **卡片交互优先 DOM 坐标定位**：`findCardLocation(cardId, sourceEl)` 优先通过 `sourceEl.closest("[data-kb-card-row]")` + `sourceEl.closest("[data-kb-card-col]")`（或单卡 `[data-kb-block]`）精准定位目标卡片对象再回退线性查找，所有卡片输入、缩放、样式切换、配色、复制、编辑、删除与转行内链接事件均显式传入触发 DOM 节点；`selectCardInDom(cardId, targetCardEl)` 点击卡片时仅高亮当前 `targetCardEl`。
 
 ---
 

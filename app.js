@@ -17,7 +17,7 @@ import {
   handleKnowledgeBack,
   migrateKnowledgeEntries,
   openCreateKnowledgeBaseModal
-} from "./knowledge.js?v=integrity-1";
+} from "./knowledge.js?v=kb-card-id-1";
 import {
   extractPastedLinkData,
   needsLinkTitleHydration,
