@@ -2005,14 +2005,16 @@ body.kb-lobby-dragging *{cursor:grabbing!important}
     box-shadow:0 -8px 28px rgba(20,30,24,.10),0 64px 0 0 #fbfaf6
   }
   #entry-modal.note-sheet-mode.is-open .modal{
+    opacity:1;
     transform:translate3d(0,calc(-1 * var(--tz-ime-inset,0px)),0);
-    transition:transform 260ms cubic-bezier(.32,.72,0,1)
+    transition:transform 260ms cubic-bezier(.32,.72,0,1),opacity 160ms ease-out
   }
   #entry-modal.note-sheet-mode.is-closing .modal{
     transform:translate3d(0,100%,0);
-    transition:transform 220ms cubic-bezier(.4,0,1,1)
+    transition:transform 220ms cubic-bezier(.4,0,1,1),opacity 160ms ease-in
   }
   #entry-modal.note-sheet-mode.is-ime-pending .modal{
+    opacity:0!important;
     transform:translate3d(0,100%,0)!important;
     transition:none!important
   }
@@ -5639,14 +5641,16 @@ html.tz-ime-active #todo-modal.todo-sheet-mode .todo-dialog{
   flex:none
 }
 #todo-modal.todo-sheet-mode.is-open .todo-dialog{
+  opacity:1;
   transform:translate3d(0,calc(-1 * var(--tz-ime-inset,0px)),0);
-  transition:transform 260ms cubic-bezier(.32,.72,0,1)
+  transition:transform 260ms cubic-bezier(.32,.72,0,1),opacity 160ms ease-out
 }
 #todo-modal.todo-sheet-mode.is-closing .todo-dialog{
   transform:translate3d(0,100%,0);
-  transition:transform 220ms cubic-bezier(.4,0,1,1)
+  transition:transform 220ms cubic-bezier(.4,0,1,1),opacity 160ms ease-in
 }
 #todo-modal.todo-sheet-mode.is-ime-pending .todo-dialog{
+  opacity:0!important;
   transform:translate3d(0,100%,0)!important;
   transition:none!important
 }

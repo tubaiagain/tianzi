@@ -1,6 +1,8 @@
+import { readCompleteEntries, hasLegacyPassword, omitPasswords } from "./record-integrity.js?v=integrity-1";
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from "./config.js";
 import { OverlayStore } from "./overlay-store.js?v=ime-smooth-1";
 import {
+  flushKnowledgeSaves, cancelKnowledgeSaves, hasScheduledKnowledgeSave,
   setKnowledgeContext,
   renderKnowledgeWorkspace,
   bindKnowledgeWorkspace,
@@ -79,6 +81,13 @@ const content = document.querySelector("#content");
 const toastElement = document.querySelector("#toast");
 let cloud = null;
 let session = null;
+let toastTimer;
+let cloudReadIncomplete = false;
+const storageFailures = new Set();
+const volatilePending = new Map();
+const remoteWrites = new Map();
+const heldForPasswords = new Set();
+
 let entries = readLocal();
 if (migrateKnowledgeEntries(entries)) persistLocal();
 const _initTodoMig = migrateTodoEntries(entries);
@@ -106,7 +115,6 @@ let searchQuery = "";
 let realtimeChannel = null;
 let lastCloudSyncAt = 0;
 let cloudSyncPromise = null;
-let toastTimer;
 let supabaseModule;
 let passwordSetupPending = ["invite", "recovery"].includes(new URLSearchParams(window.location.hash.slice(1)).get("type"));
 let inlineNoteDraft = "";
@@ -355,7 +363,26 @@ function refreshAllNoteTagPickers() {
   renderNoteTagPicker(modalAuto ? [DEFAULT_NOTE_TAG] : modalSelected, "note-tag-picker", { autoDefault: modalAuto });
   renderNoteTagPicker(inlineAuto ? [DEFAULT_NOTE_TAG] : (inlineSelected.length ? inlineSelected : inlineNoteTags), "note-tag-picker-inline", { autoDefault: inlineAuto });
 }
-function persistLocal() { localStorage.setItem(STORAGE_KEY, JSON.stringify(entries)); localStorage.setItem(MODE_KEY, cloud && session ? "cloud" : "local"); }
+function writeLocalValue(key, value) {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+    storageFailures.delete(key);
+    return true;
+  } catch {
+    if (!storageFailures.has(key)) showToast("本机存储写入失败，请勿关闭页面，先导出备份");
+    storageFailures.add(key);
+    setSyncLabel("本机保存失败", "error");
+    return false;
+  }
+}
+function persistLocal() {
+  if (!writeLocalValue(STORAGE_KEY, JSON.stringify(entries))) return false;
+  // 启动时先迁移缓存，不能在 Auth 初始化前把云端缓存改成本机模式。
+  if (cloud && session) return writeLocalValue(MODE_KEY, "cloud");
+  if (localStorage.getItem(MODE_KEY) !== "cloud") return writeLocalValue(MODE_KEY, "local");
+  return true;
+}
 function schedulePersistLocal() {
   if (localPersistFrame || localPersistTimer) return;
   localPersistFrame = requestAnimationFrame(() => {
@@ -372,11 +399,14 @@ window.addEventListener("pagehide", () => {
   closeMobileSidebar();
   flushNotesOnExit();
   flushScheduledPersist();
+  flushKnowledgeSaves();
 });
 window.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") {
     closeMobileSidebar();
     syncNoteDraftsSnapshot();
+    flushScheduledPersist();
+    flushKnowledgeSaves();
   } else if (document.visibilityState === "visible") {
     closeMobileSidebar();
     void handleAppResume();
@@ -575,7 +605,7 @@ function updateSavedNoteWebLink(linkId, updater) {
       }
       updateNoteCardCollapse(cardEl);
     }
-    if (cloud && session) void saveRemote(entry).then((ok) => { if (ok) clearPendingSync(entry.id); });
+    if (cloud && session) void saveRemote(entry);
     updatedAny = true;
   }
   if (updatedAny) schedulePersistLocal();
@@ -583,7 +613,7 @@ function updateSavedNoteWebLink(linkId, updater) {
 }
 function hydrateNoteLinkMetadata(linkId, url, { editor = null, onChange = null } = {}) {
   if (!linkId || !url) return;
-  fetchLinkMetadata(url).then((meta) => {
+  fetchLinkMetadata(url, showConfirmDialog).then((meta) => {
     if (!meta) return;
     const mergeMeta = (cur) => {
       const shouldUpdateTitle = Boolean(
@@ -937,7 +967,6 @@ function bindNoteRichEditor(editor, toolbar, { onChange, onSubmitShortcut } = {}
           onModeChange: applyNoteEditorLinkMode
         });
       }
-      hydrateNoteLinkMetadata(linkData.id, pastedLink.url, { editor, onChange });
       return;
     }
     const payload = html ? sanitizeNoteHtml(html) : esc(text).replace(/\r\n|\r|\n/g, "<br>");
@@ -1420,6 +1449,15 @@ function renderGroupedNoteCards(list) {
 }
 function showToast(message) { toastElement.textContent = message; toastElement.classList.add("visible"); clearTimeout(toastTimer); toastTimer = setTimeout(() => toastElement.classList.remove("visible"), 2400); }
 function setSyncLabel(text, state = "ok") {
+  if (storageFailures.size) { text = "本机保存失败，请导出"; state = "error"; }
+  else if (session && state === "ok" && cloudReadIncomplete) { text = "云端读取不完整"; state = "error"; }
+  else if (session && state === "ok") {
+    const remaining = pendingRecordCount();
+    if (remaining) {
+      text = heldForPasswords.size ? `${remaining} 条待同步，含旧密码` : `${remaining} 条待同步`;
+      state = heldForPasswords.size ? "error" : "busy";
+    }
+  }
   const color = state === "busy" ? "#d39b56" : state === "error" ? "#c56f62" : "#7a9a79";
   document.querySelector("#sync-label").textContent = text;
   document.querySelector(".sync-state i").style.background = color;
@@ -2646,7 +2684,7 @@ async function trashNoteById(noteId) {
   showToast("已移入回收箱");
   if (cloud && session) {
     markPendingSync(entry.id);
-    void saveRemote(entry).then((ok) => { if (ok) clearPendingSync(entry.id); });
+    void saveRemote(entry);
   }
   return true;
 }
@@ -3480,7 +3518,7 @@ async function restoreTrashedTodos(ids, { exitMultiSelect = false } = {}) {
     if (cloud && session) {
       restored.forEach((task) => {
         markPendingSync(task.id);
-        void saveRemote(task).then((ok) => { if (ok) clearPendingSync(task.id); });
+        void saveRemote(task);
       });
     }
   } finally {
@@ -5367,12 +5405,10 @@ function readNoteDrafts() {
   } catch { return { inline: null, modal: null }; }
 }
 function writeNoteDrafts(drafts) {
-  if (!drafts?.inline && !drafts?.modal) localStorage.removeItem(NOTE_DRAFT_KEY);
-  else localStorage.setItem(NOTE_DRAFT_KEY, JSON.stringify(drafts));
+  writeLocalValue(NOTE_DRAFT_KEY, drafts?.inline || drafts?.modal ? JSON.stringify(drafts) : null);
 }
 let entryMutationSeqCounter = 0;
 const entryMutationSeq = new Map();
-const inFlightSaveRemotes = new Map();
 let realtimeEntriesDirty = false;
 function recordEntryMutation(id) {
   if (!id) return 0;
@@ -5380,40 +5416,39 @@ function recordEntryMutation(id) {
   entryMutationSeq.set(id, entryMutationSeqCounter);
   return entryMutationSeqCounter;
 }
-function readPendingSyncIds() {
+function pendingIds(key) {
+  if (volatilePending.has(key)) return volatilePending.get(key);
   try {
-    const parsed = JSON.parse(localStorage.getItem(NOTE_PENDING_SYNC_KEY) || "[]");
-    return Array.isArray(parsed) ? parsed : [];
+    const ids = JSON.parse(localStorage.getItem(key) || "[]");
+    return Array.isArray(ids) ? ids : [];
   } catch { return []; }
+}
+function updatePending(key, id, add) {
+  const ids = new Set(pendingIds(key));
+  if (add) ids.add(id); else ids.delete(id);
+  if (writeLocalValue(key, ids.size ? JSON.stringify([...ids]) : null)) volatilePending.delete(key);
+  else volatilePending.set(key, [...ids]);
+}
+function readPendingSyncIds() { return pendingIds(NOTE_PENDING_SYNC_KEY); }
+function readPendingDeleteIds() { return pendingIds(PENDING_DELETE_KEY); }
+function pendingRecordCount() {
+  return new Set([...readPendingSyncIds(), ...readPendingDeleteIds()]).size;
 }
 function markPendingSync(id) {
-  if (!id) return;
+  if (!id || (!session && localStorage.getItem(MODE_KEY) !== "cloud")) return;
   recordEntryMutation(id);
-  const next = [...new Set([...readPendingSyncIds(), id])];
-  localStorage.setItem(NOTE_PENDING_SYNC_KEY, JSON.stringify(next));
+  updatePending(NOTE_PENDING_SYNC_KEY, id, true);
 }
 function clearPendingSync(id) {
-  const next = readPendingSyncIds().filter((item) => item !== id);
-  if (next.length) localStorage.setItem(NOTE_PENDING_SYNC_KEY, JSON.stringify(next));
-  else localStorage.removeItem(NOTE_PENDING_SYNC_KEY);
-}
-function readPendingDeleteIds() {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(PENDING_DELETE_KEY) || "[]");
-    return Array.isArray(parsed) ? parsed : [];
-  } catch { return []; }
+  heldForPasswords.delete(id);
+  updatePending(NOTE_PENDING_SYNC_KEY, id, false);
 }
 function markPendingDelete(id) {
-  if (!id) return;
+  if (!id || (!session && localStorage.getItem(MODE_KEY) !== "cloud")) return;
   recordEntryMutation(id);
-  const next = [...new Set([...readPendingDeleteIds(), id])];
-  localStorage.setItem(PENDING_DELETE_KEY, JSON.stringify(next));
+  updatePending(PENDING_DELETE_KEY, id, true);
 }
-function clearPendingDelete(id) {
-  const next = readPendingDeleteIds().filter((item) => item !== id);
-  if (next.length) localStorage.setItem(PENDING_DELETE_KEY, JSON.stringify(next));
-  else localStorage.removeItem(PENDING_DELETE_KEY);
-}
+function clearPendingDelete(id) { updatePending(PENDING_DELETE_KEY, id, false); }
 function syncNoteDraftsSnapshot() {
   const drafts = readNoteDrafts();
   const cleanInline = sanitizeNoteHtml(inlineNoteDraft);
@@ -5484,7 +5519,10 @@ const mobileImeState = {
   animating: false,
   opening: false,
   currentPx: 0,
+  currentImeBottomCss: 0,
+  sysBottomCss: 0,
   targetPx: 0,
+  targetImeBottomCss: 0,
   settledPx: 0,
   lastKnownOpenPx: 0,
   activeSheet: null,
@@ -5587,10 +5625,13 @@ function clearMobileSheetTimers(sheet) {
   }
 }
 
-function applyMobileSheetTransform(sheet, yPx) {
+function applyMobileSheetTransform(sheet, yPx, opacity = null) {
   if (!sheet?.panel) return;
   sheet.lastY = yPx;
   sheet.panel.style.transform = `translate3d(0, ${yPx.toFixed(2)}px, 0)`;
+  if (opacity !== null) {
+    sheet.panel.style.opacity = String(Math.max(0, Math.min(1, opacity)).toFixed(3));
+  }
 }
 
 function cleanupMobileSheetImeState(sheet) {
@@ -5598,6 +5639,7 @@ function cleanupMobileSheetImeState(sheet) {
   clearMobileSheetTimers(sheet);
   sheet.el.classList.remove("is-ime-pending", "is-ime-driven");
   sheet.panel.style.transform = "";
+  sheet.panel.style.opacity = "";
   sheet.closeFinalize = null;
   if (mobileImeState.activeSheet === sheet) {
     mobileImeState.activeSheet = null;
@@ -5624,12 +5666,14 @@ function prepareMobileSheetImeOpen(id) {
     clearMobileSheetTimers(prev);
     prev.el.classList.remove("is-ime-pending", "is-ime-driven");
     prev.panel.style.transform = "";
+    prev.panel.style.opacity = "";
     prev.closeFinalize = null;
   }
 
   lockMobileSheetBackground(true);
   el.classList.remove("is-ime-pending", "is-ime-driven");
   panel.style.transform = "";
+  panel.style.opacity = "";
 
   const sheet = {
     id,
@@ -5638,6 +5682,7 @@ function prepareMobileSheetImeOpen(id) {
     phase: "open",
     sheetHeight: 220,
     closeStartPx: 0,
+    closeStartImeBottomCss: 0,
     lastY: 0,
     openFallbackTimer: 0,
     closeWatchdogTimer: 0,
@@ -5648,7 +5693,7 @@ function prepareMobileSheetImeOpen(id) {
 
   if (mobileImeState.nativeBridge) {
     if (mobileImeState.currentPx <= 4 && !mobileImeState.animating) {
-      // Park cleanly off-screen at bottom edge and let Android WindowInsetsAnimationCompat drive 1:1 rise
+      // Hold invisible until Android WindowInsetsAnimationCompat.onStart fires, then move 1:1 with IME
       sheet.phase = "opening-pending";
       el.classList.add("is-ime-pending");
       sheet.openFallbackTimer = window.setTimeout(() => {
@@ -5657,7 +5702,7 @@ function prepareMobileSheetImeOpen(id) {
           sheet.phase = "open";
           sheet.el.classList.remove("is-ime-pending");
         }
-      }, 150);
+      }, 320);
     } else {
       sheet.phase = "open";
     }
@@ -5677,8 +5722,9 @@ function prepareMobileSheetImeClosing(id) {
     const h = sheet.panel.offsetHeight;
     if (h > 40) sheet.sheetHeight = h;
     sheet.closeStartPx = Math.max(mobileImeState.currentPx, mobileImeState.targetPx, 1);
+    sheet.closeStartImeBottomCss = Math.max(mobileImeState.currentImeBottomCss, mobileImeState.targetImeBottomCss, 1);
     sheet.el.classList.add("is-ime-driven");
-    applyMobileSheetTransform(sheet, wasOpening ? sheet.lastY : -mobileImeState.currentPx);
+    applyMobileSheetTransform(sheet, wasOpening ? sheet.lastY : -mobileImeState.currentPx, 1);
   }
 }
 
@@ -5691,6 +5737,7 @@ function cancelMobileSheetImeClosing(id) {
   sheet.closeFinalize = null;
   sheet.el.classList.remove("is-ime-driven");
   sheet.panel.style.transform = "";
+  sheet.panel.style.opacity = "";
 }
 
 function handleMobileSheetCustomExit(id, el, finalize) {
@@ -5708,6 +5755,7 @@ function handleMobileSheetCustomExit(id, el, finalize) {
       clearMobileSheetTimers(sheet);
       sheet.el.classList.remove("is-ime-pending", "is-ime-driven");
       sheet.panel.style.transform = "";
+      sheet.panel.style.opacity = "";
       sheet.closeFinalize = null;
       mobileImeState.activeSheet = null;
     }
@@ -5723,8 +5771,9 @@ function handleMobileSheetCustomExit(id, el, finalize) {
     const h = sheet.panel.offsetHeight;
     if (h > 40) sheet.sheetHeight = h;
     sheet.closeStartPx = Math.max(mobileImeState.currentPx, mobileImeState.targetPx, 1);
+    sheet.closeStartImeBottomCss = Math.max(mobileImeState.currentImeBottomCss, mobileImeState.targetImeBottomCss, 1);
     sheet.el.classList.add("is-ime-driven");
-    applyMobileSheetTransform(sheet, wasOpening ? sheet.lastY : -mobileImeState.currentPx);
+    applyMobileSheetTransform(sheet, wasOpening ? sheet.lastY : -mobileImeState.currentPx, 1);
   }
 
   const finishClose = () => {
@@ -5748,8 +5797,9 @@ function handleMobileSheetCustomExit(id, el, finalize) {
       // IME did not start closing animation — fall back smoothly to CSS slide-down
       sheet.el.classList.remove("is-ime-driven");
       sheet.panel.style.transform = "";
+      sheet.panel.style.opacity = "";
       sheet.closeWatchdogTimer = window.setTimeout(finishClose, 220);
-    }, 150);
+    }, 180);
   }
 
   return () => {
@@ -5767,16 +5817,26 @@ function scrollOpenExistingNoteEditorToEnd() {
   }
 }
 
-function handleNativeImeStart(openingFlag, targetOverlapPx, wvHeightPx) {
+function handleNativeImeStart(openingFlag, arg1, arg2, arg3) {
+  const hasFullArgs = arguments.length >= 4;
+  const targetImeBottomPx = arg1;
+  const sysBottomPx = hasFullArgs ? arg2 : 0;
+  const wvHeightPx = hasFullArgs ? arg3 : arg2;
+
   const opening = Boolean(openingFlag);
-  const targetCssPx = nativeImePxToCssPx(targetOverlapPx, wvHeightPx);
+  const sysBottomCss = nativeImePxToCssPx(sysBottomPx, wvHeightPx);
+  const targetImeBottomCss = nativeImePxToCssPx(targetImeBottomPx, wvHeightPx);
+  const targetOverlapCss = Math.max(0, targetImeBottomCss - sysBottomCss);
+
   mobileImeState.animating = true;
   mobileImeState.opening = opening;
-  mobileImeState.targetPx = targetCssPx;
-  if (targetCssPx > 40) mobileImeState.lastKnownOpenPx = targetCssPx;
+  mobileImeState.sysBottomCss = sysBottomCss;
+  mobileImeState.targetImeBottomCss = targetImeBottomCss;
+  mobileImeState.targetPx = targetOverlapCss;
+  if (targetOverlapCss > 40) mobileImeState.lastKnownOpenPx = targetOverlapCss;
 
   setMobileImeCssVars({
-    maxInset: opening ? targetCssPx : mobileImeState.settledPx
+    maxInset: opening ? targetOverlapCss : mobileImeState.settledPx
   });
 
   const sheet = mobileImeState.activeSheet;
@@ -5784,21 +5844,22 @@ function handleNativeImeStart(openingFlag, targetOverlapPx, wvHeightPx) {
 
   if (opening && sheet.phase === "opening-pending") {
     clearMobileSheetTimers(sheet);
-    // Measure exact sheet height ONCE after --tz-ime-max-inset is set (while still off-screen)
     const h = sheet.panel.offsetHeight;
     if (h > 40) sheet.sheetHeight = h;
     if (sheet.id === "entry-modal") scrollOpenExistingNoteEditorToEnd();
     sheet.phase = "opening";
     sheet.el.classList.remove("is-ime-pending");
     sheet.el.classList.add("is-ime-driven");
-    applyMobileSheetTransform(sheet, sheet.sheetHeight);
+    // Rigid 1:1 dock at exact keyboard top edge (physical screen bottom = +sysBottomCss)
+    applyMobileSheetTransform(sheet, sysBottomCss, 0.15);
     return;
   }
 
   if (!opening && (sheet.phase === "closing-pending" || sheet.phase === "closing")) {
     sheet.phase = "closing";
     sheet.el.classList.add("is-ime-driven");
-    sheet.closeStartPx = Math.max(mobileImeState.currentPx, targetCssPx, 1);
+    sheet.closeStartPx = Math.max(mobileImeState.currentPx, targetOverlapCss, 1);
+    sheet.closeStartImeBottomCss = Math.max(mobileImeState.currentImeBottomCss, targetImeBottomCss, 1);
     if (sheet.closeWatchdogTimer) {
       clearTimeout(sheet.closeWatchdogTimer);
       sheet.closeWatchdogTimer = 0;
@@ -5815,18 +5876,29 @@ function handleNativeImeStart(openingFlag, targetOverlapPx, wvHeightPx) {
   // Sheet already open and user toggled keyboard manually (e.g., collapse/reopen keyboard while keeping sheet open)
   if (sheet.phase === "open") {
     sheet.el.classList.add("is-ime-driven");
-    applyMobileSheetTransform(sheet, -mobileImeState.currentPx);
+    applyMobileSheetTransform(sheet, -mobileImeState.currentPx, 1);
   }
 }
 
-function handleNativeImeProgress(overlapPx, fraction, wvHeightPx) {
-  const cssPx = nativeImePxToCssPx(overlapPx, wvHeightPx);
+function handleNativeImeProgress(arg0, arg1, arg2, arg3, arg4) {
+  const hasFullArgs = arguments.length >= 5;
+  const predictedImePx = arg0;
+  const sysBottomPx = hasFullArgs ? arg2 : 0;
+  const fraction = hasFullArgs ? arg3 : arg1;
+  const wvHeightPx = hasFullArgs ? arg4 : arg2;
+
+  const sysBottomCss = nativeImePxToCssPx(sysBottomPx, wvHeightPx);
+  const predImeCss = nativeImePxToCssPx(predictedImePx, wvHeightPx);
+  const overlapCss = Math.max(0, predImeCss - sysBottomCss);
   const frac = Math.max(0, Math.min(1, Number(fraction) || 0));
-  mobileImeState.currentPx = cssPx;
+
+  mobileImeState.sysBottomCss = sysBottomCss;
+  mobileImeState.currentImeBottomCss = predImeCss;
+  mobileImeState.currentPx = overlapCss;
 
   const sheet = mobileImeState.activeSheet;
   if (sheet && !sheet.el.hidden) {
-    if (sheet.phase === "opening-pending" && cssPx > 0) {
+    if (sheet.phase === "opening-pending" && predImeCss > 0) {
       clearMobileSheetTimers(sheet);
       const h = sheet.panel.offsetHeight;
       if (h > 40) sheet.sheetHeight = h;
@@ -5836,45 +5908,62 @@ function handleNativeImeProgress(overlapPx, fraction, wvHeightPx) {
       sheet.el.classList.add("is-ime-driven");
     }
     if (sheet.phase === "opening") {
-      const denom = mobileImeState.targetPx > 1 ? mobileImeState.targetPx : 0;
-      const openRatio = denom > 0 ? Math.max(0, Math.min(1, cssPx / denom)) : frac;
-      const y = (1 - openRatio) * sheet.sheetHeight - cssPx;
-      applyMobileSheetTransform(sheet, y);
+      // Strict 1:1 rigid lock: sheet bottom === keyboard top at every frame (1.0x identical velocity)
+      const y = sysBottomCss - predImeCss;
+      const denom = mobileImeState.targetImeBottomCss > 1 ? mobileImeState.targetImeBottomCss : 0;
+      const openRatio = denom > 0 ? Math.max(0, Math.min(1, predImeCss / denom)) : frac;
+      const alpha = Math.min(1, Math.max(0.18, openRatio / 0.18));
+      applyMobileSheetTransform(sheet, y, alpha);
       return;
     }
     if (sheet.phase === "closing" || sheet.phase === "closing-pending") {
       sheet.phase = "closing";
-      const denom = sheet.closeStartPx > 1 ? sheet.closeStartPx : (mobileImeState.targetPx > 1 ? mobileImeState.targetPx : 1);
-      const openRatio = Math.max(0, Math.min(1, cssPx / denom));
-      const y = (1 - openRatio) * sheet.sheetHeight - cssPx;
-      applyMobileSheetTransform(sheet, y);
+      const y = sysBottomCss - predImeCss;
+      const denom = sheet.closeStartImeBottomCss > 1
+        ? sheet.closeStartImeBottomCss
+        : (mobileImeState.targetImeBottomCss > 1 ? mobileImeState.targetImeBottomCss : 1);
+      const closeRatio = Math.max(0, Math.min(1, predImeCss / denom));
+      const alpha = Math.max(0, Math.min(1, closeRatio / 0.25));
+      applyMobileSheetTransform(sheet, y, alpha);
       return;
     }
     if (sheet.phase === "open") {
-      applyMobileSheetTransform(sheet, -cssPx);
+      // Sheet stays open while user hides/shows keyboard: clamp y <= 0 so it rests flush at bottom of WebView
+      const y = Math.min(0, sysBottomCss - predImeCss);
+      applyMobileSheetTransform(sheet, y, 1);
       return;
     }
   }
-  setMobileImeCssVars({ inset: cssPx });
+  setMobileImeCssVars({ inset: overlapCss });
 }
 
-function handleNativeImeEnd(finalOverlapPx, wvHeightPx) {
-  const cssPx = nativeImePxToCssPx(finalOverlapPx, wvHeightPx);
-  mobileImeState.animating = false;
-  mobileImeState.currentPx = cssPx;
-  mobileImeState.settledPx = cssPx;
-  if (cssPx > 40) mobileImeState.lastKnownOpenPx = cssPx;
+function handleNativeImeEnd(arg0, arg1, arg2) {
+  const hasFullArgs = arguments.length >= 3;
+  const finalImeBottomPx = arg0;
+  const sysBottomPx = hasFullArgs ? arg1 : 0;
+  const wvHeightPx = hasFullArgs ? arg2 : arg1;
 
-  setMobileImeCssVars({ inset: cssPx, maxInset: cssPx, settled: cssPx });
+  const sysBottomCss = nativeImePxToCssPx(sysBottomPx, wvHeightPx);
+  const finalImeCss = nativeImePxToCssPx(finalImeBottomPx, wvHeightPx);
+  const overlapCss = Math.max(0, finalImeCss - sysBottomCss);
+
+  mobileImeState.animating = false;
+  mobileImeState.sysBottomCss = sysBottomCss;
+  mobileImeState.currentImeBottomCss = finalImeCss;
+  mobileImeState.currentPx = overlapCss;
+  mobileImeState.settledPx = overlapCss;
+  if (overlapCss > 40) mobileImeState.lastKnownOpenPx = overlapCss;
+
+  setMobileImeCssVars({ inset: overlapCss, maxInset: overlapCss, settled: overlapCss });
 
   const sheet = mobileImeState.activeSheet;
   if (sheet) {
     if (sheet.phase === "closing" || sheet.phase === "closing-pending") {
-      if (cssPx <= 4) {
+      if (overlapCss <= 4) {
         if (sheet.closeFinalize) {
           sheet.closeFinalize();
         } else {
-          applyMobileSheetTransform(sheet, sheet.sheetHeight);
+          applyMobileSheetTransform(sheet, sysBottomCss, 0);
         }
       }
       OverlayStore.repositionActivePopover();
@@ -5886,6 +5975,7 @@ function handleNativeImeEnd(finalOverlapPx, wvHeightPx) {
     // Hand off seamlessly from inline GPU transform to CSS var(--tz-ime-inset) at identical pixel
     sheet.el.classList.add("is-ime-driven");
     sheet.panel.style.transform = "";
+    sheet.panel.style.opacity = "";
     sheet.releaseDrivenRaf = requestAnimationFrame(() => {
       sheet.releaseDrivenRaf = 0;
       if (mobileImeState.activeSheet === sheet && !mobileImeState.animating) {
@@ -5897,22 +5987,33 @@ function handleNativeImeEnd(finalOverlapPx, wvHeightPx) {
   OverlayStore.repositionActivePopover();
 }
 
-function handleNativeImeApply(settledOverlapPx, wvHeightPx) {
+function handleNativeImeApply(arg0, arg1, arg2) {
   if (mobileImeState.animating) return;
-  const cssPx = nativeImePxToCssPx(settledOverlapPx, wvHeightPx);
-  mobileImeState.currentPx = cssPx;
-  mobileImeState.settledPx = cssPx;
-  if (cssPx > 40) mobileImeState.lastKnownOpenPx = cssPx;
+  const hasFullArgs = arguments.length >= 3;
+  const settledImeBottomPx = arg0;
+  const sysBottomPx = hasFullArgs ? arg1 : 0;
+  const wvHeightPx = hasFullArgs ? arg2 : arg1;
 
-  setMobileImeCssVars({ inset: cssPx, maxInset: cssPx, settled: cssPx });
+  const sysBottomCss = nativeImePxToCssPx(sysBottomPx, wvHeightPx);
+  const settledImeCss = nativeImePxToCssPx(settledImeBottomPx, wvHeightPx);
+  const overlapCss = Math.max(0, settledImeCss - sysBottomCss);
+
+  mobileImeState.sysBottomCss = sysBottomCss;
+  mobileImeState.currentImeBottomCss = settledImeCss;
+  mobileImeState.currentPx = overlapCss;
+  mobileImeState.settledPx = overlapCss;
+  if (overlapCss > 40) mobileImeState.lastKnownOpenPx = overlapCss;
+
+  setMobileImeCssVars({ inset: overlapCss, maxInset: overlapCss, settled: overlapCss });
 
   const sheet = mobileImeState.activeSheet;
   if (sheet) {
-    if (sheet.phase === "opening-pending" && cssPx > 4) {
+    if (sheet.phase === "opening-pending" && overlapCss > 4) {
       clearMobileSheetTimers(sheet);
       sheet.phase = "open";
       sheet.el.classList.remove("is-ime-pending");
-    } else if ((sheet.phase === "closing" || sheet.phase === "closing-pending") && cssPx <= 4) {
+      sheet.panel.style.opacity = "";
+    } else if ((sheet.phase === "closing" || sheet.phase === "closing-pending") && overlapCss <= 4) {
       if (sheet.closeFinalize) sheet.closeFinalize();
     }
   }
@@ -6086,33 +6187,67 @@ function entryToRow(entry) {
   const safeTitle = (rawTitle.trim() ? rawTitle : (entry.kind === "knowledge" ? "无标题页面" : "未命名")).slice(0, 120);
   return { id: entry.id, user_id: session.user.id, kind: entry.kind, title: safeTitle, content: entry.content, tags: entry.tags, data: entry.data, created_at: entry.createdAt, updated_at: entry.updatedAt };
 }
+// 同一记录的写入和永久删除串行。只有最新一次操作的成功响应可以清除待同步标记。
+function queueRemoteWrite(id, operation) {
+  const owner = session.user.id;
+  const previous = remoteWrites.get(id);
+  const run = (previous || Promise.resolve()).then(async () => {
+    if (session?.user.id !== owner || remoteWrites.get(id) !== run) return false;
+    try {
+      const { error } = await operation();
+      if (error) throw error;
+      return session?.user.id === owner;
+    } catch {
+      if (session?.user.id === owner) {
+        setSyncLabel("同步失败，待重试", "error");
+        showToast("云端写入失败，请检查网络并重试同步");
+      }
+      return false;
+    }
+  }).finally(() => {
+    if (remoteWrites.get(id) === run) remoteWrites.delete(id);
+  });
+  remoteWrites.set(id, run);
+  return run;
+}
 async function saveRemote(entry) {
   if (!cloud || !session) return true;
-  const snapshotUpdatedAt = entry.updatedAt;
-  recordEntryMutation(entry.id);
-  markPendingSync(entry.id);
-  clearPendingDelete(entry.id);
-  inFlightSaveRemotes.set(entry.id, snapshotUpdatedAt);
-  setSyncLabel("正在同步…", "busy");
-  try {
-    const { error } = await cloud.from("entries").upsert(entryToRow(entry), { onConflict: "id" });
-    if (error) { setSyncLabel("同步失败", "error"); showToast(`已保存在本机，同步失败：${error.message}`); return false; }
-    recordEntryMutation(entry.id);
-    const current = entries.find((item) => item.id === entry.id);
-    if (!current || current.updatedAt === snapshotUpdatedAt) clearPendingSync(entry.id);
-    setSyncLabel("已同步"); return true;
-  } finally {
-    if (inFlightSaveRemotes.get(entry.id) === snapshotUpdatedAt) inFlightSaveRemotes.delete(entry.id);
+  const { id, updatedAt } = entry;
+  const current = entries.find((item) => item.id === id);
+  if (!current || current.updatedAt !== updatedAt || readPendingDeleteIds().includes(id)) return false;
+  markPendingSync(id);
+  if (entry.kind === "knowledge" && hasLegacyPassword(entry.data?.blocks)) {
+    if (!heldForPasswords.has(id)) showToast("请迁出并清除本页旧密码，修改暂留本机");
+    heldForPasswords.add(id);
+    setSyncLabel("等待迁出旧密码", "error");
+    return false;
   }
+  heldForPasswords.delete(id);
+  const seq = entryMutationSeq.get(id);
+  const row = JSON.parse(JSON.stringify(entryToRow(entry), omitPasswords));
+  setSyncLabel("正在同步…", "busy");
+  const ok = await queueRemoteWrite(id, () => cloud.from("entries").upsert(row, { onConflict: "id" }));
+  if (!ok) return false;
+  if (entryMutationSeq.get(id) === seq && entries.find((item) => item.id === id)?.updatedAt === updatedAt) {
+    recordEntryMutation(id);
+    clearPendingSync(id);
+  }
+  setSyncLabel("已同步");
+  return true;
 }
 async function deleteRemote(id) {
   clearPendingSync(id);
-  if (!cloud || !session) return;
+  if (!cloud || !session) return false;
   markPendingDelete(id);
+  const seq = entryMutationSeq.get(id);
   setSyncLabel("正在同步…", "busy");
-  const { error } = await cloud.from("entries").delete().eq("id", id);
-  if (error) { setSyncLabel("同步失败", "error"); showToast(`删除云端记录失败：${error.message}`); }
-  else { clearPendingDelete(id); setSyncLabel("已同步"); }
+  const ok = await queueRemoteWrite(id, () => cloud.from("entries").delete().eq("id", id));
+  if (ok && entryMutationSeq.get(id) === seq) {
+    recordEntryMutation(id);
+    clearPendingDelete(id);
+    setSyncLabel("已同步");
+  }
+  return ok;
 }
 function buildNoteHistory(old, cleanHtml, finalTags, now, action) {
   const snapshot = { savedAt: now, action, content: cleanHtml, richText: true, tags: [...finalTags] };
@@ -6182,7 +6317,7 @@ async function saveNoteRecord(htmlOrText, tags = [], id = "", { isDraft = false,
   if (!silent) showToast(isDraft ? `未保存小记已自动存为「${DRAFT_NOTE_TAG}」` : old ? "小记已保存" : "小记已保存");
   if (cloud && session) {
     markPendingSync(entry.id);
-    void saveRemote(entry).then((ok) => { if (ok) clearPendingSync(entry.id); });
+    void saveRemote(entry);
   }
   return entry;
 }
@@ -6415,7 +6550,7 @@ async function deleteEntryById(id, { skipConfirm = false, permanent = false } = 
     showToast("已移入小记回收箱");
     if (cloud && session) {
       markPendingSync(entry.id);
-      void saveRemote(entry).then((ok) => { if (ok) clearPendingSync(entry.id); });
+      void saveRemote(entry);
     }
     return true;
   }
@@ -6851,7 +6986,7 @@ async function restoreTrashedNotes(ids, { exitMultiSelect = false } = {}) {
     if (cloud && session) {
       restored.forEach((entry) => {
         markPendingSync(entry.id);
-        void saveRemote(entry).then((ok) => { if (ok) clearPendingSync(entry.id); });
+        void saveRemote(entry);
       });
     }
   } finally {
@@ -8345,10 +8480,31 @@ document.addEventListener("pointerdown", (event) => {
     document.querySelector(".topbar")?.classList.remove("search-open");
   }
 }, { capture: true });
-function exportBackupFile() {
+async function prepareExport() {
+  flushScheduledPersist();
+  flushKnowledgeSaves();
+  if (!session && localStorage.getItem(MODE_KEY) !== "cloud") return "local";
+  if (session && await syncCloudEntries({ silent: true, includeTags: true })) return "synced-view";
+  const ok = await showConfirmDialog({
+    title: "云端数据未能完整读取",
+    desc: "仍可导出本机现有记录，但可能缺少其他设备的内容。备份不含账号卡旧密码。",
+    confirmText: "仅导出本机缓存"
+  });
+  return ok ? "cache" : null;
+}
+async function exportBackupFile() {
+  const scope = await prepareExport();
+  if (!scope) return;
   const preCloudEntries = JSON.parse(localStorage.getItem(PRE_CLOUD_KEY) || "[]");
-  const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), entries, noteTags, preCloudEntries }, null, 2)], { type: "application/json" });
-  const url = URL.createObjectURL(blob); const link = document.createElement("a"); link.href = url; link.download = `shipage-backup-${new Date().toISOString().slice(0, 10)}.json`; link.click(); URL.revokeObjectURL(url); showToast("备份文件已导出");
+  const backup = { exportedAt: new Date().toISOString(), scope, entries, noteTags, preCloudEntries };
+  const blob = new Blob([JSON.stringify(backup, omitPasswords, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `shipage-${scope === "cache" ? "cache" : "backup"}-${backup.exportedAt.slice(0, 10)}.json`;
+  link.click();
+  URL.revokeObjectURL(url);
+  showToast(`已导出${scope === "cache" ? "本机缓存" : "备份"}，不含账号卡密码`);
 }
 document.querySelector("#export-button").addEventListener("click", exportBackupFile);
 
@@ -8389,38 +8545,57 @@ async function connectCloud() {
     await recoverInterruptedNoteDrafts();
   }
 }
-function mergePendingLocalEntries(localEntries) {
+function mergePendingLocalEntries(localEntries, serverRows, querySeq) {
   const pendingDeletes = new Set(readPendingDeleteIds());
-  if (pendingDeletes.size) {
-    entries = entries.filter((item) => !pendingDeletes.has(item.id));
-  }
   const pendingIds = new Set(readPendingSyncIds());
-  if (!pendingIds.size) return;
-  for (const localEntry of localEntries) {
-    if (!pendingIds.has(localEntry.id) || pendingDeletes.has(localEntry.id)) continue;
-    const remoteIndex = entries.findIndex((item) => item.id === localEntry.id);
-    const remote = remoteIndex >= 0 ? entries[remoteIndex] : null;
-    if (!remote || new Date(localEntry.updatedAt) >= new Date(remote.updatedAt)) {
-      if (remoteIndex >= 0) entries[remoteIndex] = localEntry; else entries.unshift(localEntry);
-      if ((!remote || new Date(localEntry.updatedAt) > new Date(remote.updatedAt)) && inFlightSaveRemotes.get(localEntry.id) !== localEntry.updatedAt) {
-        void saveRemote(localEntry);
-      }
-    } else {
-      clearPendingSync(localEntry.id);
+  const positions = new Map(entries.map((entry, index) => [entry.id, index]));
+  // 比较原始服务端结果。合并后的 entries 可能已经被较新的本机值替换。
+  for (const local of localEntries) {
+    const id = local.id;
+    if (!pendingIds.has(id) || pendingDeletes.has(id)) continue;
+    const server = serverRows.get(id);
+    if (server && Date.parse(server.updatedAt) > Date.parse(local.updatedAt)
+        && !remoteWrites.has(id) && !hasScheduledKnowledgeSave(id)
+        && (entryMutationSeq.get(id) || 0) <= querySeq && !hasLegacyPassword(local.data?.blocks)) {
+      clearPendingSync(id);
+      continue;
     }
+    const index = positions.get(id);
+    if (index === undefined) entries.push(local);
+    else entries[index] = local;
+    if (remoteWrites.has(id) || hasScheduledKnowledgeSave(id)) continue;
+    if (server && server.updatedAt === local.updatedAt && JSON.stringify(server) === JSON.stringify(local)) {
+      clearPendingSync(id);
+    } else {
+      void saveRemote(local);
+    }
+  }
+  for (const id of pendingDeletes) {
+    if (remoteWrites.has(id)) continue;
+    if (!serverRows.has(id)) clearPendingDelete(id);
+    else void deleteRemote(id);
   }
 }
 async function syncCloudEntries({ silent = false, includeTags = false } = {}) {
   if (!cloud || !session) return false;
+  const owner = session.user.id;
   if (cloudSyncPromise) return cloudSyncPromise;
   cloudSyncPromise = (async () => {
     if (!silent) setSyncLabel("正在读取云端…", "busy");
     const querySeq = entryMutationSeqCounter;
-    const { data, error } = await cloud.from("entries").select("*").order("updated_at", { ascending: false });
-    if (error) {
-      if (!silent) { setSyncLabel("读取失败", "error"); showToast(`云端读取失败：${error.message}`); }
+    let data;
+    try {
+      data = await readCompleteEntries(cloud, owner);
+    } catch {
+      if (session?.user.id === owner) {
+        cloudReadIncomplete = true;
+        setSyncLabel("云端读取不完整", "error");
+        if (!silent) showToast("云端记录未读全，已保留本机内容，请重试");
+      }
       return false;
     }
+    if (session?.user.id !== owner) return false;
+    cloudReadIncomplete = false;
     // 必须在网络请求返回后再读取本地 entries 快照，避免请求期间新建/修改/删除的本地数据被旧快照覆盖
     const previousEntries = [...entries];
     const prevSnapshot = JSON.stringify(entries);
@@ -8429,7 +8604,7 @@ async function syncCloudEntries({ silent = false, includeTags = false } = {}) {
     const previousById = new Map(previousEntries.map((item) => [item.id, item]));
     const pendingDeletes = new Set(readPendingDeleteIds());
     const remoteEntries = (data || []).map(rowToEntry).filter((remote) => !pendingDeletes.has(remote.id));
-    const remoteIdSet = new Set(remoteEntries.map((remote) => remote.id));
+    const serverRows = new Map(data.map(rowToEntry).map((entry) => [entry.id, entry]));
     entries = remoteEntries.map((remote) => {
       const local = previousById.get(remote.id);
       if (local && (local.id === kbEditingId || new Date(local.updatedAt) >= new Date(remote.updatedAt) || (entryMutationSeq.get(local.id) || 0) > querySeq)) {
@@ -8439,12 +8614,12 @@ async function syncCloudEntries({ silent = false, includeTags = false } = {}) {
     });
     for (let i = previousEntries.length - 1; i >= 0; i -= 1) {
       const localEntry = previousEntries[i];
-      if (remoteIdSet.has(localEntry.id) || pendingDeletes.has(localEntry.id)) continue;
+      if (serverRows.has(localEntry.id) || pendingDeletes.has(localEntry.id)) continue;
       if ((entryMutationSeq.get(localEntry.id) || 0) > querySeq) {
         entries.unshift(localEntry);
       }
     }
-    mergePendingLocalEntries(previousEntries);
+    mergePendingLocalEntries(previousEntries, serverRows, querySeq);
     migrateKnowledgeEntries(entries);
     const todoMig = migrateTodoEntries(entries);
     lastCloudSyncAt = Date.now();
@@ -8458,6 +8633,7 @@ async function syncCloudEntries({ silent = false, includeTags = false } = {}) {
       });
     }
     if (includeTags) await loadNoteTagsRemote();
+    if (session?.user.id !== owner) return false;
     const kbTyping = Boolean(document.activeElement?.closest?.("#kb-workspace [contenteditable], #kb-workspace input, #kb-workspace textarea"));
     const noteModalOpen = Boolean(!document.getElementById("entry-modal")?.hidden && activeModalNoteState);
     const inlineNoteTyping = Boolean(document.activeElement?.closest?.("#inline-note-form"));
@@ -8511,17 +8687,31 @@ async function activateSession(newSession) {
   authUi();
   if (alreadyActive) {
     await subscribeCloudRealtime();
-    return;
+    return !cloudReadIncomplete && lastCloudSyncAt > 0;
   }
   if (passwordSetupPending) showModal("password-modal");
   const wasCloud = localStorage.getItem(MODE_KEY) === "cloud";
-  const localEntries = readLocal();
-  if (localEntries.length && !wasCloud && !localStorage.getItem(PRE_CLOUD_KEY)) localStorage.setItem(PRE_CLOUD_KEY, JSON.stringify(localEntries));
+  if (!wasCloud) {
+    cancelKnowledgeSaves();
+    if (entries.length && !localStorage.getItem(PRE_CLOUD_KEY)
+        && !writeLocalValue(PRE_CLOUD_KEY, JSON.stringify(entries))) {
+      cloudReadIncomplete = true;
+      showToast("本机快照写入失败，未替换本机记录，请先导出");
+      return false;
+    }
+    // 旧版知识库在纯本机模式也会留下待同步标记，不能将其上传到新登录的账号。
+    writeLocalValue(NOTE_PENDING_SYNC_KEY, null);
+    writeLocalValue(PENDING_DELETE_KEY, null);
+    volatilePending.clear();
+  }
   const ok = await syncCloudEntries({ includeTags: true });
-  if (!ok) return;
-  if (wasCloud) mergePendingLocalEntries(localEntries);
-  persistLocal(); await recoverInterruptedNoteDrafts(); render(); setSyncLabel("已同步"); checkTodoReminders();
+  if (!ok) return false;
+  await recoverInterruptedNoteDrafts();
+  render();
+  setSyncLabel("已同步");
+  checkTodoReminders();
   await subscribeCloudRealtime();
+  return true;
 }
 document.querySelector("#account-button").addEventListener("click", () => { document.querySelector("#auth-error").textContent = ""; document.querySelector("#auth-title").textContent = session ? "云端账号" : "连接云端同步"; showModal("auth-modal"); });
 document.querySelector("#auth-form").addEventListener("submit", async (event) => {
@@ -8531,9 +8721,32 @@ document.querySelector("#auth-form").addEventListener("submit", async (event) =>
   const { data, error } = await cloud.auth.signInWithPassword({ email, password });
   document.querySelector("#auth-submit").disabled = false; document.querySelector("#auth-submit").textContent = "登录并同步";
   if (error) { document.querySelector("#auth-error").textContent = error.message; return; }
-  await activateSession(data.session); closeModal("auth-modal"); showToast("已连接云端，内容同步完成");
+  await activateSession(data.session);
+  const ok = await (cloudSyncPromise || !cloudReadIncomplete);
+  closeModal("auth-modal");
+  showToast(ok && !pendingRecordCount() && !storageFailures.size ? "已连接云端，内容同步完成" : "已登录，请检查同步状态");
 });
-document.querySelector("#signout-button").addEventListener("click", async () => { if (!cloud) return; await cloud.auth.signOut(); session = null; entries = []; noteTagsPendingRemoteSync = false; noteTagsMutationSeq += 1; inlineNoteDraft = ""; inlineNoteTags = []; activeModalNoteState = null; todoListScope = "all"; pendingStoredTodoListScope = ""; todoView = "all"; todoTagFilterId = ""; pendingStoredTodoTagFilterId = ""; localStorage.removeItem(STORAGE_KEY); localStorage.removeItem(NOTE_DRAFT_KEY); localStorage.removeItem(NOTE_PENDING_SYNC_KEY); localStorage.removeItem(TODO_LIST_SCOPE_KEY); localStorage.removeItem(TODO_VIEW_KEY); localStorage.removeItem(TODO_TAG_FILTER_KEY); localStorage.setItem(MODE_KEY, "local"); render(); authUi(); closeModal("auth-modal"); showToast("已退出云端账号"); });
+document.querySelector("#signout-button").addEventListener("click", async () => {
+  if (!cloud) return;
+  flushScheduledPersist();
+  flushKnowledgeSaves();
+  if (pendingRecordCount() || storageFailures.size) {
+    const leave = await showConfirmDialog({
+      title: "仍有未同步内容", desc: "退出会清除本机缓存，未上传的修改可能丢失。建议先迁出旧密码并完成同步或导出备份。",
+      confirmText: "仍然退出", danger: true
+    });
+    if (!leave) return;
+  }
+  cancelKnowledgeSaves();
+  await cloud.auth.signOut();
+  lastCloudSyncAt = 0;
+  cloudReadIncomplete = false;
+  volatilePending.clear();
+  remoteWrites.clear();
+  heldForPasswords.clear();
+  storageFailures.clear();
+  localStorage.removeItem(PENDING_DELETE_KEY);
+  session = null; entries = []; noteTagsPendingRemoteSync = false; noteTagsMutationSeq += 1; inlineNoteDraft = ""; inlineNoteTags = []; activeModalNoteState = null; todoListScope = "all"; pendingStoredTodoListScope = ""; todoView = "all"; todoTagFilterId = ""; pendingStoredTodoTagFilterId = ""; localStorage.removeItem(STORAGE_KEY); localStorage.removeItem(NOTE_DRAFT_KEY); localStorage.removeItem(NOTE_PENDING_SYNC_KEY); localStorage.removeItem(TODO_LIST_SCOPE_KEY); localStorage.removeItem(TODO_VIEW_KEY); localStorage.removeItem(TODO_TAG_FILTER_KEY); localStorage.setItem(MODE_KEY, "local"); render(); authUi(); closeModal("auth-modal"); showToast("已退出云端账号"); });
 document.querySelector("#password-change-button").addEventListener("click", () => { document.querySelector("#password-form").reset(); document.querySelector("#password-error").textContent = ""; showModal("password-modal"); });
 document.querySelector("#forgot-password").addEventListener("click", async () => {
   const email = document.querySelector("#auth-form").elements.email.value.trim();
@@ -8684,8 +8897,10 @@ document.querySelector("#settings-default-view").addEventListener("change", (eve
 });
 document.querySelector("#settings-sync-now").addEventListener("click", async () => {
   if (!cloud || !session) { showToast("请先登录云端账号"); return; }
+  flushKnowledgeSaves();
   const ok = await syncCloudEntries({ includeTags: true });
-  showToast(ok ? "云端数据已同步" : "云端同步失败");
+  showToast(!ok ? "云端同步失败，已保留本机内容" : storageFailures.size ? "本机缓存写入失败，请先导出"
+    : pendingRecordCount() ? `还有 ${pendingRecordCount()} 条记录待同步` : "云端数据已同步");
 });
 document.querySelector("#settings-manage-tags").addEventListener("click", () => {
   closeModal("settings-modal");
@@ -8699,14 +8914,13 @@ document.querySelector("#settings-export-backup").addEventListener("click", expo
 document.querySelector("#settings-clear-cache").addEventListener("click", async () => {
   if (cloud && session) {
     if (!window.confirm("清理本地缓存后将立即从云端重新拉取数据，确定继续吗？")) return;
-    localStorage.removeItem(STORAGE_KEY);
-    localStorage.removeItem(NOTE_TAGS_KEY);
-    noteTagsPendingRemoteSync = false;
-    noteTagsMutationSeq += 1;
-    entries = [];
-    render();
-    await syncCloudEntries({ includeTags: true });
-    showToast("本地缓存已重建");
+    flushKnowledgeSaves();
+    if (pendingRecordCount() || storageFailures.size) {
+      showToast("本机仍有未保存或未同步内容，请先处理");
+      return;
+    }
+    const ok = await syncCloudEntries({ includeTags: true });
+    showToast(ok && !storageFailures.size ? "本地缓存已刷新" : "未能完整刷新，已保留原缓存");
     return;
   }
   if (!window.confirm("当前处于本机保存模式，清理缓存将移除本机记录。建议先导出 JSON 备份，确定清理吗？")) return;
@@ -8738,6 +8952,8 @@ setKnowledgeContext({
     const globalSearchInput = document.querySelector("#global-search");
     if (globalSearchInput) globalSearchInput.value = "";
   },
+  prepareExport,
+  showConfirmDialog,
   persistLocal,
   saveRemote,
   deleteRemote,

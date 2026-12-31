@@ -13,6 +13,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.SystemClock
 import android.view.ActionMode
 import android.view.View
 import android.webkit.CookieManager
@@ -45,13 +46,19 @@ class MainActivity : AppCompatActivity() {
     private var webImeBridgeReady = false
     private var imeAnimationCount = 0
     private var pendingImeOpening: Boolean? = null
-    private var lastDispatchedImePx = -1
-    private var lastSettledImePx = 0
+    private var imeAnimOpening = true
+    private var imeAnimTargetBottomPx = 0
+    private var prevImeBottomPx = 0
+    private var prevImeFrameMs = 0L
+    private var lastSentPredictedPx = Int.MIN_VALUE
+    private var lastSettledImeBottomPx = 0
+    private var progressJsInFlight = false
+    private var queuedProgressScript: String? = null
 
-    private fun computeImeOverlapPx(insets: WindowInsetsCompat): Int {
-        val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-        val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
-        return (ime.bottom - systemBars.bottom).coerceAtLeast(0)
+    private fun readSystemAndImeBottomPx(insets: WindowInsetsCompat): Pair<Int, Int> {
+        val sysBottom = insets.getInsets(WindowInsetsCompat.Type.systemBars()).bottom
+        val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+        return sysBottom to imeBottom
     }
 
     private fun applyRootPadding(view: View, insets: WindowInsetsCompat) {
@@ -80,6 +87,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun dispatchNativeImeEvent(fn: String, vararg args: Any) {
         if (!webImeBridgeReady || !::webView.isInitialized) return
+        queuedProgressScript = null
         val argStr = args.joinToString(",")
         webView.evaluateJavascript(
             "window.__tzNativeIme&&window.__tzNativeIme.$fn($argStr)",
@@ -87,12 +95,29 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    private fun dispatchNativeImeProgressScript(script: String) {
+        if (!webImeBridgeReady || !::webView.isInitialized) return
+        if (progressJsInFlight) {
+            queuedProgressScript = script
+            return
+        }
+        progressJsInFlight = true
+        webView.evaluateJavascript(script) {
+            progressJsInFlight = false
+            val next = queuedProgressScript
+            queuedProgressScript = null
+            if (next != null) {
+                dispatchNativeImeProgressScript(next)
+            }
+        }
+    }
+
     private fun dispatchNativeImeSettled(insets: WindowInsetsCompat, isEnd: Boolean) {
-        val overlapPx = computeImeOverlapPx(insets)
-        lastSettledImePx = overlapPx
-        lastDispatchedImePx = overlapPx
+        val (sysBottom, imeBottom) = readSystemAndImeBottomPx(insets)
+        lastSettledImeBottomPx = imeBottom
+        lastSentPredictedPx = imeBottom
         val wvHeight = if (::webView.isInitialized && webView.height > 0) webView.height else 1
-        dispatchNativeImeEvent(if (isEnd) "end" else "apply", overlapPx, wvHeight)
+        dispatchNativeImeEvent(if (isEnd) "end" else "apply", imeBottom, sysBottom, wvHeight)
     }
 
     private val downloadReceiver = object : BroadcastReceiver() {
@@ -156,12 +181,21 @@ class MainActivity : AppCompatActivity() {
                             ?: rootContainer.paddingBottom
                         val opening = pendingImeOpening
                             ?: rootInsets?.isVisible(WindowInsetsCompat.Type.ime())
-                            ?: (lastSettledImePx == 0)
+                            ?: (lastSettledImeBottomPx == 0)
                         pendingImeOpening = null
-                        val targetOverlapPx = (bounds.upperBound.bottom - sysBottom).coerceAtLeast(0)
+                        imeAnimOpening = opening
+                        imeAnimTargetBottomPx = bounds.upperBound.bottom.coerceAtLeast(0)
+                        prevImeBottomPx = if (opening) 0 else imeAnimTargetBottomPx
+                        prevImeFrameMs = SystemClock.uptimeMillis()
+                        lastSentPredictedPx = Int.MIN_VALUE
                         val wvHeight = if (::webView.isInitialized && webView.height > 0) webView.height else 1
-                        lastDispatchedImePx = -1
-                        dispatchNativeImeEvent("start", if (opening) 1 else 0, targetOverlapPx, wvHeight)
+                        dispatchNativeImeEvent(
+                            "start",
+                            if (opening) 1 else 0,
+                            imeAnimTargetBottomPx,
+                            sysBottom,
+                            wvHeight
+                        )
                     }
                     return bounds
                 }
@@ -174,12 +208,49 @@ class MainActivity : AppCompatActivity() {
                         (it.typeMask and WindowInsetsCompat.Type.ime()) != 0
                     } ?: return insets
                     if (webImeBridgeReady) {
-                        val overlapPx = computeImeOverlapPx(insets)
+                        val nowMs = SystemClock.uptimeMillis()
+                        val (sysBottom, imeBottom) = readSystemAndImeBottomPx(insets)
                         val frac = imeAnim.interpolatedFraction.coerceIn(0f, 1f)
-                        if (overlapPx != lastDispatchedImePx || frac == 0f || frac == 1f) {
-                            lastDispatchedImePx = overlapPx
+
+                        // Infer direction safeguard if actual motion clearly opposes cached flag
+                        if (imeBottom - prevImeBottomPx > 8) imeAnimOpening = true
+                        else if (prevImeBottomPx - imeBottom > 8) imeAnimOpening = false
+
+                        val rawDtMs = nowMs - prevImeFrameMs
+                        val leadDeltaPx = if (rawDtMs >= 4L && imeBottom != prevImeBottomPx) {
+                            val dtMs = rawDtMs.coerceIn(6L, 40L)
+                            val velocityPxPerMs = (imeBottom - prevImeBottomPx).toFloat() / dtMs.toFloat()
+                            val maxLead = (maxOf(imeBottom, imeAnimTargetBottomPx) / 3).coerceAtLeast(1)
+                            (velocityPxPerMs * 22f * 0.78f).toInt().coerceIn(-maxLead, maxLead)
+                        } else {
+                            0
+                        }
+                        if (imeBottom != prevImeBottomPx) {
+                            prevImeBottomPx = imeBottom
+                            prevImeFrameMs = nowMs
+                        }
+                        val rawPredicted = imeBottom + leadDeltaPx
+                        val targetCap = maxOf(imeBottom, imeAnimTargetBottomPx)
+                        var predicted = if (imeAnimOpening) {
+                            rawPredicted.coerceIn(imeBottom, targetCap)
+                        } else {
+                            rawPredicted.coerceIn(0, imeBottom)
+                        }
+                        // Enforce monotonic motion so damped prediction never dips backward
+                        if (lastSentPredictedPx != Int.MIN_VALUE) {
+                            predicted = if (imeAnimOpening) {
+                                maxOf(predicted, lastSentPredictedPx).coerceAtMost(targetCap)
+                            } else {
+                                minOf(predicted, lastSentPredictedPx).coerceAtLeast(0)
+                            }
+                        }
+
+                        if (predicted != lastSentPredictedPx || frac == 0f || frac == 1f) {
+                            lastSentPredictedPx = predicted
                             val wvHeight = if (::webView.isInitialized && webView.height > 0) webView.height else 1
-                            dispatchNativeImeEvent("progress", overlapPx, frac, wvHeight)
+                            dispatchNativeImeProgressScript(
+                                "window.__tzNativeIme&&window.__tzNativeIme.progress($predicted,$imeBottom,$sysBottom,$frac,$wvHeight)"
+                            )
                         }
                     }
                     return insets
@@ -250,6 +321,8 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 webImeBridgeReady = false
+                progressJsInFlight = false
+                queuedProgressScript = null
                 progressBar.visibility = View.VISIBLE
             }
 
