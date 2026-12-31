@@ -41,10 +41,10 @@ import {
   readVoiceAsrConfig,
   saveVoiceAsrConfig,
   VOICE_ASR_PRESETS
-} from "./voice-capture.js?v=voice-live-2";
+} from "./voice-capture.js?v=voice-live-3";
 
-const APP_WEB_VERSION = "2027.01.01.1";
-const APP_WEB_UPDATED_AT = "2027-01-01 02:35";
+const APP_WEB_VERSION = "2027.01.01.2";
+const APP_WEB_UPDATED_AT = "2027-01-01 02:40";
 const DEFAULT_VIEW_KEY = "tianzi.default-view.v1";
 const NAV_ORDER_KEY = "tianzi.nav-order.v1";
 const MOBILE_BOTTOM_NAV_KEY = "tianzi.mobile-bottom-nav.v2";
@@ -8406,19 +8406,26 @@ function initVoiceCapture() {
     getSupabaseUrl: () => SUPABASE_URL,
     getSupabaseKey: () => SUPABASE_PUBLISHABLE_KEY,
     getAccessToken: () => session?.access_token || "",
-    onOpenLiveSheet: (targetView) => {
+    onOpenLockedSheet: (targetView, { initialText = "" } = {}) => {
       if (targetView === "todos") {
-        openTodoDialog("task", "", { voiceLive: true });
+        openTodoDialog("task", "", { voiceLive: true, initialVoiceText: initialText });
         return {
           modalEl: document.getElementById("todo-modal"),
           dockEl: document.getElementById("todo-voice-dock")
         };
       }
-      openEntry(null, "notes", { voiceLive: true });
+      openEntry(null, "notes", { voiceLive: true, initialText });
       return {
         modalEl: document.getElementById("entry-modal"),
         dockEl: document.getElementById("note-voice-dock")
       };
+    },
+    onOpenPrefilledSheet: (targetView, text) => {
+      if (targetView === "todos") {
+        openTodoDialog("task", "", { initialVoiceText: text });
+      } else {
+        openEntry(null, "notes", { initialText: text });
+      }
     },
     onAppendTranscript: (targetView, text) => {
       if (targetView === "todos") {
@@ -8427,7 +8434,7 @@ function initVoiceCapture() {
         appendVoiceTextToNoteSheet(text);
       }
     },
-    onFinishLiveSheet: (targetView, { hasText, hadSegments } = {}) => {
+    onFinishLockedSheet: (targetView, { hasText, hadSegments } = {}) => {
       if (targetView === "todos") {
         const titleInput = document.querySelector('#todo-form-fields input[name="title"]');
         if (titleInput) titleInput.placeholder = "要完成什么？";
@@ -8445,20 +8452,6 @@ function initVoiceCapture() {
         if (empty && !hasText && !hadSegments) {
           showToast("未录到清晰声音，可直接输入或长按重试");
         }
-      }
-    },
-    onCancelLiveSheet: (targetView) => {
-      if (targetView === "todos") {
-        todoDialogDraft = null;
-        closeModal("todo-modal");
-      } else {
-        const modalEditor = document.querySelector("#modal-note-content");
-        if (modalEditor) {
-          modalEditor.innerHTML = "";
-          modalEditor.dataset.placeholder = "此刻想记下什么？";
-        }
-        activeModalNoteState = null;
-        dismissEntryModal("voice-cancel");
       }
     },
     onOpenSettings: () => openSettingsModal(),

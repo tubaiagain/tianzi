@@ -13,7 +13,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./styles.css?v=voice-live-2" />
+    <link rel="stylesheet" href="./styles.css?v=voice-live-3" />
   </head>
   <body>
     <div class="app-shell">
@@ -373,17 +373,27 @@
     </div>
     <div class="modal-backdrop voice-capture-backdrop" id="voice-capture-modal" hidden>
       <section class="modal voice-capture-card" id="voice-capture-card" role="dialog" aria-modal="true" aria-labelledby="voice-capture-title">
-        <span class="voice-capture-badge" id="voice-capture-badge">小记 · 语音录入</span>
+        <div class="voice-capture-head">
+          <span class="voice-capture-badge" id="voice-capture-badge">小记 · 语音录入</span>
+          <div class="voice-capture-timer" id="voice-capture-timer">00:00</div>
+        </div>
+        <div class="voice-capture-transcript" id="voice-capture-transcript" aria-live="polite">
+          <span class="voice-capture-transcript-placeholder" id="voice-capture-transcript-placeholder">正在聆听，说出的文字会实时显示在这里…</span>
+          <span class="voice-capture-transcript-text" id="voice-capture-transcript-text"></span>
+          <span class="voice-capture-live-tag" id="voice-capture-live-tag" hidden>识别中…</span>
+        </div>
         <div class="voice-capture-wave" id="voice-capture-wave" aria-hidden="true">
           <span></span><span></span><span></span><span></span><span></span><span></span><span></span>
         </div>
         <div class="voice-capture-spinner" aria-hidden="true"></div>
-        <div class="voice-capture-timer" id="voice-capture-timer">00:00</div>
         <h2 class="voice-capture-title" id="voice-capture-title">正在聆听 · 说说此刻的想法</h2>
-        <p class="voice-capture-sub" id="voice-capture-sub">松手转文字 · 上滑取消</p>
+        <p class="voice-capture-sub" id="voice-capture-sub">松手填入小记 · 上滑锁定一直输入文字</p>
+        <div class="voice-capture-gestures" id="voice-capture-gestures">
+          <span class="voice-capture-cue is-cancel"><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.5 8H3.5M7 4.5 3.5 8 7 11.5"/></svg><span>左滑取消</span></span>
+          <span class="voice-capture-cue is-lock"><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 12.5V3.5M4.5 7 8 3.5 11.5 7"/></svg><span>上滑锁定，一直输入</span></span>
+        </div>
         <div class="voice-capture-actions" id="voice-capture-actions" hidden>
-          <button type="button" class="button quiet voice-capture-cancel-btn" id="voice-capture-cancel-btn">取消</button>
-          <button type="button" class="button primary voice-capture-done-btn" id="voice-capture-done-btn" hidden>说完，转文字</button>
+          <button type="button" class="button quiet voice-capture-cancel-btn" id="voice-capture-cancel-btn">取消识别</button>
         </div>
       </section>
     </div>
@@ -393,7 +403,7 @@
         <div class="settings-sections">
           <section class="settings-section">
             <div class="settings-row">
-              <div><strong>版本与更新</strong><small id="settings-version-info">当前网页版本：2027.01.01.1 · 更新时间：2027-01-01 02:35</small></div>
+              <div><strong>版本与更新</strong><small id="settings-version-info">当前网页版本：2027.01.01.2 · 更新时间：2027-01-01 02:40</small></div>
               <button type="button" class="button primary" id="check-update-button">检查更新</button>
             </div>
             <div class="settings-update-box" id="settings-update-box" hidden>
@@ -610,6 +620,6 @@
     <div class="toast" id="toast" role="status"></div>
       </div>
     </div>
-    <script type="module" src="./app.js?v=voice-live-2"></script>
+    <script type="module" src="./app.js?v=voice-live-3"></script>
   </body>
 </html>

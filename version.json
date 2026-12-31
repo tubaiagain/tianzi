@@ -1,7 +1,7 @@
 {
-  "webVersion": "2027.01.01.1",
-  "webUpdatedAt": "2027-01-01 02:35",
-  "webNotes": "小记与待办升级长按实时语音上屏、上滑锁定不限时持续听写与左滑取消，并修复安卓长按自动锁定。",
+  "webVersion": "2027.01.01.2",
+  "webUpdatedAt": "2027-01-01 02:40",
+  "webNotes": "长按弹出居中实时上屏语音卡片（边说边显示文字、提示上滑锁定一直输入与左滑取消），上滑无间隙切入并锁定新建小记/待办持续听写。",
   "androidVersionCode": 2,
   "androidVersionName": "1.1",
   "androidApkUrl": "https://2633310.xyz/downloads/tianzi-latest.apk",

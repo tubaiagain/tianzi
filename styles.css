@@ -6574,9 +6574,9 @@ html.tz-ime-active #todo-modal.todo-sheet-mode .todo-dialog{
   touch-action:none
 }
 .voice-capture-card{
-  width:min(320px,calc(100vw - 40px));
+  width:min(338px,calc(100vw - 36px));
   margin:0;
-  padding:24px 22px 22px;
+  padding:18px 18px 16px;
   border-radius:22px;
   border:1px solid rgba(36,42,39,.06);
   background:#faf9f6;
@@ -6597,6 +6597,13 @@ html.tz-ime-active #todo-modal.todo-sheet-mode .todo-dialog{
   opacity:1;
   transform:scale(1) translateY(0)
 }
+.voice-capture-head{
+  width:100%;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px
+}
 .voice-capture-badge{
   display:inline-flex;
   align-items:center;
@@ -6606,13 +6613,95 @@ html.tz-ime-active #todo-modal.todo-sheet-mode .todo-dialog{
   color:#284638;
   font:500 11.5px/1.2 "Noto Sans SC",sans-serif
 }
+.voice-capture-transcript{
+  width:100%;
+  min-height:76px;
+  max-height:min(30dvh,196px);
+  overflow-y:auto;
+  overscroll-behavior:contain;
+  padding:11px 13px;
+  border-radius:14px;
+  border:1px solid #e6eae2;
+  background:#fff;
+  text-align:left;
+  font:400 14px/1.68 "Noto Sans SC",sans-serif;
+  color:#2c352f;
+  overflow-wrap:anywhere;
+  word-break:break-word;
+  transition:border-color 160ms ease,background 160ms ease
+}
+.voice-capture-transcript-placeholder{
+  color:#98a098;
+  font-size:13px
+}
+.voice-capture-transcript-text{
+  white-space:pre-wrap
+}
+.voice-capture-live-tag{
+  display:inline-flex;
+  align-items:center;
+  margin-left:6px;
+  padding:1px 7px;
+  border-radius:999px;
+  background:#eaf2e8;
+  color:#355947;
+  font:500 11px/1.4 "Noto Sans SC",sans-serif;
+  vertical-align:middle;
+  animation:tz-voice-dot-pulse 1.3s ease-in-out infinite
+}
+.voice-capture-card.is-canceling .voice-capture-transcript{
+  background:#fff9f8;
+  border-color:#f0d6d0;
+  color:#8d4539
+}
+.voice-capture-gestures{
+  width:100%;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  margin-top:2px
+}
+.voice-capture-gestures[hidden]{
+  display:none!important
+}
+.voice-capture-cue{
+  min-width:0;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:5px;
+  padding:7px 11px;
+  border-radius:999px;
+  font:500 11.5px/1.2 "Noto Sans SC",sans-serif;
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  transition:transform 120ms ease,background 160ms ease,color 160ms ease
+}
+.voice-capture-cue.is-cancel{
+  flex:0 0 auto;
+  background:#efefe9;
+  color:#646e66;
+  transform:translateX(calc(var(--voice-left-progress,0) * -5px))
+}
+.voice-capture-cue.is-lock{
+  flex:1;
+  background:#e2ede0;
+  color:#284638;
+  transform:translateY(calc(var(--voice-up-progress,0) * -5px)) scale(calc(1 + var(--voice-up-progress,0) * .04))
+}
+.voice-capture-card.is-canceling .voice-capture-cue.is-cancel{
+  background:#f8e2dd;
+  color:#a84434
+}
 .voice-capture-wave{
-  height:42px;
+  height:32px;
   display:flex;
   align-items:center;
   justify-content:center;
-  gap:6px;
-  margin:4px 0 0
+  gap:5.5px;
+  margin:2px 0 0
 }
 .voice-capture-wave span{
   width:4.5px;
@@ -6664,8 +6753,7 @@ html.tz-ime-active #todo-modal.todo-sheet-mode .todo-dialog{
 .voice-capture-card.is-canceling .voice-capture-title{
   color:#9c3b2c
 }
-.voice-capture-card.is-transcribing .voice-capture-wave,
-.voice-capture-card.is-transcribing .voice-capture-timer{
+.voice-capture-card.is-transcribing .voice-capture-wave{
   display:none
 }
 .voice-capture-card.is-transcribing .voice-capture-spinner{
