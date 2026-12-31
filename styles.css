@@ -6510,3 +6510,195 @@ html.tz-ime-active #todo-modal.todo-sheet-mode .todo-dialog{
     animation:none!important
   }
 }
+
+/* ---- Voice Long-Press Capture Overlay & Settings (Scheme C) ---- */
+.mobile-bottom-nav-plus.is-voice-holding,
+#mobile-note-add.is-voice-holding,
+#mobile-todo-add.is-voice-holding{
+  transform:scale(1.12);
+  box-shadow:0 0 0 8px rgba(40,70,56,.18),0 8px 22px rgba(24,42,33,.28)
+}
+.voice-lp-hint-pill{
+  position:fixed;
+  left:50%;
+  bottom:calc(82px + env(safe-area-inset-bottom));
+  transform:translate(-50%,8px);
+  padding:6px 13px;
+  border-radius:999px;
+  background:#284638;
+  color:#faf9f5;
+  font:500 12px/1.25 "Noto Sans SC",sans-serif;
+  box-shadow:0 8px 22px rgba(24,42,33,.22);
+  pointer-events:none;
+  opacity:0;
+  transition:opacity 220ms ease-out,transform 220ms cubic-bezier(.22,1,.36,1);
+  z-index:var(--z-l2-popover)
+}
+.voice-lp-hint-pill::after{
+  content:"";
+  position:absolute;
+  left:50%;
+  bottom:-5px;
+  width:10px;
+  height:10px;
+  background:#284638;
+  transform:translateX(-50%) rotate(45deg);
+  border-radius:1px
+}
+.voice-lp-hint-pill.is-visible{
+  opacity:1;
+  transform:translate(-50%,0)
+}
+.voice-capture-backdrop{
+  padding:20px;
+  align-items:center;
+  justify-items:center
+}
+.voice-capture-card{
+  width:min(320px,calc(100vw - 40px));
+  margin:0;
+  padding:24px 22px 22px;
+  border-radius:22px;
+  border:1px solid rgba(36,42,39,.06);
+  background:#faf9f6;
+  box-shadow:0 22px 56px rgba(24,34,28,.2);
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  text-align:center;
+  gap:10px;
+  user-select:none;
+  opacity:0;
+  transform:scale(.94) translateY(8px);
+  transition:opacity 180ms ease-out,transform 200ms cubic-bezier(.22,1,.36,1),background 180ms ease,border-color 180ms ease
+}
+.voice-capture-backdrop.is-open .voice-capture-card{
+  opacity:1;
+  transform:scale(1) translateY(0)
+}
+.voice-capture-badge{
+  display:inline-flex;
+  align-items:center;
+  padding:4px 10px;
+  border-radius:999px;
+  background:#eaf0e8;
+  color:#284638;
+  font:500 11.5px/1.2 "Noto Sans SC",sans-serif
+}
+.voice-capture-wave{
+  height:42px;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  gap:6px;
+  margin:4px 0 0
+}
+.voice-capture-wave span{
+  width:4.5px;
+  height:10px;
+  border-radius:999px;
+  background:#3d5a4b;
+  transition:height 70ms linear,background 160ms ease
+}
+.voice-capture-spinner{
+  display:none;
+  width:32px;
+  height:32px;
+  margin:6px 0 4px;
+  border:3px solid #dde6dc;
+  border-top-color:#284638;
+  border-radius:50%;
+  animation:tz-voice-spin .85s linear infinite
+}
+@keyframes tz-voice-spin{
+  to{transform:rotate(360deg)}
+}
+.voice-capture-timer{
+  font:600 14px/1.2 "DM Sans","Noto Sans SC",sans-serif;
+  font-variant-numeric:tabular-nums;
+  color:#496c57
+}
+.voice-capture-title{
+  margin:0;
+  font:600 15.5px/1.35 "Noto Sans SC",sans-serif;
+  color:#1f2521
+}
+.voice-capture-sub{
+  margin:0;
+  font:400 12.5px/1.45 "Noto Sans SC",sans-serif;
+  color:#7e867d
+}
+.voice-capture-card.is-canceling{
+  background:#fdf5f3;
+  border-color:#efd3cd
+}
+.voice-capture-card.is-canceling .voice-capture-badge{
+  background:#f8e2dd;
+  color:#a84434
+}
+.voice-capture-card.is-canceling .voice-capture-wave span{
+  background:#c25848
+}
+.voice-capture-card.is-canceling .voice-capture-timer,
+.voice-capture-card.is-canceling .voice-capture-title{
+  color:#9c3b2c
+}
+.voice-capture-card.is-transcribing .voice-capture-wave,
+.voice-capture-card.is-transcribing .voice-capture-timer{
+  display:none
+}
+.voice-capture-card.is-transcribing .voice-capture-spinner{
+  display:block
+}
+.voice-capture-cancel-btn{
+  margin-top:4px;
+  padding:7px 16px;
+  font-size:12.5px
+}
+.settings-voice-direct-box{
+  margin-top:12px;
+  padding:12px;
+  border-radius:12px;
+  border:1px solid #e7e6de;
+  background:#f7f6f1;
+  display:grid;
+  gap:10px
+}
+.settings-voice-direct-box[hidden]{
+  display:none
+}
+.settings-voice-direct-box .field{
+  gap:5px
+}
+.settings-voice-direct-box .field span{
+  font-size:12px
+}
+.settings-voice-direct-box .field small{
+  color:#848b83;
+  font-weight:400
+}
+.settings-voice-direct-box input,
+.settings-voice-direct-box select{
+  width:100%;
+  min-width:0;
+  padding:8px 10px;
+  border-radius:9px;
+  border:1px solid #ddded6;
+  background:#fff;
+  font-size:13px;
+  color:var(--ink)
+}
+.settings-voice-actions{
+  display:flex;
+  justify-content:flex-end
+}
+@media(prefers-reduced-motion:reduce){
+  .voice-capture-card,
+  .voice-lp-hint-pill,
+  .voice-capture-wave span{
+    transition:none!important
+  }
+  .voice-capture-spinner{
+    animation:none!important
+  }
+}

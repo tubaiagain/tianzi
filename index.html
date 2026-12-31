@@ -13,7 +13,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./styles.css?v=stage1-links-1" />
+    <link rel="stylesheet" href="./styles.css?v=voice-asr-1" />
   </head>
   <body>
     <div class="app-shell">
@@ -90,6 +90,7 @@
     <div id="overlay-portal" class="overlay-portal">
       <div id="overlay-popover-root" class="overlay-layer overlay-layer-popover">
         <div class="mobile-topbar-menu" id="mobile-topbar-menu" hidden></div>
+        <div class="voice-lp-hint-pill" id="voice-lp-hint-pill" role="status" aria-live="polite" hidden>长按可语音输入</div>
       </div>
       <div id="overlay-backdrop" class="overlay-backdrop" hidden></div>
       <div id="overlay-modal-root" class="overlay-layer overlay-layer-modal">
@@ -369,6 +370,19 @@
         </div>
       </section>
     </div>
+    <div class="modal-backdrop voice-capture-backdrop" id="voice-capture-modal" hidden>
+      <section class="modal voice-capture-card" id="voice-capture-card" role="dialog" aria-modal="true" aria-labelledby="voice-capture-title">
+        <span class="voice-capture-badge" id="voice-capture-badge">小记 · 语音录入</span>
+        <div class="voice-capture-wave" id="voice-capture-wave" aria-hidden="true">
+          <span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+        </div>
+        <div class="voice-capture-spinner" aria-hidden="true"></div>
+        <div class="voice-capture-timer" id="voice-capture-timer">00:00</div>
+        <h2 class="voice-capture-title" id="voice-capture-title">正在聆听 · 说说此刻的想法</h2>
+        <p class="voice-capture-sub" id="voice-capture-sub">松手转文字 · 上滑取消</p>
+        <button type="button" class="button quiet voice-capture-cancel-btn" id="voice-capture-cancel-btn" hidden>取消识别</button>
+      </section>
+    </div>
     <div class="modal-backdrop" id="settings-modal" hidden>
       <section class="modal settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
         <header class="modal-header"><div><span class="eyebrow">偏好与维护</span><h2 id="settings-title">设置</h2></div><button class="close-button" data-close="settings-modal" aria-label="关闭">×</button></header>
@@ -399,6 +413,30 @@
                 <option value="assets">财产管理</option>
                 <option value="novels">小说创作</option>
               </select>
+            </div>
+          </section>
+          <section class="settings-section">
+            <div class="settings-row">
+              <div><strong>语音识别（长按 ＋ 录入）</strong><small id="settings-voice-status">在小记、待办页长按新增按钮可语音转文字</small></div>
+              <select class="select-filter" id="settings-voice-mode" aria-label="语音识别通道">
+                <option value="cloud">云端服务（推荐）</option>
+                <option value="direct">本机直连（自填 Key）</option>
+              </select>
+            </div>
+            <div class="settings-voice-direct-box" id="settings-voice-direct-box" hidden>
+              <label class="field"><span>识别服务预设</span>
+                <select id="settings-voice-preset">
+                  <option value="siliconflow">硅基流动 SenseVoiceSmall（国内直连）</option>
+                  <option value="groq">Groq Whisper Large V3 Turbo</option>
+                  <option value="custom">自定义 OpenAI 兼容接口</option>
+                </select>
+              </label>
+              <label class="field"><span>接口地址</span><input id="settings-voice-url" type="url" placeholder="https://api.siliconflow.cn/v1/audio/transcriptions" autocomplete="off" /></label>
+              <label class="field"><span>模型名称</span><input id="settings-voice-model" type="text" placeholder="FunAudioLLM/SenseVoiceSmall" autocomplete="off" /></label>
+              <label class="field"><span>API Key <small>仅存当前设备本机，不上传云端、不进入备份</small></span><input id="settings-voice-key" type="password" placeholder="粘贴你的 API Key" autocomplete="off" /></label>
+              <div class="settings-voice-actions">
+                <button type="button" class="button primary" id="settings-voice-save">保存语音设置</button>
+              </div>
             </div>
           </section>
           <section class="settings-section">
@@ -568,6 +606,6 @@
     <div class="toast" id="toast" role="status"></div>
       </div>
     </div>
-    <script type="module" src="./app.js?v=stage1-links-1"></script>
+    <script type="module" src="./app.js?v=voice-asr-1"></script>
   </body>
 </html>

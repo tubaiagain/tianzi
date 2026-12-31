@@ -1,5 +1,6 @@
 package xyz.a2633310.tianzi
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.DownloadManager
 import android.content.BroadcastReceiver
@@ -15,9 +16,11 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.SystemClock
 import android.view.ActionMode
+import android.view.HapticFeedbackConstants
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -29,6 +32,7 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -54,6 +58,38 @@ class MainActivity : AppCompatActivity() {
     private var lastSettledImeBottomPx = 0
     private var progressJsInFlight = false
     private var queuedProgressScript: String? = null
+    private var pendingAudioPermissionRequest: PermissionRequest? = null
+
+    private fun hasRecordAudioPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private val micPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val pending = pendingAudioPermissionRequest
+        pendingAudioPermissionRequest = null
+        if (pending != null) {
+            try {
+                if (granted) {
+                    pending.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+                } else {
+                    pending.deny()
+                }
+            } catch (_: Exception) {
+                // Ignore if request already expired
+            }
+        }
+        if (::webView.isInitialized) {
+            webView.evaluateJavascript(
+                "window.__tzNativeMicPermission&&window.__tzNativeMicPermission(${if (granted) "true" else "false"})",
+                null
+            )
+        }
+    }
 
     private fun readSystemAndImeBottomPx(insets: WindowInsetsCompat): Pair<Int, Int> {
         val sysBottom = insets.getInsets(WindowInsetsCompat.Type.systemBars()).bottom
@@ -304,6 +340,34 @@ class MainActivity : AppCompatActivity() {
                 progressBar.progress = newProgress
                 progressBar.visibility = if (newProgress >= 100) View.GONE else View.VISIBLE
             }
+
+            override fun onPermissionRequest(request: PermissionRequest?) {
+                if (request == null) return
+                runOnUiThread {
+                    val origin = request.origin
+                    val allowedOrigin = origin != null &&
+                        origin.scheme == "https" &&
+                        origin.host in setOf("2633310.xyz", "www.2633310.xyz")
+                    val wantsAudio = PermissionRequest.RESOURCE_AUDIO_CAPTURE in request.resources
+                    if (!allowedOrigin || !wantsAudio) {
+                        request.deny()
+                        return@runOnUiThread
+                    }
+                    if (hasRecordAudioPermission()) {
+                        request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+                    } else {
+                        pendingAudioPermissionRequest?.deny()
+                        pendingAudioPermissionRequest = request
+                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                }
+            }
+
+            override fun onPermissionRequestCanceled(request: PermissionRequest?) {
+                if (pendingAudioPermissionRequest == request) {
+                    pendingAudioPermissionRequest = null
+                }
+            }
         }
 
         webView.webViewClient = object : WebViewClient() {
@@ -397,6 +461,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        pendingAudioPermissionRequest?.deny()
+        pendingAudioPermissionRequest = null
         if (downloadReceiverRegistered) {
             unregisterReceiver(downloadReceiver)
             downloadReceiverRegistered = false
@@ -433,6 +499,35 @@ class MainActivity : AppCompatActivity() {
                     if (imeAnimationCount == 0) {
                         dispatchNativeImeSettled(latestInsets, isEnd = false)
                     }
+                }
+            }
+            return true
+        }
+
+        @JavascriptInterface
+        fun hasMicPermission(): Boolean {
+            return hasRecordAudioPermission()
+        }
+
+        @JavascriptInterface
+        fun requestMicPermission(): Boolean {
+            if (hasRecordAudioPermission()) return true
+            runOnUiThread {
+                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+            return false
+        }
+
+        @JavascriptInterface
+        fun hapticTick(kind: String?): Boolean {
+            runOnUiThread {
+                if (::webView.isInitialized) {
+                    val feedback = if (kind == "cancel") {
+                        HapticFeedbackConstants.CLOCK_TICK
+                    } else {
+                        HapticFeedbackConstants.LONG_PRESS
+                    }
+                    webView.performHapticFeedback(feedback)
                 }
             }
             return true

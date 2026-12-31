@@ -18,7 +18,7 @@ import {
   compressFileToCoverImage,
   searchOnlineCovers
 } from "./kb-pickers.js?v=knowledge-notion-46";
-import { OverlayStore } from "./overlay-store.js?v=stage1-links-1";
+import { OverlayStore } from "./overlay-store.js?v=voice-asr-1";
 import {
   CARD_STYLES,
   NOTE_CARD_TONES,
@@ -27,7 +27,7 @@ import {
   createWebLinkInfoCard,
   renderCardBlockMarkup,
   openCardEditorPopover
-} from "./kb-cards.js?v=stage1-links-1";
+} from "./kb-cards.js?v=voice-asr-1";
 import {
   ATOM_THEMES,
   ATOM_THEME_KEYS,
@@ -62,7 +62,7 @@ import {
   showLinkQuickBar,
   refreshLinkFloatingUi,
   bindLinkHoverScope
-} from "./link-rich.js?v=stage1-links-1";
+} from "./link-rich.js?v=voice-asr-1";
 
 const KB_SIDEBAR_WIDTH_KEY = "tianzi.kb-sidebar-width.v1";
 const KB_SIDEBAR_COLLAPSED_KEY = "tianzi.kb-sidebar-collapsed.v1";

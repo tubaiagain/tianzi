@@ -1,6 +1,6 @@
 import { readCompleteEntries, hasLegacyPassword, omitPasswords } from "./record-integrity.js?v=integrity-1";
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from "./config.js";
-import { OverlayStore } from "./overlay-store.js?v=stage1-links-1";
+import { OverlayStore } from "./overlay-store.js?v=voice-asr-1";
 import {
   flushKnowledgeSaves, cancelKnowledgeSaves, hasScheduledKnowledgeSave,
   setKnowledgeContext,
@@ -18,7 +18,7 @@ import {
   migrateKnowledgeEntries,
   openCreateKnowledgeBaseModal,
   getKnowledgeRootId
-} from "./knowledge.js?v=stage1-links-1";
+} from "./knowledge.js?v=voice-asr-1";
 import {
   extractPastedLinkData,
   needsLinkTitleHydration,
@@ -34,7 +34,13 @@ import {
   closeLinkFloatingUi,
   bindLinkHoverScope,
   bindGlobalBrokenImageGuard
-} from "./link-rich.js?v=stage1-links-1";
+} from "./link-rich.js?v=voice-asr-1";
+import {
+  createVoiceCaptureController,
+  readVoiceAsrConfig,
+  saveVoiceAsrConfig,
+  VOICE_ASR_PRESETS
+} from "./voice-capture.js?v=voice-asr-1";
 
 const APP_WEB_VERSION = "2026.11.30.2";
 const APP_WEB_UPDATED_AT = "2026-11-30 21:28";
@@ -83,6 +89,7 @@ const content = document.querySelector("#content");
 const toastElement = document.querySelector("#toast");
 let cloud = null;
 let session = null;
+let voiceCapture = null;
 let toastTimer;
 let cloudReadIncomplete = false;
 const storageFailures = new Set();
@@ -398,6 +405,7 @@ function flushScheduledPersist() {
   localPersistFrame = 0; localPersistTimer = 0; persistLocal();
 }
 window.addEventListener("pagehide", () => {
+  voiceCapture?.cancel();
   closeMobileSidebar();
   flushNotesOnExit();
   flushScheduledPersist();
@@ -405,6 +413,7 @@ window.addEventListener("pagehide", () => {
 });
 window.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") {
+    voiceCapture?.cancel();
     closeMobileSidebar();
     syncNoteDraftsSnapshot();
     flushScheduledPersist();
@@ -2512,7 +2521,7 @@ function renderTodoDesktopFields(fields) {
   const tagInput = fields.querySelector("[data-todo-draft-tag-input]");
   if (tagInput) syncNoteTagInputWidth(tagInput);
 }
-function openTodoDialog(action = "task", id = "") {
+function openTodoDialog(action = "task", id = "", options = {}) {
   todoDialogAction = "task";
   todoDialogId = id;
   todoDialogSubmitted = false;
@@ -2523,6 +2532,14 @@ function openTodoDialog(action = "task", id = "") {
   const isMobileTodo = window.matchMedia("(max-width: 760px)").matches;
   modalBackdrop.classList.toggle("todo-sheet-mode", isMobileTodo);
   modalBackdrop.classList.toggle("todo-mobile-sheet", isMobileTodo);
+
+  const voiceRaw = !record && options?.initialVoiceText ? String(options.initialVoiceText).trim() : "";
+  const voiceLines = voiceRaw ? voiceRaw.split(/\n+/).map((s) => s.trim()).filter(Boolean) : [];
+  const voiceTitle = voiceLines.length ? voiceLines[0].slice(0, 120).replace(/[\uD800-\uDBFF]$/, "") : "";
+  const voiceNote = voiceRaw && (voiceLines.length > 1 || voiceLines[0].length > 120)
+    ? voiceRaw.slice(0, 4000).replace(/[\uD800-\uDBFF]$/, "")
+    : "";
+  const voiceDate = voiceRaw ? detectNoteDateSuggestion(voiceRaw) : null;
 
   const initialTagIds = record
     ? [...todoTaskTagIds(record)]
@@ -2537,9 +2554,9 @@ function openTodoDialog(action = "task", id = "") {
   todoDialogDraft = {
     isNew: !record,
     id: record?.id || "",
-    title: record?.title || "",
-    content: record?.content || "",
-    dueStart: record?.data?.dueStart || "",
+    title: record?.title || voiceTitle || "",
+    content: record?.content || voiceNote || "",
+    dueStart: record?.data?.dueStart || voiceDate?.iso || "",
     dueEnd: record?.data?.dueEnd || "",
     remindAt: record?.data?.remindAt || "",
     priority: [0, 1, 2, 3].includes(Number(record?.data?.priority)) ? Number(record.data.priority) : 0,
@@ -2557,6 +2574,9 @@ function openTodoDialog(action = "task", id = "") {
   else renderTodoDesktopFields(fields);
 
   showModal("todo-modal");
+  if (voiceDate?.label) {
+    showToast(`已自动识别时间：${voiceDate.label}`);
+  }
   const focusInput = fields.querySelector('input[name="title"]');
   if (focusInput) {
     focusInput.focus({ preventScroll: true });
@@ -3897,11 +3917,16 @@ function bindTodoListInteractions(scope) {
 function bindTodoHeaderChrome() {
   if (todoHeaderChromeBound) return;
   todoHeaderChromeBound = true;
-  document.getElementById("mobile-todo-add")?.addEventListener("click", (event) => {
-    event.stopPropagation();
-    OverlayStore.closePopover("todo-add");
-    openTodoDialog("task");
-  });
+  const mobileTodoAddBtn = document.getElementById("mobile-todo-add");
+  if (mobileTodoAddBtn) {
+    voiceCapture?.attachLongPress(mobileTodoAddBtn);
+    mobileTodoAddBtn.addEventListener("click", (event) => {
+      if (voiceCapture?.shouldSuppressClick()) { event.preventDefault(); event.stopPropagation(); return; }
+      event.stopPropagation();
+      OverlayStore.closePopover("todo-add");
+      openTodoDialog("task");
+    });
+  }
   document.getElementById("mobile-todo-tag-title-btn")?.addEventListener("click", (event) => {
     event.stopPropagation();
     closeMobileSidebar();
@@ -4402,6 +4427,9 @@ function render() {
   OverlayStore.pruneDisconnectedPopover();
   bindTodo();
   bindKnowledgeWorkspace();
+  if (currentView === "notes" || currentView === "todos") {
+    requestAnimationFrame(() => voiceCapture?.maybeShowFirstTimeHint());
+  }
   document.querySelectorAll("[data-view-link]").forEach((el) => el.addEventListener("click", (event) => { event.preventDefault(); setView(el.dataset.viewLink); }));
   document.querySelectorAll("[data-new]").forEach((el) => el.addEventListener("click", () => el.dataset.new === "notes" ? startNoteCapture() : openEntry(null, el.dataset.new)));
   document.querySelectorAll("[data-edit]").forEach(bindEntryCardEdit);
@@ -4966,7 +4994,7 @@ function keepNoteEditorScrolledToEnd(el, { durationMs = 700 } = {}) {
   };
   scrollToEnd();
 }
-function openEntry(entry = null, kind = "notes") {
+function openEntry(entry = null, kind = "notes", options = {}) {
   const selectedKind = entry?.kind || kind;
   form.reset(); setKindForm(selectedKind);
   form.dataset.entryKind = selectedKind;
@@ -5013,8 +5041,11 @@ function openEntry(entry = null, kind = "notes") {
   if (selectedKind === "notes") {
     ensureModalNoteEditorBound();
     const modalEditor = document.querySelector("#modal-note-content");
-    modalEditor.innerHTML = entry ? noteDisplayHtml(entry) : "";
-    const originalHtml = sanitizeNoteHtml(modalEditor.innerHTML);
+    const voiceInitialHtml = !entry && options?.initialText
+      ? esc(String(options.initialText).trim()).replace(/\n/g, "<br>")
+      : "";
+    modalEditor.innerHTML = entry ? noteDisplayHtml(entry) : voiceInitialHtml;
+    const originalHtml = entry ? sanitizeNoteHtml(modalEditor.innerHTML) : "";
     const originalTags = entry?.tags ? [...entry.tags] : [];
     activeModalNoteState = { id: entry?.id || "", isNew: !entry, originalHtml, originalTags };
     renderNoteTagPicker(entry ? (entry.tags || []) : [DEFAULT_NOTE_TAG], "note-tag-picker", { autoDefault: !entry });
@@ -8261,7 +8292,35 @@ function triggerMobileQuickAdd() {
   else if (["skills", "assets"].includes(currentView)) openEntry(null, currentView);
   else openEntry(null, "notes");
 }
-document.querySelector("#mobile-note-add").addEventListener("click", triggerMobileQuickAdd);
+function initVoiceCapture() {
+  if (voiceCapture) return voiceCapture;
+  voiceCapture = createVoiceCaptureController({
+    getView: () => currentView,
+    getSupabaseUrl: () => SUPABASE_URL,
+    getSupabaseKey: () => SUPABASE_PUBLISHABLE_KEY,
+    getAccessToken: () => session?.access_token || "",
+    onTranscript: (targetView, text) => {
+      if (targetView === "todos") {
+        openTodoDialog("task", "", { initialVoiceText: text });
+      } else {
+        openEntry(null, "notes", { initialText: text });
+      }
+    },
+    onOpenSettings: () => openSettingsModal(),
+    showToast
+  });
+  return voiceCapture;
+}
+initVoiceCapture();
+
+const mobileNoteAddBtn = document.querySelector("#mobile-note-add");
+if (mobileNoteAddBtn) {
+  voiceCapture.attachLongPress(mobileNoteAddBtn);
+  mobileNoteAddBtn.addEventListener("click", (event) => {
+    if (voiceCapture.shouldSuppressClick()) { event.preventDefault(); event.stopPropagation(); return; }
+    triggerMobileQuickAdd();
+  });
+}
 document.querySelector("#tag-create-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const input = event.currentTarget.elements.tag;
@@ -8490,8 +8549,10 @@ function renderMobileBottomNav() {
     </div>`;
   }).join("");
   nav.querySelectorAll("[data-bnav-center-add]").forEach((btn) => {
+    voiceCapture?.attachLongPress(btn);
     btn.addEventListener("click", (event) => {
       event.stopPropagation();
+      if (voiceCapture?.shouldSuppressClick()) { event.preventDefault(); return; }
       triggerMobileQuickAdd();
     });
   });
@@ -9545,9 +9606,10 @@ async function syncCloudEntries({ silent = false, includeTags = false } = {}) {
     const todoTagOpen = Boolean(!document.getElementById("todo-tag-manager-modal")?.hidden);
     const todoQuickTyping = Boolean(document.activeElement?.closest?.("#todo-quick-form"));
     const sourcePreviewOpen = Boolean(!document.getElementById("note-source-preview-modal")?.hidden);
+    const voiceCaptureOpen = Boolean(!document.getElementById("voice-capture-modal")?.hidden);
     const noteActionOpen = Boolean(!document.getElementById("note-action-modal")?.hidden);
     const todoBusy = todoAutoCompleteTimers.size > 0 || todoMultiSelect;
-    if ((JSON.stringify(entries) !== prevSnapshot || !silent) && !(silent && (kbTyping || noteModalOpen || inlineNoteTyping || todoModalOpen || todoTrashOpen || todoTagOpen || todoQuickTyping || sourcePreviewOpen || noteActionOpen || todoBusy))) render();
+    if ((JSON.stringify(entries) !== prevSnapshot || !silent) && !(silent && (kbTyping || noteModalOpen || inlineNoteTyping || todoModalOpen || todoTrashOpen || todoTagOpen || todoQuickTyping || sourcePreviewOpen || voiceCaptureOpen || noteActionOpen || todoBusy))) render();
     setSyncLabel("已同步");
     return true;
   })().finally(() => {
@@ -9705,6 +9767,34 @@ function getAndroidBridgeInfo() {
   }
 }
 
+function syncSettingsVoiceUi() {
+  const cfg = readVoiceAsrConfig();
+  const modeEl = document.querySelector("#settings-voice-mode");
+  const directBox = document.querySelector("#settings-voice-direct-box");
+  const presetEl = document.querySelector("#settings-voice-preset");
+  const urlEl = document.querySelector("#settings-voice-url");
+  const modelEl = document.querySelector("#settings-voice-model");
+  const keyEl = document.querySelector("#settings-voice-key");
+  const statusEl = document.querySelector("#settings-voice-status");
+  if (modeEl) modeEl.value = cfg.mode;
+  if (directBox) directBox.hidden = cfg.mode !== "direct";
+  if (presetEl) presetEl.value = cfg.preset;
+  if (urlEl) urlEl.value = cfg.apiUrl;
+  if (modelEl) modelEl.value = cfg.model;
+  if (keyEl) keyEl.value = cfg.apiKey;
+  if (statusEl) {
+    if (cfg.mode === "direct") {
+      statusEl.textContent = cfg.apiUrl && cfg.apiKey
+        ? `已配置本机直连（${cfg.model || "自定义模型"}），长按小记/待办 ＋ 即可说话`
+        : "请选择服务预设并填写本机 API Key（仅存本机，不上传云端）";
+    } else {
+      statusEl.textContent = (cloud && session)
+        ? "已就绪：将经由天资云端语音服务识别（在小记/待办页长按 ＋ 说话）"
+        : "云端模式需先登录账号，或切换为「本机直连」填写自己的 API Key";
+    }
+  }
+}
+
 function openSettingsModal() {
   const androidInfo = getAndroidBridgeInfo();
   const versionInfoEl = document.querySelector("#settings-version-info");
@@ -9715,6 +9805,7 @@ function openSettingsModal() {
   defaultViewSelect.value = getDefaultInitialView();
   document.querySelector("#settings-sync-now").disabled = !(cloud && session);
   document.querySelector("#settings-update-box").hidden = true;
+  syncSettingsVoiceUi();
   showModal("settings-modal");
 }
 
@@ -9799,6 +9890,37 @@ document.querySelector("#check-update-button").addEventListener("click", () => {
 document.querySelector("#apply-update-button").addEventListener("click", () => { void applyLatestUpdate(); });
 document.querySelector("#settings-default-view").addEventListener("change", (event) => {
   setDefaultInitialView(event.target.value);
+});
+document.querySelector("#settings-voice-mode")?.addEventListener("change", (event) => {
+  const mode = event.target.value === "direct" ? "direct" : "cloud";
+  const cfg = readVoiceAsrConfig();
+  saveVoiceAsrConfig({ ...cfg, mode });
+  syncSettingsVoiceUi();
+  if (mode === "cloud") showToast("已切换为云端语音服务");
+});
+document.querySelector("#settings-voice-preset")?.addEventListener("change", (event) => {
+  const preset = event.target.value;
+  const info = VOICE_ASR_PRESETS[preset];
+  const urlEl = document.querySelector("#settings-voice-url");
+  const modelEl = document.querySelector("#settings-voice-model");
+  if (info && preset !== "custom") {
+    if (urlEl) urlEl.value = info.apiUrl;
+    if (modelEl) modelEl.value = info.model;
+  }
+});
+document.querySelector("#settings-voice-save")?.addEventListener("click", () => {
+  const mode = document.querySelector("#settings-voice-mode")?.value === "direct" ? "direct" : "cloud";
+  const preset = document.querySelector("#settings-voice-preset")?.value || "siliconflow";
+  const apiUrl = (document.querySelector("#settings-voice-url")?.value || "").trim();
+  const model = (document.querySelector("#settings-voice-model")?.value || "").trim();
+  const apiKey = (document.querySelector("#settings-voice-key")?.value || "").trim();
+  if (mode === "direct" && (!apiUrl || !apiKey)) {
+    showToast("请填写完整的接口地址和 API Key");
+    return;
+  }
+  saveVoiceAsrConfig({ mode, preset, apiUrl, model, apiKey });
+  syncSettingsVoiceUi();
+  showToast("语音识别设置已保存（仅存本机）");
 });
 document.querySelector("#settings-sync-now").addEventListener("click", async () => {
   if (!cloud || !session) { showToast("请先登录云端账号"); return; }

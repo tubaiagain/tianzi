@@ -11,6 +11,7 @@
 - **小说创作：** 书架管理作品；作品内管理卷、章节、顺序和范围。章节正文自动保存，支持加粗和斜体。大纲、章纲、灵感可以作为项目素材管理。
 - **待办：** 位于工作空间导航末尾，已全面升级为 **「标签替代清单」** 的统一多标签体系（无需额外 SQL 迁移；存量自定义清单与旧单标签自动幂等迁移为全局 `# 标签`）。移动端（`≤700px`）采用与「小记」统一对齐的暖灰画布（`#F6F6F2`）、暖象牙白顶栏（`rgba(251,250,247,.96)`、`1px solid #e5e5dc`）与深森林绿主色（`#3D5A4B`），切页标题直接呈现无渐现动画；去掉外层大白框套娃，每条任务为独立纯白浮层卡片（圆角 `16px`、轻弥散阴影、主标题 `600 14px/1.42`、子任务 `13px`）；顶栏右上角内置 `+` 新建入口，彻底移除右下角悬浮绿色 `+` FAB 与页面底部标语。横向标签胶囊栏与小记完全一致（透明底 `#d8d9d0` 描边、`padding: 12px 16px 10px`、胶囊 `6px 14px` `12.5px`、选中态 `#3d5a4b` 白字），选中标签后自动隐藏卡片底部同名标签避免重复；筛选排序行左侧提供 `待完成（默认）/ 已完成 / 全部` 状态下拉（附实时数量统计，非默认视图切换为浅鼠尾草绿胶囊），右侧提供排序下拉（`按时间 / 按创建时间 / 按优先级`；已完成视图为 `按完成时间`）及 `列表 / 看板 / 日历` 视图切换图标；右上角紧凑版 `···` 菜单（`13px`）包含 **`标签`（附实时数量角标，点击打开标题为「待办标签」的抽屉）、`回收箱`（含角标）** 与持久化 **视图精简** 开关（`隐藏标签栏` 后顶栏自动直接切换为 `全部待办 ▾` / `# 标签名 ▾` 下拉标题；`隐藏筛选与排序` 开启时若不在默认待完成视图会自动防呆重置回 `待完成`；已移除顶栏「多选」，保留长按卡片 `450ms` 触发多选）。支持自动时间分组（`已过期 → 今天 → 即将到来 → 无日期`；已完成按完成日期倒序分组）、1 行浅灰备注摘要、卡片长按多选批量处理、单条 `···` 菜单（`编辑 / 复制文本 / 移入回收箱`，`13px`）、严格的总待办 ↔ 子待办联动（子全勾 `350ms` 自动完成总待办并折叠移出；取消任一子待办立即撤销总待办；取消总待办无损保留子待办原状态；直接勾选总待办视觉统一置灰划线但保留子待办原始值；**已完成子待办达到 5 条时卡片与编辑界面自动隐藏已完成项并实时同步数量**，开启「隐藏已完成」后再勾选新项会立即隐藏）、去表单化无边框底部弹窗（高斯模糊遮罩、`24px` 顶部圆角、标题/备注/添加栏/标签/工具栏固定且仅中间子待办列表使用 `4px` 细滚动条局部上下滑动、回车连续添加子任务、日期/优先级快捷浮层、多标签与 `＋ 添加标签`、右下角 `↑`/`✓` 提交按钮）、专用「待办标签」Bottom Sheet（置顶/重命名/删除/清理空标签）以及真实执行 **30 天自动清理** 的「待办回收箱」Bottom Sheet。提醒仅在网站或安卓应用打开时检查。
 - **移动端底部导航栏（`≤700px`）：** 底部固定展示 5 栏导航，默认顺序为 **日常**（占位模块，暂未启用业务）、**待办**、中间独立圆形新建按钮（`50×50px`、`top: -12px`，外包同心 `62×62px` 纯白挖孔弧形托槽并遮盖正下方水平顶边细线，点击按当前页面执行上下文新建——小记页新建小记、待办页新建待办等，按钮内采用统一 `1.85px` 线性矢量图标，随页面微变且日常页为「钢笔尖 + 四角星」）、**小记**、**知识库**。未选中采用细线轮廓 SVG 图标（`1.65px` 描边），选中态自动切换为 `#284638` 实心反色（白色镂空细节）SVG 图标并带轻弹动画。开启中间新建按钮时自动隐藏各页面右下角悬浮 `＋` 及待办页顶栏重复的 `#mobile-todo-add`。左上角打开左侧目录（宽度 `min(62vw, 272px)`，暖白底色 `#FAF9F5`，移动端隐藏原 `工作空间` 导航列表、折叠灰底栏与独立 `只属于你的空间` 卡片，桌面端保留）即可直接管理「底部栏设置」：单张纯白圆角卡片展示 5 栏（按住左侧 6 点手柄 `⋮⋮` 平滑拖拽重排，点击任意非锁定行可弹出 Portal 底部选择弹窗 `#custom-slot-sheet-modal` 替换/互换任意 8 个模块或「暂不绑定」）；下方提供「底部栏中间显示「+」」开关（开启时中间固定为 `新建「+」`，若当前存在未绑定的「自定义」空位且中间已有模块，则用 `+` 取代「自定义」并将原中间模块移至原先「自定义」位置；关闭后中间解锁为可自定义槽位，5 项均可自由拖拽与绑定）、「启动默认界面」卡片（复用 `tianzi.default-view.v1` 并与 `#settings-default-view` 双向同步，**仅允许选择当前底部栏中已有的板块**，未在底栏的板块置灰禁选并附带禁止图标；移除原默认板块时自动回退）及右上角「恢复默认」按钮。底部配置保存于本机 `localStorage`（`tianzi.mobile-bottom-nav.v2`）。
+- **长按语音录入（小记 / 待办）：** 在「小记」或「待办」页面长按底部中央 `+` 按钮（以及兜底新建按钮 `#mobile-note-add` / `#mobile-todo-add`，`≥340ms` 触发震动并弹出 L3 语音聆听浮层，支持实时声波与上滑取消；短按 `<340ms` 保持原样打开新建抽屉）。采用「本机 `MediaRecorder` 录音 + 云端中文 ASR」方案（[`voice-capture.js`](./voice-capture.js)），识别完成后自动打开新建小记或新建待办抽屉并填入文本（在待办页同步运行本地中文日期正则预填截止时间），让你扫一眼确认/微调再保存。支持两种通道（在「设置 → 语音识别」切换）：① **云端服务（推荐）**：已登录云端时调用 [`supabase/functions/transcribe/index.ts`](./supabase/functions/transcribe/index.ts)（经 Supabase JWT 鉴权，密钥托管在服务端 Supabase Secrets，默认对接硅基流动 `FunAudioLLM/SenseVoiceSmall`，亦兼容 Groq Whisper 等任意 OpenAI 兼容 `/v1/audio/transcriptions` 接口）；② **本机直连（自填 Key）**：支持在设置中选预设（硅基流动 / Groq / 自定义）并填写仅存于当前设备 `localStorage`（`tianzi.voice-asr.v1`）的 API Key，**绝不上传云端、绝不进入 JSON 备份**。
 - **备份：** 网页可导出 JSON，包含记录、小记标签和切换到云端前的本机记录快照。请定期下载并安全保存备份。
 
 ## 数据完整性与隐私
@@ -38,17 +39,17 @@ python -m http.server 8000
 
 - 正式域名：<https://2633310.xyz>
 - 当前 Pages 发布源：GitHub 仓库 `main` 分支的根目录 `/(root)`。
-- 网站入口 `index.html`、`overlay-store.js`、`app.js`、`knowledge.js`、`kb-atoms.js`、`kb-cards.js`、`kb-pickers.js`、`link-rich.js`、`styles.css`、`config.js`、`manifest.webmanifest` 和图标等静态资源应保持在发布目录中。资源链接采用相对路径，以兼容 GitHub Pages 项目路径。
+- 网站入口 `index.html`、`overlay-store.js`、`app.js`、`knowledge.js`、`kb-atoms.js`、`kb-cards.js`、`kb-pickers.js`、`link-rich.js`、`voice-capture.js`、`styles.css`、`config.js`、`manifest.webmanifest` 和图标等静态资源应保持在发布目录中。资源链接采用相对路径，以兼容 GitHub Pages 项目路径。
 - 更新网站：修改项目文件后，将变更提交到 GitHub 的 `main` 分支；Pages 完成部署后检查正式域名。若通过 GitHub 网页上传文件，请上传文件本身至仓库根目录，避免多套一层文件夹。
 - 域名 DNS 由 Spaceship 当前名称服务器 `launch1.spaceship.net`、`launch2.spaceship.net` 管理。根域名使用 GitHub Pages 的四条 A 记录；`www` 使用指向 `tubaiagain.github.io` 的 CNAME。不要为网站发布随意更换名称服务器，也不要删除无关的 MX、TXT 等邮箱记录。
 - 在 GitHub Pages 开启 **Enforce HTTPS**。改域名、发布分支或发布目录时，也要核对 Supabase Auth 的 Site URL 与 Redirect URLs。
 
 ## 安卓外壳
 
-安卓项目位于 [`android-app/`](./android-app/)。它是联网加载 `https://2633310.xyz/` 的 Android WebView 外壳，不把网页文件打包进 APK。它启用 JavaScript 和 DOM 存储，以便网站运行和保存 Supabase 登录会话；外部网址会交给系统浏览器打开；原生层启用透明状态栏与浅色状态栏图标（Edge-to-Edge，搭配 `#F5F4EF` 根背景与系统栏安全区留白），避免默认主题紫色遮挡；网页加载完成并调用 `TianziAndroid.enableNativeImeBridge()` 后，原生层仅保留系统栏（`systemBars`）内边距、不再在软键盘动画期间逐帧修改根容器 `paddingBottom` 缩放 `WebView`，而是通过 `WindowInsetsAnimationCompat.Callback`（`onStart` / `onProgress` / `onEnd` 与非动画态 `OnApplyWindowInsetsListener`）将完整 `imeBottom`、`sysBottom` 与经单调阻尼速度前瞻补偿及在途帧合并后的实时位置流式推送至 `window.__tzNativeIme`，驱动小记/待办底部抽屉以纯 GPU `translate3d` 与软键盘 `1:1` 同速刚性绑定滑入滑出（旧版网页或未握手前自动安全回退至动画结束后的系统内边距）；同时注入 `TianziAndroid` 桥接并配置 `REQUEST_INSTALL_PACKAGES` 与 `FileProvider`，支持在“设置 → 检查更新”中检测到新版 `androidVersionCode` 时通过系统 `DownloadManager` 自动下载并调起安装包更新。
+安卓项目位于 [`android-app/`](./android-app/)。它是联网加载 `https://2633310.xyz/` 的 Android WebView 外壳（当前 `versionCode = 2`、`versionName = "1.1"`），不把网页文件打包进 APK。它启用 JavaScript 和 DOM 存储，以便网站运行和保存 Supabase 登录会话；外部网址会交给系统浏览器打开；清单声明 `INTERNET`、`REQUEST_INSTALL_PACKAGES`、`RECORD_AUDIO` 与 `MODIFY_AUDIO_SETTINGS` 权限（麦克风硬件设为 `required="false"`），并在 `WebChromeClient.onPermissionRequest` 中仅对 `https://2633310.xyz` / `https://www.2633310.xyz` 放行 `RESOURCE_AUDIO_CAPTURE` 录音权限（联动运行时动态权限申请），通过 `TianziAndroid` 桥接额外提供 `hasMicPermission()`、`requestMicPermission()` 与 `hapticTick()` 以支持小记/待办长按语音录入的首次顺滑授权与触觉反馈；原生层启用透明状态栏与浅色状态栏图标（Edge-to-Edge，搭配 `#F5F4EF` 根背景与系统栏安全区留白），避免默认主题紫色遮挡；网页加载完成并调用 `TianziAndroid.enableNativeImeBridge()` 后，原生层仅保留系统栏（`systemBars`）内边距、不再在软键盘动画期间逐帧修改根容器 `paddingBottom` 缩放 `WebView`，而是通过 `WindowInsetsAnimationCompat.Callback`（`onStart` / `onProgress` / `onEnd` 与非动画态 `OnApplyWindowInsetsListener`）将完整 `imeBottom`、`sysBottom` 与经单调阻尼速度前瞻补偿及在途帧合并后的实时位置流式推送至 `window.__tzNativeIme`，驱动小记/待办底部抽屉以纯 GPU `translate3d` 与软键盘 `1:1` 同速刚性绑定滑入滑出（旧版网页或未握手前自动安全回退至动画结束后的系统内边距）；同时注入 `TianziAndroid` 桥接并配置 `REQUEST_INSTALL_PACKAGES` 与 `FileProvider`，支持在“设置 → 检查更新”中检测到新版 `androidVersionCode` 时通过系统 `DownloadManager` 自动下载并调起安装包更新。
 
 - 正常网页内容更新只需发布网站，已安装的 APK 下次联网打开会读取线上版本，无须为网页改动重做 APK。
-- 安卓外壳本身（例如启动地址、原生配置、状态栏主题或权限）变化时，才需要重新构建 APK。
+- 安卓外壳本身（例如启动地址、原生配置、麦克风权限或桥接方法）变化时，需要重新构建并覆盖安装调试 APK（例如本次启用长按语音识别须安装 `v1.1` APK 才具备 `RECORD_AUDIO` 权限）。
 - Supabase 登录、跨设备同步和读取线上网页都需要网络；离线时无法使用云端数据。
 - 应用包名：`xyz.a2633310.tianzi`；最低 Android API 为 24（Android 7）。
 - Android Studio 打开 `android-app/` 后，等待 Gradle Sync 完成，通过 **Build → Build APK(s)** 构建调试 APK。输出位置：`android-app/app/build/outputs/apk/debug/app-debug.apk`。
@@ -68,6 +69,12 @@ python -m http.server 8000
 4. 在 `config.js` 中填写 Supabase Project URL 与网页端 **publishable key**。该文件被网页加载，不能放管理员密钥。
 5. 在 Supabase **Authentication → URL Configuration** 配置正式 **Site URL**（当前为 `https://2633310.xyz`），并允许正式域名作为 Redirect URL。若用 `www` 域名登录，也应配置对应网址；本机开发时按需保留 `http://127.0.0.1:8000/**` 和 `http://localhost:8000/**`。
 6. 部署后分别在电脑浏览器、手机浏览器和安卓外壳登录同一账号，确认记录同步。
+7. （可选）部署云端语音识别 Edge Function [`supabase/functions/transcribe/index.ts`](./supabase/functions/transcribe/index.ts)：在项目根目录登录 Supabase CLI 并关联项目后，执行：
+   ```powershell
+   supabase secrets set ASR_API_KEY="你的语音API密钥" ASR_API_URL="https://api.siliconflow.cn/v1/audio/transcriptions" ASR_MODEL="FunAudioLLM/SenseVoiceSmall"
+   supabase functions deploy transcribe
+   ```
+   部署完成后，所有已登录同一账号的设备默认即可通过云端服务语音录入（无需在手机端填写密钥）；若暂未部署 Edge Function，也可在应用内「设置 → 语音识别」切换为「本机直连」填写本机密钥立即体验。
 
 数据从未登录的本机模式切换到云端时，不会自动把本机记录上传，以防误合并。应用会保留切换前的本机记录快照，并纳入 JSON 导出。不同浏览器、手机浏览器和安卓 WebView 的本机存储互相独立；重要数据请在切换或清理设备前先导出。
 

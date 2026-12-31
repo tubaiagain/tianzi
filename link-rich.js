@@ -1,5 +1,5 @@
 // 共享网页链接。粘贴只处理本地数据，联网获取标题需要单次明确授权。
-import { OverlayStore } from "./overlay-store.js?v=stage1-links-1";
+import { OverlayStore } from "./overlay-store.js?v=voice-asr-1";
 
 export const LINK_DISPLAY_MODES = ["url", "title", "custom", "card"];
 const META_CACHE_KEY = "tianzi.link-meta-cache.v2";
