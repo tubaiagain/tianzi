@@ -153,6 +153,7 @@ export function createVoiceCaptureController({
   let chosenFormat = null;
   let abortController = null;
   let activeSessionToken = 0;
+  let holdLocked = false;
   let hintTimer = 0;
 
   const modalEl = () => document.getElementById("voice-capture-modal");
@@ -162,7 +163,9 @@ export function createVoiceCaptureController({
   const subEl = () => document.getElementById("voice-capture-sub");
   const timerEl = () => document.getElementById("voice-capture-timer");
   const waveBars = () => [...document.querySelectorAll("#voice-capture-wave span")];
+  const actionsEl = () => document.getElementById("voice-capture-actions");
   const cancelBtnEl = () => document.getElementById("voice-capture-cancel-btn");
+  const doneBtnEl = () => document.getElementById("voice-capture-done-btn");
 
   function setButtonPressedUi(pressed) {
     document.querySelectorAll("[data-bnav-center-add], #mobile-note-add, #mobile-todo-add").forEach((el) => {
@@ -188,14 +191,26 @@ export function createVoiceCaptureController({
     } else if (phase === "transcribing") {
       if (title) title.textContent = "正在识别语音…";
       if (sub) sub.textContent = isTodo ? "完成后将自动填入新建待办与时间" : "完成后将自动填入新建小记";
+    } else if (holdLocked) {
+      if (title) title.textContent = "正在聆听 · 已锁定免按录音";
+      if (sub) sub.textContent = isTodo ? "可顺口说时间，说完点击「说完，转文字」" : "可松手继续说话，说完点击「说完，转文字」";
     } else {
       if (title) title.textContent = isTodo ? "正在聆听 · 说说要做什么" : "正在聆听 · 说说此刻的想法";
       if (sub) sub.textContent = isTodo ? "松手转文字 · 上滑取消（可顺口说时间）" : "松手转文字 · 上滑取消";
     }
 
+    const actions = actionsEl();
     const cancelBtn = cancelBtnEl();
+    const doneBtn = doneBtnEl();
+    const showLockedControls = holdLocked && (phase === "preparing" || phase === "recording");
+    const showTranscribingCancel = phase === "transcribing";
+    if (actions) actions.hidden = !(showLockedControls || showTranscribingCancel);
     if (cancelBtn) {
-      cancelBtn.hidden = phase !== "transcribing";
+      cancelBtn.hidden = !(showLockedControls || showTranscribingCancel);
+      cancelBtn.textContent = showTranscribingCancel ? "取消识别" : "取消";
+    }
+    if (doneBtn) {
+      doneBtn.hidden = !showLockedControls;
     }
   }
 
@@ -222,10 +237,20 @@ export function createVoiceCaptureController({
     }
   }
 
+  function releaseActivePointerCapture() {
+    try {
+      if (activeButtonEl && activePointerId !== null && activeButtonEl.hasPointerCapture?.(activePointerId)) {
+        activeButtonEl.releasePointerCapture(activePointerId);
+      }
+    } catch { /* ignore */ }
+  }
+
   function resetAll(reason = "reset") {
     activeSessionToken += 1;
     clearTimeout(holdTimer);
     holdTimer = 0;
+    holdLocked = false;
+    releaseActivePointerCapture();
     activePointerId = null;
     setButtonPressedUi(false);
     activeButtonEl = null;
@@ -391,11 +416,17 @@ export function createVoiceCaptureController({
 
     const myToken = ++activeSessionToken;
     activeTargetView = targetView;
+    holdLocked = false;
     phase = "preparing";
     chosenFormat = pickRecorderFormat();
     chunks = [];
     triggerHaptic("longPress");
     markVoiceHintSeen();
+    try {
+      if (activeButtonEl && activePointerId !== null) {
+        activeButtonEl.setPointerCapture?.(activePointerId);
+      }
+    } catch { /* ignore */ }
 
     const modal = modalEl();
     if (modal) {
@@ -472,7 +503,11 @@ export function createVoiceCaptureController({
       if (elapsed >= MAX_DURATION_MS - 10000 && phase === "recording") {
         const left = Math.max(1, Math.ceil((MAX_DURATION_MS - elapsed) / 1000));
         const sub = subEl();
-        if (sub) sub.textContent = `还可继续说 ${left} 秒 · 松手转文字`;
+        if (sub) {
+          sub.textContent = holdLocked
+            ? `还可继续说 ${left} 秒 · 点击「说完，转文字」`
+            : `还可继续说 ${left} 秒 · 松手转文字`;
+        }
       }
     }, 200);
 
@@ -492,13 +527,20 @@ export function createVoiceCaptureController({
 
   async function finishRecordingSession(canceled) {
     const myToken = activeSessionToken;
+    releaseActivePointerCapture();
     setButtonPressedUi(false);
     activeButtonEl = null;
     activePointerId = null;
 
-    if (canceled || phase === "preparing") {
+    if (canceled) {
       resetAll("canceled");
       showToast("已取消语音输入");
+      return;
+    }
+
+    if (phase === "preparing") {
+      resetAll("too-short");
+      showToast("说话时间太短，请长按后再开口");
       return;
     }
 
@@ -599,7 +641,18 @@ export function createVoiceCaptureController({
     }
     if (phase === "preparing" || phase === "recording" || phase === "canceling") {
       suppressNextClickUntil = Date.now() + 450;
-      void finishRecordingSession(isCancelEvent || phase === "canceling");
+      if (isCancelEvent && phase !== "canceling") {
+        // Android WebView / 定制 ROM 长按时可能自动派发 pointercancel：
+        // 不丢弃用户录音，自动转为免按锁定态，由用户说完点「说完，转文字」或「取消」。
+        releaseActivePointerCapture();
+        holdLocked = true;
+        activePointerId = null;
+        setButtonPressedUi(false);
+        activeButtonEl = null;
+        updateOverlayUi();
+        return;
+      }
+      void finishRecordingSession(phase === "canceling");
     } else {
       activePointerId = null;
       activeButtonEl = null;
@@ -607,17 +660,41 @@ export function createVoiceCaptureController({
     }
   }
 
+  function onGlobalTouchMove(event) {
+    if (activePointerId !== null && (phase === "preparing" || phase === "recording" || phase === "canceling")) {
+      if (event.cancelable) event.preventDefault();
+    }
+  }
+
+  function onGlobalContextMenu(event) {
+    if (activePointerId !== null || phase === "preparing" || phase === "recording" || phase === "canceling") {
+      event.preventDefault();
+    }
+  }
+
   window.addEventListener("pointermove", onGlobalPointerMove, { passive: true });
   window.addEventListener("pointerup", onGlobalPointerUpOrCancel, { passive: true });
   window.addEventListener("pointercancel", onGlobalPointerUpOrCancel, { passive: true });
+  window.addEventListener("touchmove", onGlobalTouchMove, { passive: false });
+  window.addEventListener("contextmenu", onGlobalContextMenu);
 
   window.__tzNativeMicPermission = (granted) => {
     showToast(granted ? "麦克风已授权，长按「+」即可语音输入" : "未获得麦克风权限，可在系统设置中开启");
   };
 
   document.getElementById("voice-capture-cancel-btn")?.addEventListener("click", () => {
+    const wasTranscribing = phase === "transcribing";
     resetAll("user-cancel");
-    showToast("已取消语音识别");
+    showToast(wasTranscribing ? "已取消语音识别" : "已取消语音输入");
+  });
+
+  document.getElementById("voice-capture-done-btn")?.addEventListener("click", () => {
+    if (phase === "recording") {
+      holdLocked = false;
+      void finishRecordingSession(false);
+    } else if (phase === "preparing") {
+      showToast("正在开启麦克风，请稍候…");
+    }
   });
 
   function attachLongPress(buttonEl) {

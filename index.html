@@ -13,7 +13,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./styles.css?v=modal-width-fix-1" />
+    <link rel="stylesheet" href="./styles.css?v=voice-asr-2" />
   </head>
   <body>
     <div class="app-shell">
@@ -380,7 +380,10 @@
         <div class="voice-capture-timer" id="voice-capture-timer">00:00</div>
         <h2 class="voice-capture-title" id="voice-capture-title">正在聆听 · 说说此刻的想法</h2>
         <p class="voice-capture-sub" id="voice-capture-sub">松手转文字 · 上滑取消</p>
-        <button type="button" class="button quiet voice-capture-cancel-btn" id="voice-capture-cancel-btn" hidden>取消识别</button>
+        <div class="voice-capture-actions" id="voice-capture-actions" hidden>
+          <button type="button" class="button quiet voice-capture-cancel-btn" id="voice-capture-cancel-btn">取消</button>
+          <button type="button" class="button primary voice-capture-done-btn" id="voice-capture-done-btn" hidden>说完，转文字</button>
+        </div>
       </section>
     </div>
     <div class="modal-backdrop" id="settings-modal" hidden>
@@ -606,6 +609,6 @@
     <div class="toast" id="toast" role="status"></div>
       </div>
     </div>
-    <script type="module" src="./app.js?v=voice-asr-1"></script>
+    <script type="module" src="./app.js?v=voice-asr-2"></script>
   </body>
 </html>

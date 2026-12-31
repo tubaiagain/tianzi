@@ -6512,7 +6512,18 @@ html.tz-ime-active #todo-modal.todo-sheet-mode .todo-dialog{
 }
 
 /* ---- Voice Long-Press Capture Overlay & Settings (Scheme C) ---- */
-.mobile-bottom-nav-plus.is-voice-holding,
+.mobile-bottom-nav-plus,
+#mobile-note-add,
+#mobile-todo-add{
+  touch-action:none;
+  user-select:none;
+  -webkit-user-select:none;
+  -webkit-touch-callout:none
+}
+.mobile-bottom-nav-plus.is-voice-holding{
+  transform:translateX(-50%) scale(1.12);
+  box-shadow:0 0 0 8px rgba(40,70,56,.18),0 8px 22px rgba(24,42,33,.28)
+}
 #mobile-note-add.is-voice-holding,
 #mobile-todo-add.is-voice-holding{
   transform:scale(1.12);
@@ -6552,7 +6563,8 @@ html.tz-ime-active #todo-modal.todo-sheet-mode .todo-dialog{
 .voice-capture-backdrop{
   padding:20px;
   align-items:center;
-  justify-items:center
+  justify-items:center;
+  touch-action:none
 }
 .voice-capture-card{
   width:min(320px,calc(100vw - 40px));
@@ -6568,6 +6580,8 @@ html.tz-ime-active #todo-modal.todo-sheet-mode .todo-dialog{
   text-align:center;
   gap:10px;
   user-select:none;
+  -webkit-user-select:none;
+  -webkit-touch-callout:none;
   opacity:0;
   transform:scale(.94) translateY(8px);
   transition:opacity 180ms ease-out,transform 200ms cubic-bezier(.22,1,.36,1),background 180ms ease,border-color 180ms ease
@@ -6650,10 +6664,24 @@ html.tz-ime-active #todo-modal.todo-sheet-mode .todo-dialog{
 .voice-capture-card.is-transcribing .voice-capture-spinner{
   display:block
 }
-.voice-capture-cancel-btn{
-  margin-top:4px;
-  padding:7px 16px;
-  font-size:12.5px
+.voice-capture-actions{
+  width:100%;
+  margin-top:6px;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  gap:10px
+}
+.voice-capture-actions[hidden]{
+  display:none
+}
+.voice-capture-cancel-btn,
+.voice-capture-done-btn{
+  flex:1;
+  min-width:0;
+  padding:9px 14px;
+  font-size:13px;
+  justify-content:center
 }
 .settings-voice-direct-box{
   margin-top:12px;
