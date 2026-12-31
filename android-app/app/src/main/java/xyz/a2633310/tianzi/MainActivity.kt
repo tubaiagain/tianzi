@@ -42,6 +42,58 @@ class MainActivity : AppCompatActivity() {
     private var pendingDownloadId: Long = -1L
     private var pendingApkFile: File? = null
     private var downloadReceiverRegistered = false
+    private var webImeBridgeReady = false
+    private var imeAnimationCount = 0
+    private var pendingImeOpening: Boolean? = null
+    private var lastDispatchedImePx = -1
+    private var lastSettledImePx = 0
+
+    private fun computeImeOverlapPx(insets: WindowInsetsCompat): Int {
+        val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+        val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+        return (ime.bottom - systemBars.bottom).coerceAtLeast(0)
+    }
+
+    private fun applyRootPadding(view: View, insets: WindowInsetsCompat) {
+        val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+        val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+        val bottomPadding = if (webImeBridgeReady) {
+            // Web layer handles IME displacement via GPU transform & scroll padding — avoid resizing WebView
+            systemBars.bottom
+        } else {
+            maxOf(systemBars.bottom, ime.bottom)
+        }
+        if (
+            view.paddingLeft != systemBars.left ||
+            view.paddingTop != systemBars.top ||
+            view.paddingRight != systemBars.right ||
+            view.paddingBottom != bottomPadding
+        ) {
+            view.setPadding(
+                systemBars.left,
+                systemBars.top,
+                systemBars.right,
+                bottomPadding
+            )
+        }
+    }
+
+    private fun dispatchNativeImeEvent(fn: String, vararg args: Any) {
+        if (!webImeBridgeReady || !::webView.isInitialized) return
+        val argStr = args.joinToString(",")
+        webView.evaluateJavascript(
+            "window.__tzNativeIme&&window.__tzNativeIme.$fn($argStr)",
+            null
+        )
+    }
+
+    private fun dispatchNativeImeSettled(insets: WindowInsetsCompat, isEnd: Boolean) {
+        val overlapPx = computeImeOverlapPx(insets)
+        lastSettledImePx = overlapPx
+        lastDispatchedImePx = overlapPx
+        val wvHeight = if (::webView.isInitialized && webView.height > 0) webView.height else 1
+        dispatchNativeImeEvent(if (isEnd) "end" else "apply", overlapPx, wvHeight)
+    }
 
     private val downloadReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -67,22 +119,19 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         val rootContainer = findViewById<View>(R.id.root_container)
-        var imeAnimationCount = 0
-
-        fun applyRootPadding(view: View, insets: WindowInsetsCompat) {
-            val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
-            view.setPadding(
-                systemBars.left,
-                systemBars.top,
-                systemBars.right,
-                maxOf(systemBars.bottom, ime.bottom)
-            )
-        }
 
         ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, windowInsets ->
-            if (imeAnimationCount == 0) {
+            val imeVisible = windowInsets.isVisible(WindowInsetsCompat.Type.ime())
+            if (imeAnimationCount > 0) {
+                pendingImeOpening = imeVisible
+                if (webImeBridgeReady) {
+                    applyRootPadding(view, windowInsets)
+                }
+            } else {
                 applyRootPadding(view, windowInsets)
+                if (webImeBridgeReady) {
+                    dispatchNativeImeSettled(windowInsets, isEnd = false)
+                }
             }
             WindowInsetsCompat.CONSUMED
         }
@@ -93,15 +142,45 @@ class MainActivity : AppCompatActivity() {
                 override fun onPrepare(animation: WindowInsetsAnimationCompat) {
                     if ((animation.typeMask and WindowInsetsCompat.Type.ime()) != 0) {
                         imeAnimationCount += 1
+                        pendingImeOpening = null
                     }
+                }
+
+                override fun onStart(
+                    animation: WindowInsetsAnimationCompat,
+                    bounds: WindowInsetsAnimationCompat.BoundsCompat
+                ): WindowInsetsAnimationCompat.BoundsCompat {
+                    if ((animation.typeMask and WindowInsetsCompat.Type.ime()) != 0 && webImeBridgeReady) {
+                        val rootInsets = ViewCompat.getRootWindowInsets(rootContainer)
+                        val sysBottom = rootInsets?.getInsets(WindowInsetsCompat.Type.systemBars())?.bottom
+                            ?: rootContainer.paddingBottom
+                        val opening = pendingImeOpening
+                            ?: rootInsets?.isVisible(WindowInsetsCompat.Type.ime())
+                            ?: (lastSettledImePx == 0)
+                        pendingImeOpening = null
+                        val targetOverlapPx = (bounds.upperBound.bottom - sysBottom).coerceAtLeast(0)
+                        val wvHeight = if (::webView.isInitialized && webView.height > 0) webView.height else 1
+                        lastDispatchedImePx = -1
+                        dispatchNativeImeEvent("start", if (opening) 1 else 0, targetOverlapPx, wvHeight)
+                    }
+                    return bounds
                 }
 
                 override fun onProgress(
                     insets: WindowInsetsCompat,
                     runningAnimations: MutableList<WindowInsetsAnimationCompat>
                 ): WindowInsetsCompat {
-                    if (runningAnimations.any { (it.typeMask and WindowInsetsCompat.Type.ime()) != 0 }) {
-                        applyRootPadding(rootContainer, insets)
+                    val imeAnim = runningAnimations.firstOrNull {
+                        (it.typeMask and WindowInsetsCompat.Type.ime()) != 0
+                    } ?: return insets
+                    if (webImeBridgeReady) {
+                        val overlapPx = computeImeOverlapPx(insets)
+                        val frac = imeAnim.interpolatedFraction.coerceIn(0f, 1f)
+                        if (overlapPx != lastDispatchedImePx || frac == 0f || frac == 1f) {
+                            lastDispatchedImePx = overlapPx
+                            val wvHeight = if (::webView.isInitialized && webView.height > 0) webView.height else 1
+                            dispatchNativeImeEvent("progress", overlapPx, frac, wvHeight)
+                        }
                     }
                     return insets
                 }
@@ -109,10 +188,14 @@ class MainActivity : AppCompatActivity() {
                 override fun onEnd(animation: WindowInsetsAnimationCompat) {
                     if ((animation.typeMask and WindowInsetsCompat.Type.ime()) != 0) {
                         imeAnimationCount = (imeAnimationCount - 1).coerceAtLeast(0)
+                        pendingImeOpening = null
                         if (imeAnimationCount == 0) {
                             val latestInsets = ViewCompat.getRootWindowInsets(rootContainer)
                             if (latestInsets != null) {
                                 applyRootPadding(rootContainer, latestInsets)
+                                if (webImeBridgeReady) {
+                                    dispatchNativeImeSettled(latestInsets, isEnd = true)
+                                }
                             } else {
                                 ViewCompat.requestApplyInsets(rootContainer)
                             }
@@ -166,6 +249,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                webImeBridgeReady = false
                 progressBar.visibility = View.VISIBLE
             }
 
@@ -265,6 +349,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     private inner class AndroidBridge {
+        @JavascriptInterface
+        fun enableNativeImeBridge(): Boolean {
+            runOnUiThread {
+                webImeBridgeReady = true
+                val rootContainer = findViewById<View>(R.id.root_container)
+                val latestInsets = ViewCompat.getRootWindowInsets(rootContainer)
+                if (latestInsets != null) {
+                    applyRootPadding(rootContainer, latestInsets)
+                    if (imeAnimationCount == 0) {
+                        dispatchNativeImeSettled(latestInsets, isEnd = false)
+                    }
+                }
+            }
+            return true
+        }
+
         @JavascriptInterface
         fun getAppVersionName(): String {
             return try {

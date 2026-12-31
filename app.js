@@ -1,5 +1,5 @@
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from "./config.js";
-import { OverlayStore } from "./overlay-store.js?v=todo-redesign-1";
+import { OverlayStore } from "./overlay-store.js?v=ime-smooth-1";
 import {
   setKnowledgeContext,
   renderKnowledgeWorkspace,
@@ -15,7 +15,7 @@ import {
   handleKnowledgeBack,
   migrateKnowledgeEntries,
   openCreateKnowledgeBaseModal
-} from "./knowledge.js?v=todo-redesign-1";
+} from "./knowledge.js?v=ime-smooth-1";
 import {
   extractPastedLinkData,
   needsLinkTitleHydration,
@@ -31,7 +31,7 @@ import {
   closeLinkFloatingUi,
   bindLinkHoverScope,
   bindGlobalBrokenImageGuard
-} from "./link-rich.js?v=todo-redesign-1";
+} from "./link-rich.js?v=ime-smooth-1";
 
 const APP_WEB_VERSION = "2026.11.30.2";
 const APP_WEB_UPDATED_AT = "2026-11-30 21:28";
@@ -1226,9 +1226,13 @@ function setupNotesStickyTracking() {
   if (!mainArea) return;
   if (!noteDateStickyScrollBound) {
     noteDateStickyScrollBound = true;
+    let lastStickyResizeWidth = window.innerWidth;
     mainArea.addEventListener("scroll", scheduleNotesStickyUpdate, { passive: true });
     window.addEventListener("resize", () => {
-      if (currentView === "notes") {
+      const nextWidth = window.innerWidth;
+      if (nextWidth === lastStickyResizeWidth) return;
+      lastStickyResizeWidth = nextWidth;
+      if (currentView === "notes" && !document.body.classList.contains("mobile-sheet-open")) {
         syncNotesStickyOffsets();
         scheduleNotesStickyUpdate();
       }
@@ -1584,38 +1588,65 @@ function placeNoteCollapseEllipsis(cardEl, bodyEl, toggleBtn) {
   ellipsis.style.height = `${Math.round(lastRect.height)}px`;
   topEl.appendChild(ellipsis);
 }
-function updateNoteCardCollapse(cardEl) {
-  const bodyEl = cardEl?.querySelector(".note-card-body");
-  const toggleBtn = cardEl?.querySelector("[data-note-expand]");
-  if (!bodyEl || !toggleBtn) return;
-  const noteId = cardEl.dataset.noteCard || "";
+function updateNoteCardsCollapseBatch(cardEls) {
+  const cards = [...(cardEls || [])].filter(Boolean);
+  if (!cards.length) return;
   const isMobile = window.matchMedia("(max-width: 700px)").matches;
-  const lineHeight = parseFloat(getComputedStyle(bodyEl).lineHeight) || (isMobile ? 25.2 : 23.4);
-  const maxLines = 6;
-  const maxCollapsedHeight = lineHeight * maxLines;
-  const wasCollapsed = bodyEl.classList.contains("is-collapsed");
-  clearNoteCollapseEllipsis(cardEl);
-  if (wasCollapsed) bodyEl.classList.remove("is-collapsed");
-  const fullHeight = bodyEl.scrollHeight;
-  const overflows = fullHeight > maxCollapsedHeight + 4;
-  if (!overflows) {
-    expandedNoteIds.delete(noteId);
-    bodyEl.classList.remove("is-collapsed");
-    cardEl.classList.remove("has-expand", "is-expanded");
-    toggleBtn.hidden = true;
-    toggleBtn.setAttribute("aria-expanded", "false");
-    return;
+  const items = [];
+  for (const cardEl of cards) {
+    const bodyEl = cardEl.querySelector(".note-card-body");
+    const toggleBtn = cardEl.querySelector("[data-note-expand]");
+    if (!bodyEl || !toggleBtn) continue;
+    items.push({ cardEl, bodyEl, toggleBtn, noteId: cardEl.dataset.noteCard || "" });
   }
-  const isExpanded = expandedNoteIds.has(noteId);
-  bodyEl.classList.toggle("is-collapsed", !isExpanded);
-  cardEl.classList.add("has-expand");
-  cardEl.classList.toggle("is-expanded", isExpanded);
-  toggleBtn.hidden = false;
-  toggleBtn.textContent = isExpanded ? "收起" : "展开";
-  toggleBtn.setAttribute("aria-expanded", String(isExpanded));
-  if (isMobile && !isExpanded) {
-    placeNoteCollapseEllipsis(cardEl, bodyEl, toggleBtn);
+  if (!items.length) return;
+  // Pass 1 (write): strip existing ellipsis & collapse state in one batch
+  for (const item of items) {
+    clearNoteCollapseEllipsis(item.cardEl);
+    if (item.bodyEl.classList.contains("is-collapsed")) {
+      item.bodyEl.classList.remove("is-collapsed");
+    }
   }
+  // Pass 2 (read): measure line-height once & read all scrollHeights in a single layout pass
+  const sharedLineHeight = parseFloat(getComputedStyle(items[0].bodyEl).lineHeight) || (isMobile ? 25.2 : 23.4);
+  const maxCollapsedHeight = sharedLineHeight * 6;
+  for (const item of items) {
+    item.overflows = item.bodyEl.scrollHeight > maxCollapsedHeight + 4;
+  }
+  // Pass 3 (write): apply collapsed/expanded states in one batch
+  const needEllipsis = [];
+  for (const item of items) {
+    if (!item.overflows) {
+      expandedNoteIds.delete(item.noteId);
+      item.bodyEl.classList.remove("is-collapsed");
+      item.cardEl.classList.remove("has-expand", "is-expanded");
+      item.toggleBtn.hidden = true;
+      item.toggleBtn.setAttribute("aria-expanded", "false");
+      continue;
+    }
+    const isExpanded = expandedNoteIds.has(item.noteId);
+    item.bodyEl.classList.toggle("is-collapsed", !isExpanded);
+    item.cardEl.classList.add("has-expand");
+    item.cardEl.classList.toggle("is-expanded", isExpanded);
+    item.toggleBtn.hidden = false;
+    item.toggleBtn.textContent = isExpanded ? "收起" : "展开";
+    item.toggleBtn.setAttribute("aria-expanded", String(isExpanded));
+    if (isMobile && !isExpanded) needEllipsis.push(item);
+  }
+  // Pass 4: place mobile 6-dot ellipsis only on collapsed cards
+  for (const item of needEllipsis) {
+    placeNoteCollapseEllipsis(item.cardEl, item.bodyEl, item.toggleBtn);
+  }
+}
+function updateNoteCardCollapse(cardEl) {
+  if (!cardEl) return;
+  updateNoteCardsCollapseBatch([cardEl]);
+}
+function bindNoteCardsList(rootEl) {
+  if (!rootEl) return;
+  const cards = [...rootEl.querySelectorAll("[data-note-card]")];
+  cards.forEach((cardEl) => bindNoteCardEdit(cardEl, { skipCollapse: true }));
+  updateNoteCardsCollapseBatch(cards);
 }
 function noteCard(entry) {
   const bodyHtml = noteDisplayHtml(entry) || esc(entry.title || "");
@@ -1625,11 +1656,11 @@ function noteCard(entry) {
   const inlineTags = tagList.length ? `<span class="note-card-tags-inline"><span class="note-card-meta-sep" aria-hidden="true"> · </span>${esc(tagList.join(" · "))}</span>` : "";
   return `<div class="note-card-wrap" data-note-wrap="${esc(entry.id)}"><article class="note-card" data-note-card="${esc(entry.id)}" tabindex="0"><div class="note-card-head"><span class="note-card-meta-mobile"><time class="note-card-time-mobile" title="${esc(formatFullDate(created))}">${esc(noteTimeOnly(created))}</time>${inlineTags}</span><div class="note-menu-wrap"><button type="button" class="note-menu-trigger" data-note-menu-toggle aria-label="小记操作菜单" aria-expanded="false"><span class="note-menu-dots-h">···</span><svg class="note-menu-dots-v" viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5.5" r="1.65"/><circle cx="12" cy="12" r="1.65"/><circle cx="12" cy="18.5" r="1.65"/></svg></button></div></div><div class="note-card-top"><div class="note-card-body">${bodyHtml}</div></div><div class="note-card-footer"><span class="note-card-tags">${tagList.map((tag) => `<i class="tag">${esc(tag)}</i>`).join("")}</span><button type="button" class="note-card-expand-btn" data-note-expand hidden aria-expanded="false">展开</button><time class="note-card-time-desktop" title="${esc(formatFullDate(created))}">${shortDate(created)}</time></div></article></div>`;
 }
-function bindNoteCardEdit(cardEl) {
+function bindNoteCardEdit(cardEl, { skipCollapse = false } = {}) {
   if (!cardEl || cardEl.dataset.noteEditBound) return;
   cardEl.dataset.noteEditBound = "true";
   bindGlobalBrokenImageGuard();
-  updateNoteCardCollapse(cardEl);
+  if (!skipCollapse) updateNoteCardCollapse(cardEl);
   cardEl.addEventListener("contextmenu", (event) => event.preventDefault());
   cardEl.addEventListener("selectstart", (event) => event.preventDefault());
   cardEl.addEventListener("dblclick", (event) => {
@@ -3820,17 +3851,6 @@ function bindTodoHeaderChrome() {
 }
 function bindTodo() {
   bindTodoHeaderChrome();
-  if (!window.__tianziTodoNoteCollapseResizeBound) {
-    window.__tianziTodoNoteCollapseResizeBound = true;
-    let raf = 0;
-    window.addEventListener("resize", () => {
-      if (currentView !== "notes" || raf) return;
-      raf = requestAnimationFrame(() => {
-        raf = 0;
-        document.querySelectorAll("[data-note-card]").forEach(updateNoteCardCollapse);
-      });
-    });
-  }
   if (!window.__tianziTodoQuickSubmitBound) {
     window.__tianziTodoQuickSubmitBound = true;
     document.addEventListener("submit", async (event) => {
@@ -4224,6 +4244,11 @@ function bindTodo() {
         await saveTodoEntry(entry, { renderBoard: false });
         showToast(old ? "待办已更新" : "待办已创建");
         todoDialogDraft = null;
+        prepareMobileSheetImeClosing("todo-modal");
+        const todoModalEl = document.getElementById("todo-modal");
+        if (document.activeElement && todoModalEl?.contains(document.activeElement)) {
+          document.activeElement.blur();
+        }
         closeModal("todo-modal");
         render();
       } catch (error) {
@@ -4313,7 +4338,7 @@ function render() {
   document.querySelectorAll("[data-view-link]").forEach((el) => el.addEventListener("click", (event) => { event.preventDefault(); setView(el.dataset.viewLink); }));
   document.querySelectorAll("[data-new]").forEach((el) => el.addEventListener("click", () => el.dataset.new === "notes" ? startNoteCapture() : openEntry(null, el.dataset.new)));
   document.querySelectorAll("[data-edit]").forEach(bindEntryCardEdit);
-  document.querySelectorAll("[data-note-card]").forEach(bindNoteCardEdit);
+  bindNoteCardsList(document);
   bindNoteDateGroupHeads(content);
   setupNotesStickyTracking();
   document.querySelectorAll("[data-note-filter-tag]").forEach((btn) => btn.addEventListener("click", () => {
@@ -4326,7 +4351,7 @@ function render() {
     const listEl = content.querySelector(".notes-list");
     if (listEl) {
       listEl.innerHTML = renderNotesListMarkup(filtered("notes"));
-      listEl.querySelectorAll("[data-note-card]").forEach(bindNoteCardEdit);
+      bindNoteCardsList(listEl);
       bindNoteDateGroupHeads(listEl);
       setupNotesStickyTracking();
     }
@@ -4759,7 +4784,11 @@ function bindNoteEditorScrollThumb(editor) {
   };
   editor.addEventListener("scroll", () => schedule(true), { passive: true });
   editor.addEventListener("input", () => schedule(false));
-  window.addEventListener("resize", () => schedule(false));
+  window.addEventListener("resize", () => {
+    if (mobileImeState.animating) return;
+    if (editor.scrollHeight <= editor.clientHeight + 2) return;
+    schedule(false);
+  }, { passive: true });
 }
 function ensureModalNoteEditorBound() {
   if (modalNoteBound) return;
@@ -4847,7 +4876,10 @@ function keepNoteEditorScrolledToEnd(el, { durationMs = 700 } = {}) {
     raf2 = requestAnimationFrame(scrollToEnd);
   });
   let raf2 = 0;
-  const onResize = () => requestAnimationFrame(scrollToEnd);
+  const onResize = () => {
+    if (mobileImeState.animating) return;
+    requestAnimationFrame(scrollToEnd);
+  };
   const onUserInteract = () => cancelNoteOpenAutoScroll();
   const vv = window.visualViewport;
   window.addEventListener("resize", onResize, { passive: true });
@@ -4932,12 +4964,11 @@ function openEntry(entry = null, kind = "notes") {
   showModal("entry-modal");
   if (selectedKind === "notes") {
     const modalEditor = document.querySelector("#modal-note-content");
-    requestAnimationFrame(() => {
-      layoutNoteTagOverflow("note-tag-picker");
-      if (entry && modalEditor) modalEditor.scrollTop = modalEditor.scrollHeight;
-    });
+    layoutNoteTagOverflow("note-tag-picker");
+    refreshMobileSheetImeMetrics("entry-modal");
     placeCaretAtEnd(modalEditor);
     if (entry) {
+      if (modalEditor) modalEditor.scrollTop = modalEditor.scrollHeight;
       keepNoteEditorScrolledToEnd(modalEditor);
     } else {
       cancelNoteOpenAutoScroll();
@@ -5436,11 +5467,523 @@ function closeMobileSidebar() {
   document.querySelector("#sidebar")?.classList.remove("open");
   document.body.classList.remove("sidebar-open");
 }
+const MOBILE_SHEET_IME_CONFIG = {
+  "entry-modal": {
+    match: (el) => el.classList.contains("note-sheet-mode") && window.matchMedia("(max-width: 700px)").matches,
+    panelSelector: ".modal"
+  },
+  "todo-modal": {
+    match: (el) => el.classList.contains("todo-sheet-mode") && window.matchMedia("(max-width: 760px)").matches,
+    panelSelector: ".todo-dialog"
+  }
+};
+
+const mobileImeState = {
+  nativeBridge: false,
+  legacyAndroidResize: false,
+  animating: false,
+  opening: false,
+  currentPx: 0,
+  targetPx: 0,
+  settledPx: 0,
+  lastKnownOpenPx: 0,
+  activeSheet: null,
+  bgUnlockTimer: 0,
+  lastCssInset: "",
+  lastCssMaxInset: "",
+  lastCssSettled: "",
+  lastCssAvailH: ""
+};
+
+function nativeImePxToCssPx(px, wvHeightPx) {
+  const num = Number(px);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  const wvH = Number(wvHeightPx);
+  if (Number.isFinite(wvH) && wvH > 0 && window.innerHeight > 0) {
+    return (num * window.innerHeight) / wvH;
+  }
+  return num / (window.devicePixelRatio || 1);
+}
+
+function setMobileImeCssVars({ inset, maxInset, settled, availHeight } = {}) {
+  const rootStyle = document.documentElement.style;
+  if (typeof inset === "number") {
+    const val = `${Math.max(0, inset).toFixed(2)}px`;
+    if (val !== mobileImeState.lastCssInset) {
+      mobileImeState.lastCssInset = val;
+      rootStyle.setProperty("--tz-ime-inset", val);
+    }
+  }
+  if (typeof maxInset === "number") {
+    const val = `${Math.max(0, Math.round(maxInset))}px`;
+    if (val !== mobileImeState.lastCssMaxInset) {
+      mobileImeState.lastCssMaxInset = val;
+      rootStyle.setProperty("--tz-ime-max-inset", val);
+    }
+  }
+  if (typeof settled === "number") {
+    const val = `${Math.max(0, Math.round(settled))}px`;
+    if (val !== mobileImeState.lastCssSettled) {
+      mobileImeState.lastCssSettled = val;
+      rootStyle.setProperty("--tz-ime-settled", val);
+    }
+  }
+  if (availHeight !== undefined) {
+    const val = availHeight > 0 ? `${Math.round(availHeight)}px` : "";
+    if (val !== mobileImeState.lastCssAvailH) {
+      mobileImeState.lastCssAvailH = val;
+      if (val) rootStyle.setProperty("--tz-ime-avail-h", val);
+      else rootStyle.removeProperty("--tz-ime-avail-h");
+    }
+  }
+  const active = mobileImeState.currentPx > 1 || mobileImeState.animating;
+  document.documentElement.classList.toggle("tz-ime-active", active);
+  document.documentElement.classList.toggle("tz-ime-open", mobileImeState.settledPx > 1);
+}
+
+function lockMobileSheetBackground(lock) {
+  if (mobileImeState.bgUnlockTimer) {
+    clearTimeout(mobileImeState.bgUnlockTimer);
+    mobileImeState.bgUnlockTimer = 0;
+  }
+  if (lock) {
+    if (!document.body.classList.contains("mobile-sheet-open")) {
+      const lockH = window.innerHeight;
+      if (lockH > 0) {
+        document.documentElement.style.setProperty("--tz-bg-lock-h", `${lockH}px`);
+      }
+      document.body.classList.add("mobile-sheet-open");
+    }
+    return;
+  }
+  document.body.classList.remove("mobile-sheet-open");
+  document.documentElement.style.removeProperty("--tz-bg-lock-h");
+}
+
+function scheduleUnlockMobileSheetBackground(delayMs = 230) {
+  if (mobileImeState.bgUnlockTimer) clearTimeout(mobileImeState.bgUnlockTimer);
+  mobileImeState.bgUnlockTimer = window.setTimeout(() => {
+    mobileImeState.bgUnlockTimer = 0;
+    const sheet = mobileImeState.activeSheet;
+    if (!sheet || sheet.el.hidden) {
+      lockMobileSheetBackground(false);
+    }
+  }, delayMs);
+}
+
+function clearMobileSheetTimers(sheet) {
+  if (!sheet) return;
+  if (sheet.openFallbackTimer) {
+    clearTimeout(sheet.openFallbackTimer);
+    sheet.openFallbackTimer = 0;
+  }
+  if (sheet.closeWatchdogTimer) {
+    clearTimeout(sheet.closeWatchdogTimer);
+    sheet.closeWatchdogTimer = 0;
+  }
+  if (sheet.releaseDrivenRaf) {
+    cancelAnimationFrame(sheet.releaseDrivenRaf);
+    sheet.releaseDrivenRaf = 0;
+  }
+}
+
+function applyMobileSheetTransform(sheet, yPx) {
+  if (!sheet?.panel) return;
+  sheet.lastY = yPx;
+  sheet.panel.style.transform = `translate3d(0, ${yPx.toFixed(2)}px, 0)`;
+}
+
+function cleanupMobileSheetImeState(sheet) {
+  if (!sheet) return;
+  clearMobileSheetTimers(sheet);
+  sheet.el.classList.remove("is-ime-pending", "is-ime-driven");
+  sheet.panel.style.transform = "";
+  sheet.closeFinalize = null;
+  if (mobileImeState.activeSheet === sheet) {
+    mobileImeState.activeSheet = null;
+  }
+  lockMobileSheetBackground(false);
+}
+
+function refreshMobileSheetImeMetrics(id) {
+  const sheet = mobileImeState.activeSheet;
+  if (!sheet || sheet.id !== id || !sheet.panel) return;
+  const h = sheet.panel.offsetHeight;
+  if (h > 40) sheet.sheetHeight = h;
+}
+
+function prepareMobileSheetImeOpen(id) {
+  const el = document.getElementById(id);
+  const cfg = MOBILE_SHEET_IME_CONFIG[id];
+  if (!el || !cfg || !cfg.match(el)) return false;
+  const panel = el.querySelector(cfg.panelSelector);
+  if (!panel) return false;
+
+  if (mobileImeState.activeSheet) {
+    const prev = mobileImeState.activeSheet;
+    clearMobileSheetTimers(prev);
+    prev.el.classList.remove("is-ime-pending", "is-ime-driven");
+    prev.panel.style.transform = "";
+    prev.closeFinalize = null;
+  }
+
+  lockMobileSheetBackground(true);
+  el.classList.remove("is-ime-pending", "is-ime-driven");
+  panel.style.transform = "";
+
+  const sheet = {
+    id,
+    el,
+    panel,
+    phase: "open",
+    sheetHeight: 220,
+    closeStartPx: 0,
+    lastY: 0,
+    openFallbackTimer: 0,
+    closeWatchdogTimer: 0,
+    releaseDrivenRaf: 0,
+    closeFinalize: null
+  };
+  mobileImeState.activeSheet = sheet;
+
+  if (mobileImeState.nativeBridge) {
+    if (mobileImeState.currentPx <= 4 && !mobileImeState.animating) {
+      // Park cleanly off-screen at bottom edge and let Android WindowInsetsAnimationCompat drive 1:1 rise
+      sheet.phase = "opening-pending";
+      el.classList.add("is-ime-pending");
+      sheet.openFallbackTimer = window.setTimeout(() => {
+        sheet.openFallbackTimer = 0;
+        if (mobileImeState.activeSheet === sheet && sheet.phase === "opening-pending") {
+          sheet.phase = "open";
+          sheet.el.classList.remove("is-ime-pending");
+        }
+      }, 150);
+    } else {
+      sheet.phase = "open";
+    }
+  }
+  return true;
+}
+
+function prepareMobileSheetImeClosing(id) {
+  const sheet = mobileImeState.activeSheet;
+  if (!mobileImeState.nativeBridge || !sheet || sheet.id !== id) return;
+  if (sheet.phase === "closing" || sheet.phase === "closing-pending") return;
+  clearMobileSheetTimers(sheet);
+  sheet.el.classList.remove("is-ime-pending");
+  if (mobileImeState.currentPx > 4 || mobileImeState.animating) {
+    const wasOpening = sheet.phase === "opening";
+    sheet.phase = "closing-pending";
+    const h = sheet.panel.offsetHeight;
+    if (h > 40) sheet.sheetHeight = h;
+    sheet.closeStartPx = Math.max(mobileImeState.currentPx, mobileImeState.targetPx, 1);
+    sheet.el.classList.add("is-ime-driven");
+    applyMobileSheetTransform(sheet, wasOpening ? sheet.lastY : -mobileImeState.currentPx);
+  }
+}
+
+function cancelMobileSheetImeClosing(id) {
+  const sheet = mobileImeState.activeSheet;
+  if (!sheet || sheet.id !== id) return;
+  if (sheet.phase !== "closing-pending" && sheet.phase !== "closing") return;
+  clearMobileSheetTimers(sheet);
+  sheet.phase = "open";
+  sheet.closeFinalize = null;
+  sheet.el.classList.remove("is-ime-driven");
+  sheet.panel.style.transform = "";
+}
+
+function handleMobileSheetCustomExit(id, el, finalize) {
+  const sheet = mobileImeState.activeSheet;
+  const isThisSheet = Boolean(sheet && sheet.id === id && sheet.el === el);
+  const imeActiveForClose = mobileImeState.nativeBridge && isThisSheet && (
+    sheet.phase === "closing"
+    || sheet.phase === "closing-pending"
+    || mobileImeState.currentPx > 4
+    || mobileImeState.animating
+  );
+
+  if (!imeActiveForClose) {
+    if (isThisSheet) {
+      clearMobileSheetTimers(sheet);
+      sheet.el.classList.remove("is-ime-pending", "is-ime-driven");
+      sheet.panel.style.transform = "";
+      sheet.closeFinalize = null;
+      mobileImeState.activeSheet = null;
+    }
+    scheduleUnlockMobileSheetBackground(230);
+    return false;
+  }
+
+  clearMobileSheetTimers(sheet);
+  sheet.el.classList.remove("is-ime-pending");
+  if (sheet.phase !== "closing") {
+    const wasOpening = sheet.phase === "opening";
+    sheet.phase = "closing-pending";
+    const h = sheet.panel.offsetHeight;
+    if (h > 40) sheet.sheetHeight = h;
+    sheet.closeStartPx = Math.max(mobileImeState.currentPx, mobileImeState.targetPx, 1);
+    sheet.el.classList.add("is-ime-driven");
+    applyMobileSheetTransform(sheet, wasOpening ? sheet.lastY : -mobileImeState.currentPx);
+  }
+
+  const finishClose = () => {
+    cleanupMobileSheetImeState(sheet);
+    finalize();
+  };
+  sheet.closeFinalize = finishClose;
+
+  if (mobileImeState.currentPx <= 4 && !mobileImeState.animating) {
+    // IME already finished closing during the blur commit wait
+    finishClose();
+    return () => {};
+  }
+
+  if (sheet.phase === "closing") {
+    sheet.closeWatchdogTimer = window.setTimeout(finishClose, 480);
+  } else {
+    sheet.closeWatchdogTimer = window.setTimeout(() => {
+      sheet.closeWatchdogTimer = 0;
+      if (mobileImeState.activeSheet !== sheet || !sheet.closeFinalize) return;
+      // IME did not start closing animation — fall back smoothly to CSS slide-down
+      sheet.el.classList.remove("is-ime-driven");
+      sheet.panel.style.transform = "";
+      sheet.closeWatchdogTimer = window.setTimeout(finishClose, 220);
+    }, 150);
+  }
+
+  return () => {
+    clearMobileSheetTimers(sheet);
+    sheet.closeFinalize = null;
+  };
+}
+
+function scrollOpenExistingNoteEditorToEnd() {
+  if (!activeModalNoteState || activeModalNoteState.isNew) return;
+  const modal = document.getElementById("entry-modal");
+  const editor = document.getElementById("modal-note-content");
+  if (modal && !modal.hidden && editor && noteOpenScrollCleanup) {
+    editor.scrollTop = editor.scrollHeight;
+  }
+}
+
+function handleNativeImeStart(openingFlag, targetOverlapPx, wvHeightPx) {
+  const opening = Boolean(openingFlag);
+  const targetCssPx = nativeImePxToCssPx(targetOverlapPx, wvHeightPx);
+  mobileImeState.animating = true;
+  mobileImeState.opening = opening;
+  mobileImeState.targetPx = targetCssPx;
+  if (targetCssPx > 40) mobileImeState.lastKnownOpenPx = targetCssPx;
+
+  setMobileImeCssVars({
+    maxInset: opening ? targetCssPx : mobileImeState.settledPx
+  });
+
+  const sheet = mobileImeState.activeSheet;
+  if (!sheet || sheet.el.hidden) return;
+
+  if (opening && sheet.phase === "opening-pending") {
+    clearMobileSheetTimers(sheet);
+    // Measure exact sheet height ONCE after --tz-ime-max-inset is set (while still off-screen)
+    const h = sheet.panel.offsetHeight;
+    if (h > 40) sheet.sheetHeight = h;
+    if (sheet.id === "entry-modal") scrollOpenExistingNoteEditorToEnd();
+    sheet.phase = "opening";
+    sheet.el.classList.remove("is-ime-pending");
+    sheet.el.classList.add("is-ime-driven");
+    applyMobileSheetTransform(sheet, sheet.sheetHeight);
+    return;
+  }
+
+  if (!opening && (sheet.phase === "closing-pending" || sheet.phase === "closing")) {
+    sheet.phase = "closing";
+    sheet.el.classList.add("is-ime-driven");
+    sheet.closeStartPx = Math.max(mobileImeState.currentPx, targetCssPx, 1);
+    if (sheet.closeWatchdogTimer) {
+      clearTimeout(sheet.closeWatchdogTimer);
+      sheet.closeWatchdogTimer = 0;
+    }
+    if (sheet.closeFinalize) {
+      sheet.closeWatchdogTimer = window.setTimeout(() => {
+        sheet.closeWatchdogTimer = 0;
+        sheet.closeFinalize?.();
+      }, 480);
+    }
+    return;
+  }
+
+  // Sheet already open and user toggled keyboard manually (e.g., collapse/reopen keyboard while keeping sheet open)
+  if (sheet.phase === "open") {
+    sheet.el.classList.add("is-ime-driven");
+    applyMobileSheetTransform(sheet, -mobileImeState.currentPx);
+  }
+}
+
+function handleNativeImeProgress(overlapPx, fraction, wvHeightPx) {
+  const cssPx = nativeImePxToCssPx(overlapPx, wvHeightPx);
+  const frac = Math.max(0, Math.min(1, Number(fraction) || 0));
+  mobileImeState.currentPx = cssPx;
+
+  const sheet = mobileImeState.activeSheet;
+  if (sheet && !sheet.el.hidden) {
+    if (sheet.phase === "opening-pending" && cssPx > 0) {
+      clearMobileSheetTimers(sheet);
+      const h = sheet.panel.offsetHeight;
+      if (h > 40) sheet.sheetHeight = h;
+      if (sheet.id === "entry-modal") scrollOpenExistingNoteEditorToEnd();
+      sheet.phase = "opening";
+      sheet.el.classList.remove("is-ime-pending");
+      sheet.el.classList.add("is-ime-driven");
+    }
+    if (sheet.phase === "opening") {
+      const denom = mobileImeState.targetPx > 1 ? mobileImeState.targetPx : 0;
+      const openRatio = denom > 0 ? Math.max(0, Math.min(1, cssPx / denom)) : frac;
+      const y = (1 - openRatio) * sheet.sheetHeight - cssPx;
+      applyMobileSheetTransform(sheet, y);
+      return;
+    }
+    if (sheet.phase === "closing" || sheet.phase === "closing-pending") {
+      sheet.phase = "closing";
+      const denom = sheet.closeStartPx > 1 ? sheet.closeStartPx : (mobileImeState.targetPx > 1 ? mobileImeState.targetPx : 1);
+      const openRatio = Math.max(0, Math.min(1, cssPx / denom));
+      const y = (1 - openRatio) * sheet.sheetHeight - cssPx;
+      applyMobileSheetTransform(sheet, y);
+      return;
+    }
+    if (sheet.phase === "open") {
+      applyMobileSheetTransform(sheet, -cssPx);
+      return;
+    }
+  }
+  setMobileImeCssVars({ inset: cssPx });
+}
+
+function handleNativeImeEnd(finalOverlapPx, wvHeightPx) {
+  const cssPx = nativeImePxToCssPx(finalOverlapPx, wvHeightPx);
+  mobileImeState.animating = false;
+  mobileImeState.currentPx = cssPx;
+  mobileImeState.settledPx = cssPx;
+  if (cssPx > 40) mobileImeState.lastKnownOpenPx = cssPx;
+
+  setMobileImeCssVars({ inset: cssPx, maxInset: cssPx, settled: cssPx });
+
+  const sheet = mobileImeState.activeSheet;
+  if (sheet) {
+    if (sheet.phase === "closing" || sheet.phase === "closing-pending") {
+      if (cssPx <= 4) {
+        if (sheet.closeFinalize) {
+          sheet.closeFinalize();
+        } else {
+          applyMobileSheetTransform(sheet, sheet.sheetHeight);
+        }
+      }
+      OverlayStore.repositionActivePopover();
+      return;
+    }
+    clearMobileSheetTimers(sheet);
+    sheet.phase = "open";
+    sheet.el.classList.remove("is-ime-pending");
+    // Hand off seamlessly from inline GPU transform to CSS var(--tz-ime-inset) at identical pixel
+    sheet.el.classList.add("is-ime-driven");
+    sheet.panel.style.transform = "";
+    sheet.releaseDrivenRaf = requestAnimationFrame(() => {
+      sheet.releaseDrivenRaf = 0;
+      if (mobileImeState.activeSheet === sheet && !mobileImeState.animating) {
+        sheet.el.classList.remove("is-ime-driven");
+      }
+    });
+    if (sheet.id === "entry-modal") scrollOpenExistingNoteEditorToEnd();
+  }
+  OverlayStore.repositionActivePopover();
+}
+
+function handleNativeImeApply(settledOverlapPx, wvHeightPx) {
+  if (mobileImeState.animating) return;
+  const cssPx = nativeImePxToCssPx(settledOverlapPx, wvHeightPx);
+  mobileImeState.currentPx = cssPx;
+  mobileImeState.settledPx = cssPx;
+  if (cssPx > 40) mobileImeState.lastKnownOpenPx = cssPx;
+
+  setMobileImeCssVars({ inset: cssPx, maxInset: cssPx, settled: cssPx });
+
+  const sheet = mobileImeState.activeSheet;
+  if (sheet) {
+    if (sheet.phase === "opening-pending" && cssPx > 4) {
+      clearMobileSheetTimers(sheet);
+      sheet.phase = "open";
+      sheet.el.classList.remove("is-ime-pending");
+    } else if ((sheet.phase === "closing" || sheet.phase === "closing-pending") && cssPx <= 4) {
+      if (sheet.closeFinalize) sheet.closeFinalize();
+    }
+  }
+  OverlayStore.repositionActivePopover();
+}
+
+function initVisualViewportImeSync() {
+  const vv = window.visualViewport;
+  if (!vv) return;
+  let vvRaf = 0;
+  const sync = () => {
+    vvRaf = 0;
+    if (mobileImeState.nativeBridge) return;
+    if (vv.scale && vv.scale > 1.02) return;
+    const rawOffset = Math.max(0, window.innerHeight - (vv.height + vv.offsetTop));
+    const imeCssPx = rawOffset > 60 ? rawOffset : 0;
+    mobileImeState.currentPx = imeCssPx;
+    mobileImeState.settledPx = imeCssPx;
+    if (imeCssPx > 40) mobileImeState.lastKnownOpenPx = imeCssPx;
+    setMobileImeCssVars({
+      inset: imeCssPx,
+      maxInset: imeCssPx,
+      settled: imeCssPx,
+      availHeight: imeCssPx > 0 ? Math.max(180, vv.height) : 0
+    });
+    OverlayStore.repositionActivePopover();
+  };
+  const schedule = () => {
+    if (vvRaf) return;
+    vvRaf = requestAnimationFrame(sync);
+  };
+  vv.addEventListener("resize", schedule, { passive: true });
+  vv.addEventListener("scroll", schedule, { passive: true });
+}
+
+function initMobileImeBridge() {
+  const bridge = window.TianziAndroid;
+  if (bridge && typeof bridge.enableNativeImeBridge === "function") {
+    mobileImeState.nativeBridge = true;
+    document.documentElement.classList.add("tz-ime-native");
+    window.__tzNativeIme = {
+      start: handleNativeImeStart,
+      progress: handleNativeImeProgress,
+      end: handleNativeImeEnd,
+      apply: handleNativeImeApply
+    };
+    try {
+      bridge.enableNativeImeBridge();
+    } catch {
+      mobileImeState.nativeBridge = false;
+      document.documentElement.classList.remove("tz-ime-native");
+    }
+  } else if (bridge) {
+    mobileImeState.legacyAndroidResize = true;
+  }
+  initVisualViewportImeSync();
+}
+initMobileImeBridge();
+
 function dismissEntryModal(reason = "exit") {
   const modal = document.getElementById("entry-modal");
+  if (modal && document.activeElement && modal.contains(document.activeElement)) {
+    prepareMobileSheetImeClosing("entry-modal");
+    document.activeElement.blur();
+  }
   const popped = OverlayStore.popModal("entry-modal", reason, { skipOnClose: true });
   if (!popped && modal && !modal.classList.contains("is-closing")) {
     modal.hidden = true;
+    if (mobileImeState.activeSheet?.id === "entry-modal") {
+      cleanupMobileSheetImeState(mobileImeState.activeSheet);
+    }
   }
 }
 function showModal(id) {
@@ -5456,6 +5999,9 @@ function showModal(id) {
     || ((id === "tag-manager-modal" || id === "todo-tag-manager-modal") && window.matchMedia("(max-width: 700px)").matches);
   const type = level === "L4" ? "confirm" : (isSheet ? "sheet" : "dialog");
   const isNoteDeleteCard = id === "note-action-modal" && el.classList.contains("is-note-delete-card");
+  if (isMobileNoteSheet || isMobileTodoSheet) {
+    prepareMobileSheetImeOpen(id);
+  }
   OverlayStore.pushModal({
     id,
     type,
@@ -5465,7 +6011,10 @@ function showModal(id) {
     closeOnBackdrop: true,
     backdropClass: isMobileTodoSheet ? "is-sheet-backdrop is-blur-sheet" : (isMobileNoteSheet ? "is-sheet-backdrop" : ""),
     exitDurationMs: isNoteDeleteCard ? 150 : ((isMobileNoteSheet || isMobileTodoSheet) ? 220 : 0),
-    backdropExitMs: (isMobileNoteSheet || isMobileTodoSheet) ? 200 : 0,
+    backdropExitMs: (isMobileNoteSheet || isMobileTodoSheet) ? 220 : 0,
+    onExit: (isMobileNoteSheet || isMobileTodoSheet)
+      ? (modalEl, finalize) => handleMobileSheetCustomExit(id, modalEl, finalize)
+      : null,
     onClose: () => {
       if (id === "app-confirm-modal") {
         const resolve = pendingAppConfirmResolve;
@@ -5475,6 +6024,9 @@ function showModal(id) {
       }
       if (id === "todo-modal") {
         todoDialogDraft = null;
+        if (document.activeElement && el.contains(document.activeElement)) {
+          document.activeElement.blur();
+        }
         return;
       }
       if (id === "entry-modal" && activeModalNoteState) {
@@ -5613,7 +6165,7 @@ async function saveNoteRecord(htmlOrText, tags = [], id = "", { isDraft = false,
           bindNoteCardEdit(nextWrap.querySelector("[data-note-card]") || nextWrap);
         } else {
           list.innerHTML = renderNotesListMarkup(filtered("notes"));
-          list.querySelectorAll("[data-note-card]").forEach(bindNoteCardEdit);
+          bindNoteCardsList(list);
           bindNoteDateGroupHeads(list);
           setupNotesStickyTracking();
         }
@@ -5649,6 +6201,7 @@ async function exitEntryModal() {
     const modal = document.getElementById("entry-modal");
     const state = activeModalNoteState;
     const modalEditor = document.querySelector("#modal-note-content");
+    prepareMobileSheetImeClosing("entry-modal");
     if (state && modalEditor && document.activeElement === modalEditor) {
       modalEditor.blur();
       await new Promise((r) => setTimeout(r, 30));
@@ -5812,12 +6365,21 @@ form.addEventListener("submit", async (event) => {
     noteModalSubmitting = true;
     try {
       const modalEditor = document.querySelector("#modal-note-content");
+      const likelyHasContent = Boolean(
+        modalEditor && (modalEditor.textContent.trim() || modalEditor.querySelector("img, [data-todo], a"))
+      );
+      if (likelyHasContent) prepareMobileSheetImeClosing("entry-modal");
       if (modalEditor && document.activeElement === modalEditor) {
         modalEditor.blur();
         await new Promise((r) => setTimeout(r, 30));
       }
       const html = modalEditor?.innerHTML || "";
-      if (!hasNoteContent(html)) { showToast("请先输入小记内容"); modalEditor?.focus(); return; }
+      if (!hasNoteContent(html)) {
+        cancelMobileSheetImeClosing("entry-modal");
+        showToast("请先输入小记内容");
+        modalEditor?.focus();
+        return;
+      }
       await saveNoteRecord(html, selectedNoteTags(), old?.id || "", { immediatePersist: true });
     } finally {
       noteModalSubmitting = false;
@@ -7756,16 +8318,22 @@ mobileMenuButton.addEventListener("click", () => {
 });
 document.querySelector(".brand")?.addEventListener("click", (event) => { event.preventDefault(); setView("home"); });
 let noteCollapseResizeRaf = 0;
+let lastNoteLayoutResizeWidth = window.innerWidth;
 window.addEventListener("resize", () => {
-  if (!document.querySelector("#entry-modal")?.hidden && document.querySelector("#entry-modal")?.classList.contains("note-sheet-mode")) {
+  const nextWidth = window.innerWidth;
+  if (nextWidth === lastNoteLayoutResizeWidth) return;
+  lastNoteLayoutResizeWidth = nextWidth;
+  const entryModal = document.querySelector("#entry-modal");
+  if (entryModal && !entryModal.hidden && entryModal.classList.contains("note-sheet-mode")) {
     layoutNoteTagOverflow("note-tag-picker");
+    refreshMobileSheetImeMetrics("entry-modal");
   }
   if (currentView !== "notes" || noteCollapseResizeRaf) return;
   noteCollapseResizeRaf = requestAnimationFrame(() => {
     noteCollapseResizeRaf = 0;
-    document.querySelectorAll("[data-note-card]").forEach(updateNoteCardCollapse);
+    updateNoteCardsCollapseBatch(document.querySelectorAll("[data-note-card]"));
   });
-});
+}, { passive: true });
 document.addEventListener("pointerdown", (event) => {
   const target = event.target;
   if (OverlayStore.hasModal("kb-space-overlay")) {

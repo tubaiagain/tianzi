@@ -49,6 +49,7 @@ let globalListenersBound = false;
 let backdropPointerDownTarget = null;
 let onHistorySyncHook = null;
 const closingTimers = new WeakMap();
+const closingCleanups = new WeakMap();
 
 function clearClosingState(el) {
   if (!el) return;
@@ -56,6 +57,11 @@ function clearClosingState(el) {
   if (timer) {
     clearTimeout(timer);
     closingTimers.delete(el);
+  }
+  const cleanup = closingCleanups.get(el);
+  if (cleanup) {
+    closingCleanups.delete(el);
+    try { cleanup(); } catch { /* ignore */ }
   }
   el.classList.remove("is-closing");
 }
@@ -485,6 +491,7 @@ export function pushModal({
   backdropClass = "",
   exitDurationMs = 0,
   backdropExitMs = 0,
+  onExit = null,
   onClose = null
 } = {}) {
   if (!id) return null;
@@ -507,6 +514,7 @@ export function pushModal({
     backdropClass,
     exitDurationMs,
     backdropExitMs,
+    onExit: typeof onExit === "function" ? onExit : null,
     onClose: typeof onClose === "function" ? onClose : null
   };
 
@@ -543,12 +551,40 @@ export function popModal(id = "", reason = "manual", { skipOnClose = false } = {
 
   if (entry.el && entry.el.classList.contains("modal-backdrop")) {
     entry.el.classList.remove("is-stacked-backdrop");
-    if (entry.exitDurationMs > 0) {
-      scheduleHideWithExit(entry.el, entry.exitDurationMs);
-    } else {
+    let handledCustomExit = false;
+    if (entry.onExit) {
       clearClosingState(entry.el);
       entry.el.classList.remove("is-open");
-      entry.el.hidden = true;
+      entry.el.classList.add("is-closing");
+      let finalized = false;
+      const finalize = () => {
+        if (finalized) return;
+        finalized = true;
+        closingCleanups.delete(entry.el);
+        entry.el.classList.remove("is-closing");
+        entry.el.hidden = true;
+      };
+      const cancel = entry.onExit(entry.el, finalize, reason);
+      if (cancel) {
+        handledCustomExit = true;
+        if (typeof cancel === "function") {
+          closingCleanups.set(entry.el, () => {
+            finalized = true;
+            cancel();
+          });
+        }
+      } else {
+        entry.el.classList.remove("is-closing");
+      }
+    }
+    if (!handledCustomExit) {
+      if (entry.exitDurationMs > 0) {
+        scheduleHideWithExit(entry.el, entry.exitDurationMs);
+      } else {
+        clearClosingState(entry.el);
+        entry.el.classList.remove("is-open");
+        entry.el.hidden = true;
+      }
     }
   }
 
