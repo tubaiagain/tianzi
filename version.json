@@ -1,7 +1,7 @@
 {
-  "webVersion": "2027.01.01.5",
-  "webUpdatedAt": "2027-01-01 03:35",
-  "webNotes": "优化移动端语音拾音与识别链路：关闭安卓回声消除压音、升级 AudioWorklet 与并行 MediaRecorder 兜底防丢音、增加软音量归一化与整句直出切段策略，并新增硅基流动 TeleSpeechASR 中文高精度预设。",
+  "webVersion": "2027.01.01.6",
+  "webUpdatedAt": "2027-01-01 03:45",
+  "webNotes": "语音识别支持自由切换阿里云百炼（Qwen3-ASR-Flash）、火山引擎豆包极速版与硅基流动（云端与本机直连均支持），支持各预设密钥独立保存与自定义常用词/热词纠偏。",
   "androidVersionCode": 2,
   "androidVersionName": "1.1",
   "androidApkUrl": "https://2633310.xyz/downloads/tianzi-latest.apk",

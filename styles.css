@@ -6896,6 +6896,18 @@ html.tz-ime-active #todo-modal.todo-sheet-mode .todo-dialog{
 .settings-voice-direct-box .field{
   gap:5px
 }
+.settings-voice-direct-box .field[hidden],
+.settings-voice-note[hidden]{
+  display:none
+}
+.settings-voice-note{
+  display:block;
+  font-size:11.5px;
+  line-height:1.55;
+  color:#757d74;
+  min-width:0;
+  overflow-wrap:anywhere
+}
 .settings-voice-direct-box .field span{
   font-size:12px
 }

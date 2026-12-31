@@ -13,7 +13,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./styles.css?v=voice-live-5" />
+    <link rel="stylesheet" href="./styles.css?v=voice-live-7" />
   </head>
   <body>
     <div class="app-shell">
@@ -408,7 +408,7 @@
         <div class="settings-sections">
           <section class="settings-section">
             <div class="settings-row">
-              <div><strong>版本与更新</strong><small id="settings-version-info">当前网页版本：2027.01.01.5 · 更新时间：2027-01-01 03:35</small></div>
+              <div><strong>版本与更新</strong><small id="settings-version-info">当前网页版本：2027.01.01.6 · 更新时间：2027-01-01 03:45</small></div>
               <button type="button" class="button primary" id="check-update-button">检查更新</button>
             </div>
             <div class="settings-update-box" id="settings-update-box" hidden>
@@ -442,18 +442,37 @@
                 <option value="direct">本机直连（自填 Key）</option>
               </select>
             </div>
+            <div class="settings-voice-direct-box" id="settings-voice-cloud-box">
+              <label class="field"><span>云端识别引擎 <small>可随时在阿里云与豆包之间自由切换</small></span>
+                <select id="settings-voice-cloud-provider">
+                  <option value="auto">自动选择（按云端已配置优先）</option>
+                  <option value="aliyun">阿里云百炼 · Qwen3-ASR-Flash（推荐）</option>
+                  <option value="doubao">火山引擎 · 豆包极速版</option>
+                  <option value="siliconflow">硅基流动 · SenseVoiceSmall（免费）</option>
+                  <option value="siliconflow_tele">硅基流动 · TeleSpeechASR（免费中文）</option>
+                </select>
+              </label>
+              <label class="field"><span>常用词 / 热词 <small>选填，逗号分隔；阿里云与豆包均支持识别纠偏</small></span>
+                <input id="settings-voice-cloud-hotwords" type="text" placeholder="例如：天资, 小记, 知识库, 硅基流动" autocomplete="off" />
+              </label>
+            </div>
             <div class="settings-voice-direct-box" id="settings-voice-direct-box" hidden>
-              <label class="field"><span>识别服务预设</span>
+              <label class="field"><span>识别服务预设 <small>各预设密钥独立保存，切换互不覆盖</small></span>
                 <select id="settings-voice-preset">
-                  <option value="siliconflow">硅基流动 SenseVoiceSmall（国内直连）</option>
-                  <option value="siliconflow_tele">硅基流动 TeleSpeechASR（中文高精度）</option>
+                  <option value="aliyun">阿里云百炼 Qwen3-ASR-Flash（推荐）</option>
+                  <option value="doubao">火山引擎 · 豆包录音文件识别极速版</option>
+                  <option value="siliconflow">硅基流动 SenseVoiceSmall（免费）</option>
+                  <option value="siliconflow_tele">硅基流动 TeleSpeechASR（免费中文）</option>
                   <option value="groq">Groq Whisper Large V3 Turbo</option>
                   <option value="custom">自定义 OpenAI 兼容接口</option>
                 </select>
               </label>
-              <label class="field"><span>接口地址</span><input id="settings-voice-url" type="url" placeholder="https://api.siliconflow.cn/v1/audio/transcriptions" autocomplete="off" /></label>
-              <label class="field"><span>模型名称</span><input id="settings-voice-model" type="text" placeholder="FunAudioLLM/SenseVoiceSmall" autocomplete="off" /></label>
-              <label class="field"><span>API Key <small>仅存当前设备本机，不上传云端、不进入备份</small></span><input id="settings-voice-key" type="password" placeholder="粘贴你的 API Key" autocomplete="off" /></label>
+              <label class="field"><span>接口地址</span><input id="settings-voice-url" type="url" placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions" autocomplete="off" /></label>
+              <label class="field"><span id="settings-voice-model-label">模型名称</span><input id="settings-voice-model" type="text" placeholder="qwen3-asr-flash" autocomplete="off" /></label>
+              <label class="field" id="settings-voice-appid-field" hidden><span>App ID <small>使用旧版 AppID + Access Token 时填写；新版单 Key 留空</small></span><input id="settings-voice-appid" type="text" placeholder="豆包语音控制台 APP ID（新版单 Key 可留空）" autocomplete="off" /></label>
+              <label class="field"><span><span id="settings-voice-key-label">API Key</span> <small>仅存当前设备本机，不上传云端、不进入备份</small></span><input id="settings-voice-key" type="password" placeholder="粘贴你的 API Key" autocomplete="off" /></label>
+              <label class="field"><span>常用词 / 热词 <small>选填，逗号分隔；阿里云与豆包均支持识别纠偏</small></span><input id="settings-voice-direct-hotwords" type="text" placeholder="例如：天资, 小记, 知识库, 硅基流动" autocomplete="off" /></label>
+              <small class="settings-voice-note" id="settings-voice-direct-note" hidden></small>
               <div class="settings-voice-actions">
                 <button type="button" class="button primary" id="settings-voice-save">保存语音设置</button>
               </div>
@@ -626,6 +645,6 @@
     <div class="toast" id="toast" role="status"></div>
       </div>
     </div>
-    <script type="module" src="./app.js?v=voice-live-6"></script>
+    <script type="module" src="./app.js?v=voice-live-7"></script>
   </body>
 </html>

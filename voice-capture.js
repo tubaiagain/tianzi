@@ -14,30 +14,92 @@ import { OverlayStore } from "./overlay-store.js?v=voice-asr-1";
 export const VOICE_ASR_SETTINGS_KEY = "tianzi.voice-asr.v1";
 export const VOICE_HINT_SEEN_KEY = "tianzi.voice-hint-seen.v1";
 
+export const VOICE_CLOUD_PROVIDERS = Object.freeze({
+  auto: { label: "自动选择（按云端已配置优先）" },
+  aliyun: { label: "阿里云百炼 · Qwen3-ASR-Flash（推荐）" },
+  doubao: { label: "火山引擎 · 豆包极速版" },
+  siliconflow: { label: "硅基流动 · SenseVoiceSmall（免费）" },
+  siliconflow_tele: { label: "硅基流动 · TeleSpeechASR（免费中文）" }
+});
+
 export const VOICE_ASR_PRESETS = Object.freeze({
+  aliyun: {
+    label: "阿里云百炼 Qwen3-ASR-Flash（推荐）",
+    protocol: "aliyun_qwen_asr",
+    apiUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
+    model: "qwen3-asr-flash",
+    language: "zh",
+    modelLabel: "模型名称",
+    modelPlaceholder: "qwen3-asr-flash",
+    keyLabel: "API Key（百炼 DASHSCOPE_API_KEY）",
+    keyPlaceholder: "粘贴百炼 sk-... API Key",
+    needsAppId: false,
+    corsNote: "若浏览器直连遇跨域拦截，请切回「云端服务」经 Supabase 中转使用。"
+  },
+  doubao: {
+    label: "火山引擎 · 豆包录音文件识别极速版",
+    protocol: "doubao_flash",
+    apiUrl: "https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash",
+    model: "volc.bigasr.auc_turbo",
+    language: "zh",
+    modelLabel: "Resource ID",
+    modelPlaceholder: "volc.bigasr.auc_turbo",
+    keyLabel: "API Key / Access Token",
+    keyPlaceholder: "新版填 X-Api-Key；旧版填 Access Token",
+    needsAppId: true,
+    corsNote: "豆包官方接口一般不允许浏览器直接跨域，推荐在「云端服务」中配置 Supabase Secrets 使用；直连仅适用于支持跨域的代理地址。"
+  },
   siliconflow: {
-    label: "硅基流动 SenseVoiceSmall（国内直连）",
+    label: "硅基流动 SenseVoiceSmall（免费）",
+    protocol: "openai_audio",
     apiUrl: "https://api.siliconflow.cn/v1/audio/transcriptions",
     model: "FunAudioLLM/SenseVoiceSmall",
-    language: ""
+    language: "",
+    modelLabel: "模型名称",
+    modelPlaceholder: "FunAudioLLM/SenseVoiceSmall",
+    keyLabel: "API Key",
+    keyPlaceholder: "粘贴你的硅基流动 API Key",
+    needsAppId: false,
+    corsNote: ""
   },
   siliconflow_tele: {
-    label: "硅基流动 TeleSpeechASR（中文高精度）",
+    label: "硅基流动 TeleSpeechASR（免费中文）",
+    protocol: "openai_audio",
     apiUrl: "https://api.siliconflow.cn/v1/audio/transcriptions",
     model: "TeleAI/TeleSpeechASR",
-    language: ""
+    language: "",
+    modelLabel: "模型名称",
+    modelPlaceholder: "TeleAI/TeleSpeechASR",
+    keyLabel: "API Key",
+    keyPlaceholder: "粘贴你的硅基流动 API Key",
+    needsAppId: false,
+    corsNote: ""
   },
   groq: {
     label: "Groq Whisper Large V3 Turbo",
+    protocol: "openai_audio",
     apiUrl: "https://api.groq.com/openai/v1/audio/transcriptions",
     model: "whisper-large-v3-turbo",
-    language: "zh"
+    language: "zh",
+    modelLabel: "模型名称",
+    modelPlaceholder: "whisper-large-v3-turbo",
+    keyLabel: "API Key",
+    keyPlaceholder: "粘贴你的 Groq API Key",
+    needsAppId: false,
+    corsNote: ""
   },
   custom: {
     label: "自定义 OpenAI 兼容接口",
+    protocol: "openai_audio",
     apiUrl: "",
     model: "",
-    language: ""
+    language: "",
+    modelLabel: "模型名称",
+    modelPlaceholder: "填写模型名称（选填）",
+    keyLabel: "API Key",
+    keyPlaceholder: "粘贴你的 API Key",
+    needsAppId: false,
+    corsNote: ""
   }
 });
 
@@ -160,26 +222,89 @@ async function requestMicrophoneStream() {
   }
 }
 
+function normalizePresetProfile(presetKey, rawProfile = {}) {
+  const presetObj = VOICE_ASR_PRESETS[presetKey] || VOICE_ASR_PRESETS.aliyun;
+  return {
+    apiUrl: String(rawProfile?.apiUrl ?? presetObj.apiUrl ?? "").trim() || presetObj.apiUrl || "",
+    model: String(rawProfile?.model ?? presetObj.model ?? "").trim() || presetObj.model || "",
+    apiKey: String(rawProfile?.apiKey || "").trim(),
+    appId: String(rawProfile?.appId || "").trim()
+  };
+}
+
+export function parseVoiceHotwords(raw = "") {
+  return String(raw || "")
+    .slice(0, 800)
+    .split(/[,，、;\n\r；]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 120);
+}
+
+export function getVoicePresetProfile(cfg, presetKey) {
+  const key = Object.prototype.hasOwnProperty.call(VOICE_ASR_PRESETS, presetKey) ? presetKey : "aliyun";
+  const fromMap = cfg?.profiles && typeof cfg.profiles === "object" ? cfg.profiles[key] : null;
+  if (fromMap && typeof fromMap === "object") {
+    return normalizePresetProfile(key, fromMap);
+  }
+  if (cfg?.preset === key) {
+    return normalizePresetProfile(key, {
+      apiUrl: cfg.apiUrl,
+      model: cfg.model,
+      apiKey: cfg.apiKey,
+      appId: cfg.appId
+    });
+  }
+  return normalizePresetProfile(key, {});
+}
+
 export function readVoiceAsrConfig() {
+  const defaultPreset = "aliyun";
+  const defaultProfile = normalizePresetProfile(defaultPreset, {});
   const fallback = {
     mode: "cloud",
-    preset: "siliconflow",
-    apiUrl: VOICE_ASR_PRESETS.siliconflow.apiUrl,
-    model: VOICE_ASR_PRESETS.siliconflow.model,
-    apiKey: ""
+    cloudProvider: "auto",
+    hotwords: "",
+    preset: defaultPreset,
+    apiUrl: defaultProfile.apiUrl,
+    model: defaultProfile.model,
+    apiKey: "",
+    appId: "",
+    profiles: {}
   };
   try {
     const raw = JSON.parse(localStorage.getItem(VOICE_ASR_SETTINGS_KEY) || "null");
     if (!raw || typeof raw !== "object") return fallback;
     const mode = raw.mode === "direct" ? "direct" : "cloud";
+    const cloudProvider = Object.prototype.hasOwnProperty.call(VOICE_CLOUD_PROVIDERS, raw.cloudProvider)
+      ? raw.cloudProvider
+      : "auto";
     const preset = Object.prototype.hasOwnProperty.call(VOICE_ASR_PRESETS, raw.preset) ? raw.preset : "siliconflow";
-    const presetObj = VOICE_ASR_PRESETS[preset];
+    const profiles = {};
+    if (raw.profiles && typeof raw.profiles === "object") {
+      Object.keys(VOICE_ASR_PRESETS).forEach((k) => {
+        if (raw.profiles[k] && typeof raw.profiles[k] === "object") {
+          profiles[k] = normalizePresetProfile(k, raw.profiles[k]);
+        }
+      });
+    }
+    const activeProfile = normalizePresetProfile(preset, {
+      apiUrl: raw.apiUrl || profiles[preset]?.apiUrl,
+      model: raw.model || profiles[preset]?.model,
+      apiKey: raw.apiKey !== undefined ? raw.apiKey : profiles[preset]?.apiKey,
+      appId: raw.appId !== undefined ? raw.appId : profiles[preset]?.appId
+    });
+    profiles[preset] = activeProfile;
     return {
       mode,
+      cloudProvider,
+      hotwords: String(raw.hotwords || "").trim().slice(0, 800),
       preset,
-      apiUrl: String(raw.apiUrl || presetObj.apiUrl || "").trim(),
-      model: String(raw.model || presetObj.model || "").trim(),
-      apiKey: String(raw.apiKey || "").trim()
+      apiUrl: activeProfile.apiUrl,
+      model: activeProfile.model,
+      apiKey: activeProfile.apiKey,
+      appId: activeProfile.appId,
+      profiles
     };
   } catch {
     return fallback;
@@ -187,19 +312,178 @@ export function readVoiceAsrConfig() {
 }
 
 export function saveVoiceAsrConfig(next) {
-  const preset = Object.prototype.hasOwnProperty.call(VOICE_ASR_PRESETS, next?.preset) ? next.preset : "siliconflow";
-  const presetObj = VOICE_ASR_PRESETS[preset];
+  const prev = readVoiceAsrConfig();
+  const mode = next?.mode !== undefined
+    ? (next.mode === "direct" ? "direct" : "cloud")
+    : prev.mode;
+  const cloudProvider = next?.cloudProvider !== undefined
+    ? (Object.prototype.hasOwnProperty.call(VOICE_CLOUD_PROVIDERS, next.cloudProvider) ? next.cloudProvider : "auto")
+    : prev.cloudProvider;
+  const hotwords = next?.hotwords !== undefined
+    ? String(next.hotwords || "").trim().slice(0, 800)
+    : prev.hotwords;
+  const preset = next?.preset !== undefined
+    ? (Object.prototype.hasOwnProperty.call(VOICE_ASR_PRESETS, next.preset) ? next.preset : prev.preset)
+    : prev.preset;
+
+  const profiles = { ...(prev.profiles || {}) };
+  if (next?.profiles && typeof next.profiles === "object") {
+    Object.keys(VOICE_ASR_PRESETS).forEach((k) => {
+      if (next.profiles[k] && typeof next.profiles[k] === "object") {
+        profiles[k] = normalizePresetProfile(k, next.profiles[k]);
+      }
+    });
+  }
+  const existingForPreset = profiles[preset] || getVoicePresetProfile(prev, preset);
+  const activeProfile = normalizePresetProfile(preset, {
+    apiUrl: next?.apiUrl !== undefined ? next.apiUrl : existingForPreset.apiUrl,
+    model: next?.model !== undefined ? next.model : existingForPreset.model,
+    apiKey: next?.apiKey !== undefined ? next.apiKey : existingForPreset.apiKey,
+    appId: next?.appId !== undefined ? next.appId : existingForPreset.appId
+  });
+  profiles[preset] = activeProfile;
+
   const clean = {
-    mode: next?.mode === "direct" ? "direct" : "cloud",
+    mode,
+    cloudProvider,
+    hotwords,
     preset,
-    apiUrl: String(next?.apiUrl || presetObj.apiUrl || "").trim(),
-    model: String(next?.model || presetObj.model || "").trim(),
-    apiKey: String(next?.apiKey || "").trim()
+    apiUrl: activeProfile.apiUrl,
+    model: activeProfile.model,
+    apiKey: activeProfile.apiKey,
+    appId: activeProfile.appId,
+    profiles
   };
   try {
     localStorage.setItem(VOICE_ASR_SETTINGS_KEY, JSON.stringify(clean));
   } catch { /* ignore */ }
   return clean;
+}
+
+async function blobToBase64(blob) {
+  const buf = await blob.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  let binary = "";
+  const chunkSize = 8192;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function inferMimeForExt(ext = "wav", blobType = "") {
+  const lower = String(ext || "").toLowerCase();
+  if (lower === "wav") return "audio/wav";
+  if (lower === "mp3") return "audio/mpeg";
+  if (lower === "ogg") return "audio/ogg";
+  if (lower === "m4a" || lower === "mp4") return "audio/mp4";
+  if (lower === "webm") return "audio/webm";
+  return blobType || "audio/wav";
+}
+
+export function buildAliyunAsrPayload({ base64, mime = "audio/wav", model = "qwen3-asr-flash", language = "zh", hotwords = [] }) {
+  const messages = [];
+  if (Array.isArray(hotwords) && hotwords.length) {
+    messages.push({
+      role: "system",
+      content: [{ type: "text", text: `Vocabulary: ${hotwords.join(", ")}` }]
+    });
+  }
+  messages.push({
+    role: "user",
+    content: [{
+      type: "input_audio",
+      input_audio: { data: `data:${mime};base64,${base64}` }
+    }]
+  });
+  return {
+    model: model || "qwen3-asr-flash",
+    messages,
+    stream: false,
+    asr_options: {
+      ...(language ? { language } : {}),
+      enable_itn: true
+    }
+  };
+}
+
+export function parseAliyunAsrText(parsed) {
+  const content = parsed?.choices?.[0]?.message?.content;
+  if (typeof content === "string") return cleanAsrTranscript(content);
+  if (Array.isArray(content)) {
+    return cleanAsrTranscript(content.map((p) => (typeof p === "string" ? p : String(p?.text || ""))).join(""));
+  }
+  return cleanAsrTranscript(parsed?.text || "");
+}
+
+export function buildDoubaoAsrPayload({ base64, ext = "wav", hotwords = [], uid = "tianzi-user" }) {
+  const fmt = ext === "m4a" ? "mp4" : (ext || "wav");
+  const audio = { format: fmt, data: base64 };
+  if (fmt === "wav") {
+    audio.rate = TARGET_SAMPLE_RATE;
+    audio.bits = 16;
+    audio.channel = 1;
+  }
+  const request = {
+    model_name: "bigmodel",
+    enable_itn: true,
+    enable_punc: true
+  };
+  if (Array.isArray(hotwords) && hotwords.length) {
+    request.corpus = {
+      context: JSON.stringify({
+        hotwords: hotwords.map((word) => ({ word }))
+      })
+    };
+  }
+  return {
+    user: { uid },
+    audio,
+    request
+  };
+}
+
+export function buildDoubaoAsrHeaders({ apiKey = "", appId = "", resourceId = "volc.bigasr.auc_turbo", requestId = "" }) {
+  const headers = {
+    "Content-Type": "application/json",
+    Accept: "application/json",
+    "X-Api-Resource-Id": resourceId || "volc.bigasr.auc_turbo",
+    "X-Api-Request-Id": requestId || (typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `tz-${Date.now()}-${Math.random().toString(16).slice(2)}`),
+    "X-Api-Sequence": "-1"
+  };
+  if (appId) {
+    headers["X-Api-App-Key"] = appId;
+    headers["X-Api-Access-Key"] = apiKey;
+  } else {
+    headers["X-Api-Key"] = apiKey;
+  }
+  return headers;
+}
+
+export function parseDoubaoAsrResult(parsed, headerStatusCode = "", headerMessage = "") {
+  const bodyCode = parsed?.code != null
+    ? String(parsed.code)
+    : (parsed?.header?.code != null ? String(parsed.header.code) : "");
+  const statusCode = String(headerStatusCode || bodyCode || "").trim();
+  if (statusCode === "20000003") {
+    return { ok: true, text: "" };
+  }
+  if (statusCode && statusCode !== "20000000") {
+    const msg = String(headerMessage || parsed?.message || parsed?.header?.message || "").trim();
+    return {
+      ok: false,
+      error: msg ? `豆包语音识别失败：${msg} (${statusCode})` : `豆包语音返回异常 (${statusCode})`
+    };
+  }
+  let text = "";
+  if (typeof parsed?.result?.text === "string" && parsed.result.text.trim()) {
+    text = parsed.result.text;
+  } else if (typeof parsed?.text === "string" && parsed.text.trim()) {
+    text = parsed.text;
+  } else if (Array.isArray(parsed?.result?.utterances)) {
+    text = parsed.result.utterances.map((u) => String(u?.text || "")).join("");
+  }
+  return { ok: true, text: cleanAsrTranscript(text) };
 }
 
 export function cleanAsrTranscript(raw = "") {
@@ -861,23 +1145,70 @@ export function createVoiceCaptureController({
     const avail = checkAsrAvailability();
     if (!avail.ok) throw new Error(avail.reason);
     const { cfg } = avail;
-    const filename = `voice.${ext || "wav"}`;
-    const formData = new FormData();
-    formData.append("file", blob, filename);
+    const safeExt = ext || "wav";
+    const filename = `voice.${safeExt}`;
+    const presetInfo = VOICE_ASR_PRESETS[cfg.preset] || VOICE_ASR_PRESETS.custom;
+    const protocol = cfg.mode === "direct" ? (presetInfo.protocol || "openai_audio") : "cloud";
+    const hotwordsList = parseVoiceHotwords(cfg.hotwords);
 
     let url = "";
-    const headers = { Accept: "application/json" };
+    let headers = { Accept: "application/json" };
+    let body = null;
+
     if (cfg.mode === "direct") {
       url = cfg.apiUrl;
-      headers.Authorization = `Bearer ${cfg.apiKey}`;
-      if (cfg.model) formData.append("model", cfg.model);
-      const presetInfo = VOICE_ASR_PRESETS[cfg.preset];
-      if (presetInfo?.language) formData.append("language", presetInfo.language);
+      if (protocol === "aliyun_qwen_asr") {
+        const base64 = await blobToBase64(blob);
+        const mime = inferMimeForExt(safeExt, blob.type);
+        headers = {
+          Authorization: `Bearer ${cfg.apiKey}`,
+          "Content-Type": "application/json",
+          Accept: "application/json"
+        };
+        body = JSON.stringify(buildAliyunAsrPayload({
+          base64,
+          mime,
+          model: cfg.model || presetInfo.model,
+          language: presetInfo.language || "zh",
+          hotwords: hotwordsList
+        }));
+      } else if (protocol === "doubao_flash") {
+        const base64 = await blobToBase64(blob);
+        headers = buildDoubaoAsrHeaders({
+          apiKey: cfg.apiKey,
+          appId: cfg.appId,
+          resourceId: cfg.model || presetInfo.model
+        });
+        body = JSON.stringify(buildDoubaoAsrPayload({
+          base64,
+          ext: safeExt,
+          hotwords: hotwordsList
+        }));
+      } else {
+        const formData = new FormData();
+        formData.append("file", blob, filename);
+        headers.Authorization = `Bearer ${cfg.apiKey}`;
+        if (cfg.model) formData.append("model", cfg.model);
+        if (presetInfo?.language) formData.append("language", presetInfo.language);
+        if (cfg.preset === "groq" && hotwordsList.length) {
+          formData.append("prompt", hotwordsList.join("、"));
+        }
+        body = formData;
+      }
     } else {
+      const formData = new FormData();
+      formData.append("file", blob, filename);
+      if (cfg.cloudProvider && cfg.cloudProvider !== "auto") {
+        formData.append("provider", cfg.cloudProvider);
+      }
+      if (hotwordsList.length) {
+        formData.append("hotwords", hotwordsList.join(","));
+      }
       url = `${avail.supaUrl.replace(/\/+$/, "")}/functions/v1/transcribe`;
       headers.Authorization = `Bearer ${avail.token}`;
       const supaKey = getSupabaseKey?.() || "";
       if (supaKey) headers.apikey = supaKey;
+      body = formData;
     }
 
     const ctrl = new AbortController();
@@ -890,7 +1221,7 @@ export function createVoiceCaptureController({
       const res = await fetch(url, {
         method: "POST",
         headers,
-        body: formData,
+        body,
         signal: ctrl.signal
       });
       const rawText = await res.text();
@@ -911,10 +1242,25 @@ export function createVoiceCaptureController({
       } catch {
         data = { text: rawText };
       }
+      if (protocol === "aliyun_qwen_asr") {
+        return parseAliyunAsrText(data);
+      }
+      if (protocol === "doubao_flash") {
+        const parsedDoubao = parseDoubaoAsrResult(
+          data,
+          res.headers?.get?.("x-api-status-code") || "",
+          res.headers?.get?.("x-api-message") || ""
+        );
+        if (!parsedDoubao.ok) throw new Error(parsedDoubao.error);
+        return parsedDoubao.text;
+      }
       return cleanAsrTranscript(data.text || "");
     } catch (err) {
       if (err?.name === "AbortError") {
         throw new Error("ABORTED");
+      }
+      if (cfg.mode === "direct" && err instanceof TypeError && (protocol === "doubao_flash" || protocol === "aliyun_qwen_asr")) {
+        throw new Error("当前浏览器直连被服务商跨域(CORS)拦截，请改用「云端服务」经 Supabase 中转，或配置支持跨域的代理地址");
       }
       throw err;
     } finally {

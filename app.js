@@ -39,11 +39,13 @@ import {
   createVoiceCaptureController,
   readVoiceAsrConfig,
   saveVoiceAsrConfig,
-  VOICE_ASR_PRESETS
-} from "./voice-capture.js?v=voice-live-6";
+  getVoicePresetProfile,
+  VOICE_ASR_PRESETS,
+  VOICE_CLOUD_PROVIDERS
+} from "./voice-capture.js?v=voice-live-7";
 
-const APP_WEB_VERSION = "2027.01.01.5";
-const APP_WEB_UPDATED_AT = "2027-01-01 03:35";
+const APP_WEB_VERSION = "2027.01.01.6";
+const APP_WEB_UPDATED_AT = "2027-01-01 03:45";
 const DEFAULT_VIEW_KEY = "tianzi.default-view.v1";
 const NAV_ORDER_KEY = "tianzi.nav-order.v1";
 const MOBILE_BOTTOM_NAV_KEY = "tianzi.mobile-bottom-nav.v2";
@@ -9767,29 +9769,63 @@ function getAndroidBridgeInfo() {
   }
 }
 
+function applyVoicePresetFieldMeta(presetKey) {
+  const info = VOICE_ASR_PRESETS[presetKey] || VOICE_ASR_PRESETS.custom;
+  const urlEl = document.querySelector("#settings-voice-url");
+  const modelEl = document.querySelector("#settings-voice-model");
+  const modelLabelEl = document.querySelector("#settings-voice-model-label");
+  const appIdField = document.querySelector("#settings-voice-appid-field");
+  const keyEl = document.querySelector("#settings-voice-key");
+  const keyLabelEl = document.querySelector("#settings-voice-key-label");
+  const noteEl = document.querySelector("#settings-voice-direct-note");
+  if (urlEl && info.apiUrl) urlEl.placeholder = info.apiUrl;
+  if (modelLabelEl) modelLabelEl.textContent = info.modelLabel || "模型名称";
+  if (modelEl) modelEl.placeholder = info.modelPlaceholder || "填写模型名称";
+  if (appIdField) appIdField.hidden = !info.needsAppId;
+  if (keyLabelEl) keyLabelEl.textContent = info.keyLabel || "API Key";
+  if (keyEl) keyEl.placeholder = info.keyPlaceholder || "粘贴你的 API Key";
+  if (noteEl) {
+    noteEl.textContent = info.corsNote || "";
+    noteEl.hidden = !info.corsNote;
+  }
+}
+
 function syncSettingsVoiceUi() {
   const cfg = readVoiceAsrConfig();
   const modeEl = document.querySelector("#settings-voice-mode");
+  const cloudBox = document.querySelector("#settings-voice-cloud-box");
+  const cloudProviderEl = document.querySelector("#settings-voice-cloud-provider");
+  const cloudHotwordsEl = document.querySelector("#settings-voice-cloud-hotwords");
   const directBox = document.querySelector("#settings-voice-direct-box");
   const presetEl = document.querySelector("#settings-voice-preset");
   const urlEl = document.querySelector("#settings-voice-url");
   const modelEl = document.querySelector("#settings-voice-model");
+  const appIdEl = document.querySelector("#settings-voice-appid");
   const keyEl = document.querySelector("#settings-voice-key");
+  const directHotwordsEl = document.querySelector("#settings-voice-direct-hotwords");
   const statusEl = document.querySelector("#settings-voice-status");
   if (modeEl) modeEl.value = cfg.mode;
+  if (cloudBox) cloudBox.hidden = cfg.mode !== "cloud";
+  if (cloudProviderEl) cloudProviderEl.value = cfg.cloudProvider || "auto";
+  if (cloudHotwordsEl) cloudHotwordsEl.value = cfg.hotwords || "";
   if (directBox) directBox.hidden = cfg.mode !== "direct";
   if (presetEl) presetEl.value = cfg.preset;
+  applyVoicePresetFieldMeta(cfg.preset);
   if (urlEl) urlEl.value = cfg.apiUrl;
   if (modelEl) modelEl.value = cfg.model;
+  if (appIdEl) appIdEl.value = cfg.appId || "";
   if (keyEl) keyEl.value = cfg.apiKey;
+  if (directHotwordsEl) directHotwordsEl.value = cfg.hotwords || "";
   if (statusEl) {
     if (cfg.mode === "direct") {
+      const presetLabel = VOICE_ASR_PRESETS[cfg.preset]?.label || cfg.model || "自定义接口";
       statusEl.textContent = cfg.apiUrl && cfg.apiKey
-        ? `已配置本机直连（${cfg.model || "自定义模型"}），长按小记/待办 ＋ 即可说话`
+        ? `已配置本机直连（${presetLabel}），长按小记/待办 ＋ 即可说话`
         : "请选择服务预设并填写本机 API Key（仅存本机，不上传云端）";
     } else {
+      const providerLabel = VOICE_CLOUD_PROVIDERS[cfg.cloudProvider]?.label || "自动选择";
       statusEl.textContent = (cloud && session)
-        ? "已就绪：将经由天资云端语音服务识别（在小记/待办页长按 ＋ 说话）"
+        ? `云端已就绪（${providerLabel}），长按小记/待办 ＋ 即可说话`
         : "云端模式需先登录账号，或切换为「本机直连」填写自己的 API Key";
     }
   }
@@ -9898,27 +9934,49 @@ document.querySelector("#settings-voice-mode")?.addEventListener("change", (even
   syncSettingsVoiceUi();
   if (mode === "cloud") showToast("已切换为云端语音服务");
 });
+document.querySelector("#settings-voice-cloud-provider")?.addEventListener("change", (event) => {
+  const cloudProvider = event.target.value;
+  const cfg = readVoiceAsrConfig();
+  saveVoiceAsrConfig({ ...cfg, cloudProvider });
+  syncSettingsVoiceUi();
+  const label = VOICE_CLOUD_PROVIDERS[cloudProvider]?.label || cloudProvider;
+  showToast(`已切换云端语音引擎：${label}`);
+});
+document.querySelector("#settings-voice-cloud-hotwords")?.addEventListener("change", (event) => {
+  const hotwords = (event.target.value || "").trim();
+  const cfg = readVoiceAsrConfig();
+  saveVoiceAsrConfig({ ...cfg, hotwords });
+  const directHotwordsEl = document.querySelector("#settings-voice-direct-hotwords");
+  if (directHotwordsEl) directHotwordsEl.value = hotwords;
+  showToast(hotwords ? "已保存常用语音热词" : "已清空语音热词");
+});
 document.querySelector("#settings-voice-preset")?.addEventListener("change", (event) => {
   const preset = event.target.value;
-  const info = VOICE_ASR_PRESETS[preset];
+  const cfg = readVoiceAsrConfig();
+  const profile = getVoicePresetProfile(cfg, preset);
   const urlEl = document.querySelector("#settings-voice-url");
   const modelEl = document.querySelector("#settings-voice-model");
-  if (info && preset !== "custom") {
-    if (urlEl) urlEl.value = info.apiUrl;
-    if (modelEl) modelEl.value = info.model;
-  }
+  const appIdEl = document.querySelector("#settings-voice-appid");
+  const keyEl = document.querySelector("#settings-voice-key");
+  applyVoicePresetFieldMeta(preset);
+  if (urlEl) urlEl.value = profile.apiUrl;
+  if (modelEl) modelEl.value = profile.model;
+  if (appIdEl) appIdEl.value = profile.appId;
+  if (keyEl) keyEl.value = profile.apiKey;
 });
 document.querySelector("#settings-voice-save")?.addEventListener("click", () => {
   const mode = document.querySelector("#settings-voice-mode")?.value === "direct" ? "direct" : "cloud";
-  const preset = document.querySelector("#settings-voice-preset")?.value || "siliconflow";
+  const preset = document.querySelector("#settings-voice-preset")?.value || "aliyun";
   const apiUrl = (document.querySelector("#settings-voice-url")?.value || "").trim();
   const model = (document.querySelector("#settings-voice-model")?.value || "").trim();
+  const appId = (document.querySelector("#settings-voice-appid")?.value || "").trim();
   const apiKey = (document.querySelector("#settings-voice-key")?.value || "").trim();
+  const hotwords = (document.querySelector("#settings-voice-direct-hotwords")?.value || "").trim();
   if (mode === "direct" && (!apiUrl || !apiKey)) {
     showToast("请填写完整的接口地址和 API Key");
     return;
   }
-  saveVoiceAsrConfig({ mode, preset, apiUrl, model, apiKey });
+  saveVoiceAsrConfig({ mode, preset, apiUrl, model, appId, apiKey, hotwords });
   syncSettingsVoiceUi();
   showToast("语音识别设置已保存（仅存本机）");
 });
