@@ -408,7 +408,7 @@
         <div class="settings-sections">
           <section class="settings-section">
             <div class="settings-row">
-              <div><strong>版本与更新</strong><small id="settings-version-info">当前网页版本：2027.01.01.4 · 更新时间：2027-01-01 03:15</small></div>
+              <div><strong>版本与更新</strong><small id="settings-version-info">当前网页版本：2027.01.01.5 · 更新时间：2027-01-01 03:35</small></div>
               <button type="button" class="button primary" id="check-update-button">检查更新</button>
             </div>
             <div class="settings-update-box" id="settings-update-box" hidden>
@@ -446,6 +446,7 @@
               <label class="field"><span>识别服务预设</span>
                 <select id="settings-voice-preset">
                   <option value="siliconflow">硅基流动 SenseVoiceSmall（国内直连）</option>
+                  <option value="siliconflow_tele">硅基流动 TeleSpeechASR（中文高精度）</option>
                   <option value="groq">Groq Whisper Large V3 Turbo</option>
                   <option value="custom">自定义 OpenAI 兼容接口</option>
                 </select>
@@ -625,6 +626,6 @@
     <div class="toast" id="toast" role="status"></div>
       </div>
     </div>
-    <script type="module" src="./app.js?v=voice-live-5"></script>
+    <script type="module" src="./app.js?v=voice-live-6"></script>
   </body>
 </html>

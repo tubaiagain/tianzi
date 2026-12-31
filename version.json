@@ -1,7 +1,7 @@
 {
-  "webVersion": "2027.01.01.4",
-  "webUpdatedAt": "2027-01-01 03:15",
-  "webNotes": "上滑锁定统一保持居中暖白语音卡片风格，支持原地持续实时出字、暂停/继续、取消与完成填入新建小记/待办。",
+  "webVersion": "2027.01.01.5",
+  "webUpdatedAt": "2027-01-01 03:35",
+  "webNotes": "优化移动端语音拾音与识别链路：关闭安卓回声消除压音、升级 AudioWorklet 与并行 MediaRecorder 兜底防丢音、增加软音量归一化与整句直出切段策略，并新增硅基流动 TeleSpeechASR 中文高精度预设。",
   "androidVersionCode": 2,
   "androidVersionName": "1.1",
   "androidApkUrl": "https://2633310.xyz/downloads/tianzi-latest.apk",

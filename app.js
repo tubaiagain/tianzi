@@ -40,10 +40,10 @@ import {
   readVoiceAsrConfig,
   saveVoiceAsrConfig,
   VOICE_ASR_PRESETS
-} from "./voice-capture.js?v=voice-live-5";
+} from "./voice-capture.js?v=voice-live-6";
 
-const APP_WEB_VERSION = "2027.01.01.4";
-const APP_WEB_UPDATED_AT = "2027-01-01 03:15";
+const APP_WEB_VERSION = "2027.01.01.5";
+const APP_WEB_UPDATED_AT = "2027-01-01 03:35";
 const DEFAULT_VIEW_KEY = "tianzi.default-view.v1";
 const NAV_ORDER_KEY = "tianzi.nav-order.v1";
 const MOBILE_BOTTOM_NAV_KEY = "tianzi.mobile-bottom-nav.v2";
