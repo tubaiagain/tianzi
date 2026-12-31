@@ -37,10 +37,11 @@ import {
 } from "./link-rich.js?v=voice-asr-1";
 import {
   createVoiceCaptureController,
+  joinVoiceTranscriptText,
   readVoiceAsrConfig,
   saveVoiceAsrConfig,
   VOICE_ASR_PRESETS
-} from "./voice-capture.js?v=voice-asr-2";
+} from "./voice-capture.js?v=voice-live-1";
 
 const APP_WEB_VERSION = "2026.11.30.2";
 const APP_WEB_UPDATED_AT = "2026-11-30 21:28";
@@ -2573,12 +2574,19 @@ function openTodoDialog(action = "task", id = "", options = {}) {
   if (isMobileTodo) renderTodoSheetFields(fields);
   else renderTodoDesktopFields(fields);
 
-  showModal("todo-modal");
+  const isVoiceLive = Boolean(!record && options?.voiceLive);
+  if (isVoiceLive) {
+    todoVoiceDateDetectedLabel = "";
+    const titleInput = fields.querySelector('input[name="title"]');
+    if (titleInput) titleInput.placeholder = "正在聆听，说出的待办会实时显示在这里…";
+  }
+
+  showModal("todo-modal", { skipImePending: isVoiceLive });
   if (voiceDate?.label) {
     showToast(`已自动识别时间：${voiceDate.label}`);
   }
   const focusInput = fields.querySelector('input[name="title"]');
-  if (focusInput) {
+  if (focusInput && !isVoiceLive) {
     focusInput.focus({ preventScroll: true });
     if (typeof focusInput.setSelectionRange === "function" && focusInput.value) {
       const len = focusInput.value.length;
@@ -4290,6 +4298,18 @@ function bindTodo() {
         todoDialogDraft.subtasks.push({ id: crypto.randomUUID(), title: pendingSubTitle, completed: false });
         if (pendingSubInput) pendingSubInput.value = "";
       }
+      if (voiceCapture?.isActiveForModal("todo-modal")) {
+        todoForm.dataset.submitting = "true";
+        const preBtns = [...todoForm.querySelectorAll('button[type="submit"]')];
+        preBtns.forEach((btn) => { btn.disabled = true; });
+        try {
+          await voiceCapture.finishBeforeSubmit("todo-modal");
+        } finally {
+          todoForm.dataset.submitting = "false";
+          preBtns.forEach((btn) => { btn.disabled = false; });
+        }
+        if (document.getElementById("todo-modal")?.hidden || !todoDialogDraft) return;
+      }
       const title = String(todoDialogDraft.title || todoForm.elements.title?.value || "").trim();
       if (!title) {
         showToast("请输入要完成的事项");
@@ -5038,6 +5058,7 @@ function openEntry(entry = null, kind = "notes", options = {}) {
       modalActions.appendChild(submitBtn);
     }
   }
+  const isVoiceLive = Boolean(selectedKind === "notes" && !entry && options?.voiceLive);
   if (selectedKind === "notes") {
     ensureModalNoteEditorBound();
     const modalEditor = document.querySelector("#modal-note-content");
@@ -5045,6 +5066,7 @@ function openEntry(entry = null, kind = "notes", options = {}) {
       ? esc(String(options.initialText).trim()).replace(/\n/g, "<br>")
       : "";
     modalEditor.innerHTML = entry ? noteDisplayHtml(entry) : voiceInitialHtml;
+    modalEditor.dataset.placeholder = isVoiceLive ? "正在聆听，说出的文字会实时显示在这里…" : "此刻想记下什么？";
     const originalHtml = entry ? sanitizeNoteHtml(modalEditor.innerHTML) : "";
     const originalTags = entry?.tags ? [...entry.tags] : [];
     activeModalNoteState = { id: entry?.id || "", isNew: !entry, originalHtml, originalTags };
@@ -5060,12 +5082,14 @@ function openEntry(entry = null, kind = "notes", options = {}) {
     cancelBtn.textContent = "取消";
     submitBtn.innerHTML = "保存记录 <span>↗</span>";
   }
-  showModal("entry-modal");
+  showModal("entry-modal", { skipImePending: isVoiceLive });
   if (selectedKind === "notes") {
     const modalEditor = document.querySelector("#modal-note-content");
     layoutNoteTagOverflow("note-tag-picker");
     refreshMobileSheetImeMetrics("entry-modal");
-    placeCaretAtEnd(modalEditor);
+    if (!isVoiceLive) {
+      placeCaretAtEnd(modalEditor);
+    }
     if (entry) {
       if (modalEditor) modalEditor.scrollTop = modalEditor.scrollHeight;
       keepNoteEditorScrolledToEnd(modalEditor);
@@ -5716,7 +5740,7 @@ function refreshMobileSheetImeMetrics(id) {
   if (h > 40) sheet.sheetHeight = h;
 }
 
-function prepareMobileSheetImeOpen(id) {
+function prepareMobileSheetImeOpen(id, { skipImePending = false } = {}) {
   const el = document.getElementById(id);
   const cfg = MOBILE_SHEET_IME_CONFIG[id];
   if (!el || !cfg || !cfg.match(el)) return false;
@@ -5753,7 +5777,7 @@ function prepareMobileSheetImeOpen(id) {
   };
   mobileImeState.activeSheet = sheet;
 
-  if (mobileImeState.nativeBridge) {
+  if (mobileImeState.nativeBridge && !skipImePending) {
     if (mobileImeState.currentPx <= 4 && !mobileImeState.animating) {
       // Hold invisible until Android WindowInsetsAnimationCompat.onStart fires, then move 1:1 with IME
       sheet.phase = "opening-pending";
@@ -6149,7 +6173,7 @@ function dismissEntryModal(reason = "exit") {
     }
   }
 }
-function showModal(id) {
+function showModal(id, options = {}) {
   const el = document.getElementById(id);
   if (!el) return;
   const level = OverlayStore.getModalLevel(id);
@@ -6163,7 +6187,7 @@ function showModal(id) {
   const type = level === "L4" ? "confirm" : (isSheet ? "sheet" : "dialog");
   const isNoteDeleteCard = id === "note-action-modal" && el.classList.contains("is-note-delete-card");
   if (isMobileNoteSheet || isMobileTodoSheet) {
-    prepareMobileSheetImeOpen(id);
+    prepareMobileSheetImeOpen(id, { skipImePending: Boolean(options?.skipImePending) });
   }
   OverlayStore.pushModal({
     id,
@@ -6186,14 +6210,20 @@ function showModal(id) {
         return;
       }
       if (id === "todo-modal") {
+        voiceCapture?.stopIfActiveForModal("todo-modal");
         todoDialogDraft = null;
         if (document.activeElement && el.contains(document.activeElement)) {
           document.activeElement.blur();
         }
         return;
       }
-      if (id === "entry-modal" && activeModalNoteState) {
-        void exitEntryModal();
+      if (id === "entry-modal") {
+        voiceCapture?.stopIfActiveForModal("entry-modal");
+        const modalEditor = document.querySelector("#modal-note-content");
+        if (modalEditor) modalEditor.dataset.placeholder = "此刻想记下什么？";
+        if (activeModalNoteState) {
+          void exitEntryModal();
+        }
       }
     }
   });
@@ -6565,6 +6595,10 @@ form.addEventListener("submit", async (event) => {
     noteModalSubmitting = true;
     try {
       const modalEditor = document.querySelector("#modal-note-content");
+      if (voiceCapture?.isActiveForModal("entry-modal")) {
+        await voiceCapture.finishBeforeSubmit("entry-modal");
+        if (modalEditor) modalEditor.dataset.placeholder = "此刻想记下什么？";
+      }
       const likelyHasContent = Boolean(
         modalEditor && (modalEditor.textContent.trim() || modalEditor.querySelector("img, [data-todo], a"))
       );
@@ -8292,6 +8326,79 @@ function triggerMobileQuickAdd() {
   else if (["skills", "assets"].includes(currentView)) openEntry(null, currentView);
   else openEntry(null, "notes");
 }
+let todoVoiceDateDetectedLabel = "";
+
+function appendVoiceTextToNoteSheet(chunkText) {
+  const modalEditor = document.querySelector("#modal-note-content");
+  if (!modalEditor) return;
+  const cleanChunk = String(chunkText || "").trim();
+  if (!cleanChunk) return;
+  const currentPlain = modalEditor.innerText || modalEditor.textContent || "";
+  const trimmedPrev = currentPlain.replace(/[ \t]+$/, "");
+  const joined = joinVoiceTranscriptText(trimmedPrev, cleanChunk);
+  const delta = joined.slice(trimmedPrev.length);
+  if (!delta) return;
+  if (!trimmedPrev.trim()) {
+    modalEditor.textContent = joined;
+  } else {
+    const lastEl = modalEditor.lastElementChild;
+    if (lastEl && (lastEl.tagName === "DIV" || lastEl.tagName === "P")) {
+      if (!lastEl.textContent.trim() && lastEl.querySelector("br")) {
+        lastEl.textContent = cleanChunk;
+      } else {
+        lastEl.appendChild(document.createTextNode(delta));
+      }
+    } else {
+      modalEditor.appendChild(document.createTextNode(delta));
+    }
+  }
+  modalEditor.scrollTop = modalEditor.scrollHeight;
+  syncNoteDraftsSnapshot();
+}
+
+function appendVoiceTextToTodoSheet(chunkText) {
+  const cleanChunk = String(chunkText || "").trim();
+  if (!cleanChunk || !todoDialogDraft) return;
+  const fields = document.querySelector("#todo-form-fields");
+  const titleInput = fields?.querySelector('input[name="title"]');
+  const noteArea = fields?.querySelector('textarea[name="content"]');
+  const curTitle = String(titleInput?.value ?? todoDialogDraft.title ?? "");
+  const curNote = String(noteArea?.value ?? todoDialogDraft.content ?? "");
+
+  if (!curTitle.trim()) {
+    if (cleanChunk.length <= 120) {
+      todoDialogDraft.title = cleanChunk;
+    } else {
+      todoDialogDraft.title = cleanChunk.slice(0, 120).replace(/[\uD800-\uDBFF]$/, "");
+      todoDialogDraft.content = cleanChunk.slice(0, 4000).replace(/[\uD800-\uDBFF]$/, "");
+    }
+  } else if (!curNote.trim() && curTitle.length + cleanChunk.length <= 48 && !/[。！？.!?]$/.test(curTitle.trim())) {
+    todoDialogDraft.title = joinVoiceTranscriptText(curTitle, cleanChunk).slice(0, 120).replace(/[\uD800-\uDBFF]$/, "");
+  } else {
+    todoDialogDraft.content = joinVoiceTranscriptText(curNote, cleanChunk).slice(0, 4000).replace(/[\uD800-\uDBFF]$/, "");
+  }
+
+  if (titleInput) titleInput.value = todoDialogDraft.title;
+  if (noteArea) {
+    noteArea.value = todoDialogDraft.content;
+    autoGrowTodoTextarea(noteArea);
+    noteArea.scrollTop = noteArea.scrollHeight;
+  }
+
+  if (!todoDialogDraft.dueStart) {
+    const combined = `${todoDialogDraft.title}\n${todoDialogDraft.content}`.trim();
+    const detected = detectNoteDateSuggestion(combined);
+    if (detected?.iso) {
+      todoDialogDraft.dueStart = detected.iso;
+      syncTodoTagChipsDom(fields);
+      if (detected.label && detected.label !== todoVoiceDateDetectedLabel) {
+        todoVoiceDateDetectedLabel = detected.label;
+        showToast(`已自动识别时间：${detected.label}`);
+      }
+    }
+  }
+}
+
 function initVoiceCapture() {
   if (voiceCapture) return voiceCapture;
   voiceCapture = createVoiceCaptureController({
@@ -8299,11 +8406,59 @@ function initVoiceCapture() {
     getSupabaseUrl: () => SUPABASE_URL,
     getSupabaseKey: () => SUPABASE_PUBLISHABLE_KEY,
     getAccessToken: () => session?.access_token || "",
-    onTranscript: (targetView, text) => {
+    onOpenLiveSheet: (targetView) => {
       if (targetView === "todos") {
-        openTodoDialog("task", "", { initialVoiceText: text });
+        openTodoDialog("task", "", { voiceLive: true });
+        return {
+          modalEl: document.getElementById("todo-modal"),
+          dockEl: document.getElementById("todo-voice-dock")
+        };
+      }
+      openEntry(null, "notes", { voiceLive: true });
+      return {
+        modalEl: document.getElementById("entry-modal"),
+        dockEl: document.getElementById("note-voice-dock")
+      };
+    },
+    onAppendTranscript: (targetView, text) => {
+      if (targetView === "todos") {
+        appendVoiceTextToTodoSheet(text);
       } else {
-        openEntry(null, "notes", { initialText: text });
+        appendVoiceTextToNoteSheet(text);
+      }
+    },
+    onFinishLiveSheet: (targetView, { hasText, hadSegments } = {}) => {
+      if (targetView === "todos") {
+        const titleInput = document.querySelector('#todo-form-fields input[name="title"]');
+        if (titleInput) titleInput.placeholder = "要完成什么？";
+        refreshMobileSheetImeMetrics("todo-modal");
+        const empty = !String(todoDialogDraft?.title || titleInput?.value || "").trim();
+        if (empty && !hasText && !hadSegments) {
+          showToast("未录到清晰声音，可直接输入或长按重试");
+        }
+      } else {
+        const modalEditor = document.querySelector("#modal-note-content");
+        if (modalEditor) modalEditor.dataset.placeholder = "此刻想记下什么？";
+        layoutNoteTagOverflow("note-tag-picker");
+        refreshMobileSheetImeMetrics("entry-modal");
+        const empty = !hasNoteContent(modalEditor?.innerHTML || "");
+        if (empty && !hasText && !hadSegments) {
+          showToast("未录到清晰声音，可直接输入或长按重试");
+        }
+      }
+    },
+    onCancelLiveSheet: (targetView) => {
+      if (targetView === "todos") {
+        todoDialogDraft = null;
+        closeModal("todo-modal");
+      } else {
+        const modalEditor = document.querySelector("#modal-note-content");
+        if (modalEditor) {
+          modalEditor.innerHTML = "";
+          modalEditor.dataset.placeholder = "此刻想记下什么？";
+        }
+        activeModalNoteState = null;
+        dismissEntryModal("voice-cancel");
       }
     },
     onOpenSettings: () => openSettingsModal(),
