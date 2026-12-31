@@ -330,14 +330,13 @@ export function createVoiceCaptureController({
   // Center modal DOM helpers
   const centerModalEl = () => document.getElementById("voice-capture-modal");
   const centerCardEl = () => document.getElementById("voice-capture-card");
-  const centerBadgeEl = () => document.getElementById("voice-capture-badge");
+  const centerBadgeTextEl = () => document.getElementById("voice-capture-badge-text");
   const centerTimerEl = () => document.getElementById("voice-capture-timer");
   const centerTranscriptBoxEl = () => document.getElementById("voice-capture-transcript");
   const centerTranscriptPlaceholderEl = () => document.getElementById("voice-capture-transcript-placeholder");
   const centerTranscriptTextEl = () => document.getElementById("voice-capture-transcript-text");
   const centerLiveTagEl = () => document.getElementById("voice-capture-live-tag");
   const centerTitleEl = () => document.getElementById("voice-capture-title");
-  const centerSubEl = () => document.getElementById("voice-capture-sub");
   const centerGesturesEl = () => document.getElementById("voice-capture-gestures");
   const centerActionsEl = () => document.getElementById("voice-capture-actions");
 
@@ -440,8 +439,8 @@ export function createVoiceCaptureController({
     card.classList.toggle("is-canceling", isCanceling);
     card.classList.toggle("is-transcribing", isFinishing);
 
-    const badge = centerBadgeEl();
-    if (badge) badge.textContent = isTodo ? "待办 · 实时语音" : "小记 · 实时语音";
+    const badgeText = centerBadgeTextEl();
+    if (badgeText) badgeText.textContent = isTodo ? "待办 · 实时语音" : "小记 · 实时语音";
 
     const timer = centerTimerEl();
     if (timer) timer.textContent = formatElapsed(activeSpeakingMsTotal);
@@ -454,9 +453,7 @@ export function createVoiceCaptureController({
     if (textEl) textEl.textContent = sessionTranscript;
     if (phEl) {
       phEl.hidden = hasText;
-      phEl.textContent = phase === "preparing"
-        ? "正在开启麦克风，请稍候…"
-        : (isTodo ? "正在聆听，说出的待办会实时显示在这里…" : "正在聆听，说出的文字会实时显示在这里…");
+      phEl.textContent = phase === "preparing" ? "准备中…" : "请开始说话…";
     }
     if (liveTag) {
       liveTag.hidden = !(inFlightCount > 0 && !isCanceling);
@@ -467,19 +464,14 @@ export function createVoiceCaptureController({
     }
 
     const title = centerTitleEl();
-    const sub = centerSubEl();
-    if (isCanceling) {
-      if (title) title.textContent = "松开手指，取消本次录入";
-      if (sub) sub.textContent = "向右滑回可继续说话";
-    } else if (isFinishing) {
-      if (title) title.textContent = "正在识别最后一句…";
-      if (sub) sub.textContent = isTodo ? "完成后将自动填入新建待办与时间" : "完成后将自动填入新建小记";
-    } else if (phase === "preparing") {
-      if (title) title.textContent = "正在开启麦克风…";
-      if (sub) sub.textContent = "保持按住即可说话，上滑锁定一直输入";
-    } else {
-      if (title) title.textContent = isTodo ? "正在聆听 · 说说要做什么" : "正在聆听 · 说话即实时出字";
-      if (sub) sub.textContent = isTodo ? "松手填入待办 · 上滑锁定一直输入文字" : "松手填入小记 · 上滑锁定一直输入文字";
+    if (title) {
+      if (isCanceling) {
+        title.textContent = "松开取消";
+      } else if (isFinishing) {
+        title.textContent = "正在识别…";
+      } else {
+        title.textContent = "正在聆听";
+      }
     }
 
     const gestures = centerGesturesEl();
@@ -699,8 +691,8 @@ export function createVoiceCaptureController({
         const weights = bars.length === 5
           ? [0.58, 0.9, 1.0, 0.85, 0.54]
           : [0.48, 0.76, 0.94, 1.0, 0.92, 0.72, 0.46];
-        const maxExtra = inLockedSheet ? 13 : 24;
-        const baseH = inLockedSheet ? 4 : 7;
+        const maxExtra = inLockedSheet ? 13 : 18;
+        const baseH = inLockedSheet ? 4 : 6;
         const nowPhase = performance.now() * 0.0085;
         bars.forEach((bar, idx) => {
           const ripple = isPaused ? 0.25 : (0.76 + 0.24 * Math.sin(nowPhase + idx * 0.95));
