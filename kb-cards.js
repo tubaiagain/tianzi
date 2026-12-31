@@ -1,7 +1,7 @@
 // 知识库卡片式布局组件库：【信息卡 · 封面卡 · 导航卡 · 音频卡 · 账号卡】
 
 import { renderPageIconHtml, compressFileToCoverImage } from "./kb-pickers.js?v=knowledge-notion-46";
-import { extractDomain, deriveSiteNameFromDomain, safeMediaUrl } from "./link-rich.js?v=ime-smooth-1";
+import { extractDomain, deriveSiteNameFromDomain, safeMediaUrl } from "./link-rich.js?v=integrity-1";
 import { OverlayStore } from "./overlay-store.js?v=ime-smooth-1";
 
 export const CARD_STYLES = [
@@ -46,7 +46,6 @@ export function createCardData(style = "info", extra = {}) {
     titleHtml: extra.titleHtml ?? (initialTitle ? esc(initialTitle) : ""),
     bodyHtml: extra.bodyHtml ?? (initialSummary ? esc(initialSummary) : ""),
     account: extra.account ?? "",
-    password: extra.password ?? "",
     hideSummary: Boolean(extra.hideSummary),
     showIcon: extra.showIcon ?? true,
     showTitle: extra.showTitle ?? true,
@@ -66,7 +65,7 @@ export function createCardData(style = "info", extra = {}) {
       { id: crypto.randomUUID(), label: "快捷入口 4", icon: "🔖", url: "", pageId: "" }
     ],
     audioUrl: extra.audioUrl ?? "",
-    ...extra,
+    ...Object.fromEntries(Object.entries(extra).filter(([key]) => key !== "password")),
     cardStyle: normalized
   };
 }
@@ -257,9 +256,7 @@ function renderSingleCardMarkup(card, ctx = {}) {
   if (style === "account") {
     const tone = NOTE_CARD_TONES[card.noteTone] || NOTE_CARD_TONES.white;
     const accountVal = String(card.account || "");
-    const passwordVal = String(card.password || "");
     const summaryVal = String(card.summary || "");
-    const maskedPwd = passwordVal ? "•".repeat(Math.min(12, Math.max(6, passwordVal.length))) : "";
     return `<div class="kb-card-unit kb-card-account${selClass}" data-kb-card-id="${esc(card.id)}" style="${sizeStyle}background:${tone.bg};border-color:${tone.border};color:${tone.ink}" contenteditable="false">
       ${renderCardTopbars(card, style, isReadMode, `<div class="kb-info-quickbar" contenteditable="false"><div class="kb-info-qb-tones">${renderToneDots(card, "white")}</div></div>`)}
       ${handles}
@@ -275,14 +272,14 @@ function renderSingleCardMarkup(card, ctx = {}) {
             <button type="button" class="kb-account-copy-btn" data-kb-account-copy="account" data-kb-account-label="账号" data-kb-card-id="${esc(card.id)}">点击复制</button>
           </div>
         </div>
-        <div class="kb-account-row">
-          <span class="kb-account-label">密码</span>
-          <div class="kb-card-editable kb-account-value is-secret" contenteditable="${isReadMode ? "false" : "true"}" data-kb-card-editable="${esc(card.id)}" data-field="password" data-placeholder="点击输入密码" data-kb-secret-val="${esc(passwordVal)}" data-kb-secret-masked="${passwordVal ? "1" : "0"}">${esc(maskedPwd)}</div>
+        ${card.password ? `<div class="kb-account-row">
+          <span class="kb-account-label">旧密码</span>
+          <span class="kb-account-value">请转存，含旧密码的页面暂停上传</span>
           <div class="kb-account-actions">
-            <button type="button" class="kb-account-eye" data-kb-account-eye aria-label="显示或隐藏密码" title="显示/隐藏密码"${passwordVal ? "" : " hidden"}>👁</button>
-            <button type="button" class="kb-account-copy-btn" data-kb-account-copy="password" data-kb-account-label="密码" data-kb-card-id="${esc(card.id)}">点击复制</button>
+            <button type="button" class="kb-account-copy-btn" data-kb-account-copy="password" data-kb-account-label="旧密码" data-kb-card-id="${esc(card.id)}">复制迁出</button>
+            ${isReadMode ? "" : `<button type="button" class="kb-account-del-btn" data-kb-clear-legacy="${esc(card.id)}">清除</button>`}
           </div>
-        </div>
+        </div>` : ""}
         ${card.hideSummary ? "" : `<div class="kb-account-row">
           <span class="kb-account-label">简介</span>
           <div class="kb-card-editable kb-account-value" contenteditable="${isReadMode ? "false" : "true"}" data-kb-card-editable="${esc(card.id)}" data-field="summary" data-placeholder="点击输入简介">${esc(summaryVal)}</div>
@@ -363,7 +360,7 @@ export function openCardEditorPopover(card, { allEntries = [], onSave, anchorEl 
         <label class="kb-ce-field"><span>标题</span><input type="text" value="${esc(draft.title || "")}" data-kb-ce-title /></label>
         ${style === "account" ? `
           <label class="kb-ce-field"><span>账号</span><input type="text" value="${esc(draft.account || "")}" data-kb-ce-account placeholder="输入账号 / 用户名 / 邮箱" autocomplete="off" /></label>
-          <label class="kb-ce-field"><span>密码</span><input type="text" value="${esc(draft.password || "")}" data-kb-ce-password placeholder="输入密码" autocomplete="off" /></label>
+    <small>密码请保存在密码管理器中，此处只记录账号和说明。</small>
         ` : ""}
         <label class="kb-ce-field"><span>${style === "account" ? "简介" : "简介 / 正文"}</span><textarea rows="2" data-kb-ce-summary placeholder="${style === "account" ? "输入账号用途、备注或简介" : ""}">${esc(draft.summary || "")}</textarea></label>
         <div class="kb-ce-row">
@@ -441,7 +438,6 @@ export function openCardEditorPopover(card, { allEntries = [], onSave, anchorEl 
       draft.summary = nextSummary;
       if (style === "account" && nextSummary.trim()) draft.hideSummary = false;
       if (pop.querySelector("[data-kb-ce-account]")) draft.account = pop.querySelector("[data-kb-ce-account]").value;
-      if (pop.querySelector("[data-kb-ce-password]")) draft.password = pop.querySelector("[data-kb-ce-password]").value;
       draft.icon = pop.querySelector("[data-kb-ce-icon]")?.value ?? draft.icon;
       draft.metaText = pop.querySelector("[data-kb-ce-meta]")?.value ?? draft.metaText;
       if (pop.querySelector("[data-kb-ce-show-icon]")) draft.showIcon = pop.querySelector("[data-kb-ce-show-icon]").checked;

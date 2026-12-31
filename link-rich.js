@@ -1,11 +1,10 @@
-// 统一网页链接多形态数据模型、元数据异步抓取、快选条与悬停管理气泡（知识库 & 小记共享）
+// 共享网页链接。粘贴只处理本地数据，联网获取标题需要单次明确授权。
 import { OverlayStore } from "./overlay-store.js?v=ime-smooth-1";
 
 export const LINK_DISPLAY_MODES = ["url", "title", "custom", "card"];
 const META_CACHE_KEY = "tianzi.link-meta-cache.v2";
 const META_CACHE_MAX = 80;
 const memMetaCache = new Map();
-const inflightMetaRequests = new Map();
 
 function esc(value = "") {
   return String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -360,7 +359,7 @@ function writePersistentMetaCache(url, meta) {
 
 export function getCachedLinkMetadata(url = "") {
   const norm = normalizeHttpUrl(url);
-  if (!norm) return null;
+  if (!norm || !canRequestPreview(norm)) return null;
   const isUsable = (m) => m && !m.failed && !isUrlOrDomainLike(m.siteTitle, norm) && !isLikelyBareIdTitle(m.siteTitle, norm);
   if (memMetaCache.has(norm)) {
     const m = memMetaCache.get(norm);
@@ -407,7 +406,10 @@ async function fetchJsonWithTimeout(endpoint, timeoutMs = 4500) {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(endpoint, { signal: controller.signal, headers: { Accept: "application/json" } });
+    const res = await fetch(endpoint, {
+      signal: controller.signal, credentials: "omit", referrerPolicy: "no-referrer",
+      redirect: "error", headers: { Accept: "application/json" }
+    });
     if (!res.ok) return null;
     return await res.json();
   } catch {
@@ -417,264 +419,46 @@ async function fetchJsonWithTimeout(endpoint, timeoutMs = 4500) {
   }
 }
 
-function resolveUrlMaybe(raw = "", baseUrl = "") {
-  const trimmed = String(raw || "").trim();
-  if (!trimmed) return "";
+// 只接受无参数、无凭据的公开 HTTPS 域名。路径本身也可能是分享凭据，仍需逐次确认。
+export function canRequestPreview(url) {
   try {
-    const resolved = new URL(trimmed, baseUrl).href;
-    return safeMediaUrl(resolved);
-  } catch {
-    return "";
-  }
+    const u = new URL(url);
+    const host = u.hostname.toLowerCase().replace(/\.$/, "");
+    return u.protocol === "https:" && !u.username && !u.password && !u.port &&
+      !/[?#]/.test(u.href) && host.includes(".") && !/[:\[\]]|^\d+(?:\.\d+){3}$/.test(host) &&
+      !/(^|\.)(localhost|local|lan|internal|intranet|home|arpa|test|invalid|onion)$/.test(host) &&
+      !/(?:^|\/)(?:token|secret|reset|recover|verify|oauth|auth|invite|magic[-_]?link)(?:\/|$)/i.test(u.pathname) &&
+      u.origin !== globalThis.location?.origin;
+  } catch { return false; }
 }
 
-function sameBrandToken(a = "", b = "") {
-  const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]/g, "");
-  const na = norm(a);
-  const nb = norm(b);
-  return Boolean(na && nb && na === nb);
-}
-
-function parseMetaFromHtmlString(html = "", baseUrl = "") {
-  if (!html) return null;
-  const doc = new DOMParser().parseFromString(html, "text/html");
-  const pickMeta = (selectors) => {
-    for (const sel of selectors) {
-      const val = doc.querySelector(sel)?.getAttribute("content")?.trim();
-      if (val) return val;
-    }
-    return "";
-  };
-  const acceptCandidate = (val) => {
-    const cleaned = String(val || "").replace(/\s+/g, " ").trim();
-    return cleaned && !isUrlOrDomainLike(cleaned, baseUrl) && !isLikelyBareIdTitle(cleaned, baseUrl) ? cleaned : "";
-  };
-  const ogTitle = acceptCandidate(pickMeta([
-    'meta[property="og:title"]',
-    'meta[name="twitter:title"]',
-    'meta[property="twitter:title"]'
-  ]));
-  const docTitle = acceptCandidate(doc.querySelector("title")?.textContent || "");
-  const siteName = acceptCandidate(pickMeta([
-    'meta[property="og:site_name"]',
-    'meta[name="application-name"]'
-  ]));
-  const fallbackBrand = deriveSiteNameFromDomain(baseUrl);
-  let title = ogTitle || docTitle;
-  if (ogTitle && docTitle && docTitle.length > ogTitle.length && (sameBrandToken(ogTitle, siteName) || sameBrandToken(ogTitle, fallbackBrand))) {
-    title = docTitle;
-  }
-  const hasPageTitle = Boolean(title);
-  const description = pickMeta([
-    'meta[property="og:description"]',
-    'meta[name="description"]',
-    'meta[name="twitter:description"]'
-  ]);
-  const rawImage = pickMeta([
-    'meta[property="og:image"]',
-    'meta[property="og:image:url"]',
-    'meta[name="twitter:image"]',
-    'meta[name="twitter:image:src"]'
-  ]);
-  const rawIcon = doc.querySelector('link[rel="apple-touch-icon"], link[rel="icon"], link[rel="shortcut icon"], link[rel*="icon"]')?.getAttribute("href") || "";
-  return {
-    siteTitle: title.slice(0, 160),
-    siteName: siteName.slice(0, 80),
-    hasPageTitle,
-    description: description.slice(0, 320),
-    favicon: resolveUrlMaybe(rawIcon, baseUrl),
-    coverImage: resolveUrlMaybe(rawImage, baseUrl)
-  };
-}
-
-/**
- * 异步抓取网页元数据（网页标题、简介、Favicon、封面图），支持超时控制、多通道回退、图片有效性探测与优雅降级。
- */
-export function fetchLinkMetadata(url, { timeoutMs = 4000 } = {}) {
+export async function fetchLinkMetadata(url, confirmPreview) {
   const normalized = normalizeHttpUrl(url);
-  if (!normalized) {
-    return Promise.resolve({ siteTitle: "", hasPageTitle: false, description: "", favicon: "", coverImage: "", failed: true });
-  }
+  if (!canRequestPreview(normalized)) return null;
   const cached = getCachedLinkMetadata(normalized);
-  if (cached && cached.siteTitle) return Promise.resolve(cached);
-  if (inflightMetaRequests.has(normalized)) return inflightMetaRequests.get(normalized);
-
-  const task = (async () => {
-    const fallbackName = deriveSiteNameFromDomain(normalized);
-    let siteTitle = "";
-    let siteName = "";
-    let description = "";
-    let rawFavicon = "";
-    let rawCover = "";
-    let hasSubPath = false;
-    try {
-      const parsedUrl = new URL(normalized);
-      hasSubPath = parsedUrl.pathname.replace(/\/+$/, "").length > 0;
-    } catch { /* ignore */ }
-
-    const acceptTitle = (candidate) => {
-      const cleaned = String(candidate || "").replace(/\s+/g, " ").trim().slice(0, 160);
-      return cleaned && !isUrlOrDomainLike(cleaned, normalized) && !isLikelyBareIdTitle(cleaned, normalized) ? cleaned : "";
-    };
-    const isSiteOnlyTitle = (title, site) => (
-      Boolean(title) && (sameBrandToken(title, site) || sameBrandToken(title, fallbackName))
-    );
-    const mergeCandidate = ({ title, site, desc, fav, cover }) => {
-      const nextTitle = acceptTitle(title);
-      const nextSite = acceptTitle(site);
-      if (nextSite && !siteName) siteName = nextSite;
-      if (nextTitle) {
-        if (!siteTitle) {
-          siteTitle = nextTitle;
-        } else if (
-          hasSubPath
-          && isSiteOnlyTitle(siteTitle, siteName || nextSite)
-          && !isSiteOnlyTitle(nextTitle, siteName || nextSite)
-        ) {
-          siteTitle = nextTitle;
-        }
-      }
-      if (!description && desc) description = String(desc).replace(/\s+/g, " ").trim().slice(0, 320);
-      if (!rawFavicon && fav) rawFavicon = safeMediaUrl(fav);
-      if (!rawCover && cover) rawCover = safeMediaUrl(cover);
-    };
-
-    // 通道 0：同源页面直接抓取
-    try {
-      if (typeof location !== "undefined" && new URL(normalized).origin === location.origin) {
-        const ctrl = new AbortController();
-        const t = window.setTimeout(() => ctrl.abort(), 2500);
-        const res = await fetch(normalized, { signal: ctrl.signal }).finally(() => clearTimeout(t));
-        if (res.ok) {
-          const parsed = parseMetaFromHtmlString(await res.text(), normalized);
-          if (parsed) {
-            mergeCandidate({
-              title: parsed.siteTitle,
-              site: parsed.siteName,
-              desc: parsed.description,
-              fav: parsed.favicon,
-              cover: parsed.coverImage
-            });
-          }
-        }
-      }
-    } catch { /* ignore */ }
-
-    // 通道 1：站点官方 CORS API（维基百科词条）
-    if (!siteTitle) {
-      try {
-        const u = new URL(normalized);
-        if (/\.wikipedia\.org$/i.test(u.hostname) && /^\/wiki\/([^/?#]+)/i.test(u.pathname)) {
-          const slug = u.pathname.match(/^\/wiki\/([^/?#]+)/i)[1];
-          const wk = await fetchJsonWithTimeout(`${u.origin}/api/rest_v1/page/summary/${slug}`, Math.min(timeoutMs, 3000));
-          if (wk?.title) {
-            mergeCandidate({
-              title: wk.title,
-              site: "维基百科",
-              desc: wk.extract || wk.description || "",
-              cover: wk.thumbnail?.source || ""
-            });
-          }
-        }
-      } catch { /* ignore */ }
-    }
-
-    // 通道 2：Iframely Open API（支持 CORS，稳定返回网页真实标题与图标/封面）
-    if (!siteTitle) {
-      const ifr = await fetchJsonWithTimeout(`https://open.iframe.ly/api/iframely?url=${encodeURIComponent(normalized)}&origin=d`, timeoutMs);
-      if (ifr && !ifr.error && !(Number(ifr.status) >= 400) && ifr.meta) {
-        const icons = Array.isArray(ifr.links?.icon) ? ifr.links.icon : [];
-        const thumbs = Array.isArray(ifr.links?.thumbnail) ? ifr.links.thumbnail : [];
-        mergeCandidate({
-          title: ifr.meta.title,
-          site: ifr.meta.site,
-          desc: ifr.meta.description,
-          fav: icons[0]?.href || "",
-          cover: thumbs[0]?.href || ""
-        });
-      }
-    }
-
-    // 通道 3：未拿到完整网页标题（或子页面仅返回站名）时并发回退 oEmbed / Microlink / Noembed / AllOrigins
-    if (!siteTitle || (hasSubPath && isSiteOnlyTitle(siteTitle, siteName))) {
-      const subTimeout = Math.min(timeoutMs, 3800);
-      const [oe, ml, ne, ao] = await Promise.all([
-        fetchJsonWithTimeout(`https://open.iframe.ly/api/oembed?url=${encodeURIComponent(normalized)}&origin=d`, subTimeout),
-        fetchJsonWithTimeout(`https://api.microlink.io?url=${encodeURIComponent(normalized)}`, subTimeout),
-        fetchJsonWithTimeout(`https://noembed.com/embed?url=${encodeURIComponent(normalized)}`, subTimeout),
-        fetchJsonWithTimeout(`https://api.allorigins.win/get?url=${encodeURIComponent(normalized)}`, subTimeout)
-      ]);
-      if (ao?.contents) {
-        const parsed = parseMetaFromHtmlString(ao.contents, normalized);
-        if (parsed) {
-          mergeCandidate({
-            title: parsed.siteTitle,
-            site: parsed.siteName,
-            desc: parsed.description,
-            fav: parsed.favicon,
-            cover: parsed.coverImage
-          });
-        }
-      }
-      if (oe && !oe.error && !(Number(oe.status) >= 400)) {
-        mergeCandidate({
-          title: oe.title,
-          site: oe.provider_name,
-          desc: oe.description,
-          cover: oe.thumbnail_url
-        });
-      }
-      if (ml?.status === "success" && ml.data) {
-        mergeCandidate({
-          title: ml.data.title,
-          site: ml.data.publisher,
-          desc: ml.data.description,
-          fav: ml.data.logo?.url,
-          cover: ml.data.image?.url
-        });
-      }
-      if (ne && !ne.error) {
-        mergeCandidate({
-          title: ne.title,
-          site: ne.provider_name,
-          cover: ne.thumbnail_url
-        });
-      }
-    }
-
-    // 仅在网络允许时探测常规 /favicon.ico 兜底（若不可达则置空，杜绝裂图）
-    if (!rawFavicon) {
-      try {
-        const u = new URL(normalized);
-        rawFavicon = `${u.origin}/favicon.ico`;
-      } catch { /* ignore */ }
-    }
-
-    const [favicon, coverImage] = await Promise.all([
-      rawFavicon ? probeImageUrl(rawFavicon, 2400) : Promise.resolve(""),
-      rawCover ? probeImageUrl(rawCover, 2800) : Promise.resolve("")
-    ]);
-
-    const resolvedTitle = siteTitle || siteName || "";
-    const result = {
-      siteTitle: resolvedTitle,
-      hasPageTitle: Boolean(siteTitle),
-      description,
-      favicon,
-      coverImage,
-      failed: !resolvedTitle
-    };
-    memMetaCache.set(normalized, result);
-    if (!result.failed) {
-      writePersistentMetaCache(normalized, result);
-    }
-    return result;
-  })().finally(() => {
-    inflightMetaRequests.delete(normalized);
+  if (cached) return cached;
+  if (typeof confirmPreview !== "function") return null;
+  const allowed = await confirmPreview({
+    title: "联网获取这个网页的预览？",
+    desc: `仅在确认它是公开链接时继续。完整地址将发送给 Iframely，预览图片可能从外站加载。取消会保留本地链接。\n${normalized}`,
+    confirmText: "仅此次允许", cancelText: "仅本地显示"
   });
-
-  inflightMetaRequests.set(normalized, task);
-  return task;
+  if (!allowed) return null;
+  const result = await fetchJsonWithTimeout(`https://open.iframe.ly/api/iframely?url=${encodeURIComponent(normalized)}&origin=d`);
+  const title = String(result?.meta?.title || "").trim().slice(0, 200);
+  if (!title || result.error) return null;
+  const media = (links) => {
+    const url = safeMediaUrl(links?.[0]?.href);
+    return url.startsWith("https://") ? url : "";
+  };
+  const [favicon, coverImage] = await Promise.all([
+    probeImageUrl(media(result.links?.icon)), probeImageUrl(media(result.links?.thumbnail))
+  ]);
+  const meta = { siteTitle: title, hasPageTitle: true, favicon, coverImage,
+    description: String(result.meta.description || "").slice(0, 500) };
+  memMetaCache.set(normalized, meta);
+  writePersistentMetaCache(normalized, meta);
+  return meta;
 }
 
 // ============================================================

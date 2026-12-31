@@ -4,6 +4,7 @@
  * 并保持 entry.content 同步为纯文本摘要，以兼容全局搜索、总览卡片与旧版记录。
  */
 
+import { createSaveScheduler, omitPasswords, hasLegacyPassword } from "./record-integrity.js?v=integrity-1";
 import {
   ICON_THEME_COLORS,
   KB_COVERS,
@@ -26,7 +27,7 @@ import {
   createWebLinkInfoCard,
   renderCardBlockMarkup,
   openCardEditorPopover
-} from "./kb-cards.js?v=ime-smooth-1";
+} from "./kb-cards.js?v=integrity-1";
 import {
   ATOM_THEMES,
   ATOM_THEME_KEYS,
@@ -61,7 +62,7 @@ import {
   showLinkQuickBar,
   refreshLinkFloatingUi,
   bindLinkHoverScope
-} from "./link-rich.js?v=ime-smooth-1";
+} from "./link-rich.js?v=integrity-1";
 
 const KB_SIDEBAR_WIDTH_KEY = "tianzi.kb-sidebar-width.v1";
 const KB_SIDEBAR_COLLAPSED_KEY = "tianzi.kb-sidebar-collapsed.v1";
@@ -127,7 +128,6 @@ const kbState = {
   tagsOpen: false,
   sidebarCollapsed: localStorage.getItem(KB_SIDEBAR_COLLAPSED_KEY) === "true",
   sidebarWidth: Math.min(420, Math.max(200, Number(localStorage.getItem(KB_SIDEBAR_WIDTH_KEY) || 250))),
-  saveTimer: 0,
   slash: null, // { blockId, paneId, query, activeIndex }
   linkPicker: null, // { blockId, paneId, query, activeIndex }
   cmdGlobalMode: true,
@@ -602,12 +602,15 @@ function openPageInPane(pageId, { paneId = kbState.activePaneId, newTab = false,
       const needle = flashQuery.toLowerCase();
       const pageObj = findPage(pageId);
       const blocks = pageObj ? ensureKnowledgeBlocks(pageObj) : [];
-      const hitBlock = blocks.find((b) => (b.text || stripHtmlText(b.html || "") || "").toLowerCase().includes(needle));
+      const hitBlock = blocks.find((b) => blocksToPlainText([b]).toLowerCase().includes(needle));
       if (hitBlock) {
         let blockEl = targetPane.querySelector(`[data-kb-block="${CSS.escape(hitBlock.id)}"]`);
-        if (!blockEl) {
+        const revealDetail = hitBlock.type === "toggle" && hitBlock.open === false
+          && String(hitBlock.detail || "").toLowerCase().includes(needle);
+        if (!blockEl || revealDetail) {
+          if (revealDetail) hitBlock.open = true;
           // 若命中块被折叠标题收起，自动展开其父标题后再定位
-          blocks.forEach((b) => { if (HEADING_LEVEL[b.type] && b.collapsed) b.collapsed = false; });
+          if (!blockEl) blocks.forEach((b) => { if (HEADING_LEVEL[b.type] && b.collapsed) b.collapsed = false; });
           rerenderBlocksOnly(pageObj);
           blockEl = targetPane.querySelector(`[data-kb-block="${CSS.escape(hitBlock.id)}"]`);
         }
@@ -689,6 +692,14 @@ function esc(value = "") {
   return String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 }
 
+// 旧版 text 存放详情。即使与标题相同也原样保留，避免猜测性删除。
+function normalizeToggle(block) {
+  if (block?.type !== "toggle" || typeof block.detail === "string") return false;
+  block.detail = String(block.text ?? "");
+  block.text = stripHtmlText(block.html || "");
+  return true;
+}
+
 function createBlock(type = "paragraph", extra = {}) {
   const defaultTheme = normalizeAtomTheme(extra.theme || kbState.atomDefaultTheme || "theme-green");
   if (type === "atomContainer") return createAtomContainerData({ ...extra, theme: defaultTheme });
@@ -700,6 +711,7 @@ function createBlock(type = "paragraph", extra = {}) {
     type,
     html: "",
     text: "",
+    ...(type === "toggle" ? { detail: "" } : {}),
     checked: false,
     open: true,
     emoji: "💡",
@@ -738,6 +750,9 @@ function stripHtmlText(html = "") {
 export function blocksToPlainText(blocks = []) {
   const cardText = (c) => [c?.title, c?.account, c?.summary, c?.webLink?.url].filter(Boolean).join(" ");
   return blocks.map((block) => {
+    if (block.type === "toggle") {
+      return [stripHtmlText(block.html || ""), block.detail ?? block.text].filter(Boolean).join("\n");
+    }
     if (block.type === "divider") return "---";
     if (block.type === "code") return block.text || "";
     if (block.type === "table") return (block.rows || []).map((row) => row.join(" | ")).join("\n");
@@ -902,6 +917,15 @@ export function migrateKnowledgeEntries(list = []) {
       changed = true;
     }
     const data = entry.data;
+
+    if (Array.isArray(data.blocks)) {
+      let upgraded = false;
+      for (const block of data.blocks) if (normalizeToggle(block)) upgraded = true;
+      if (upgraded) {
+        entry.content = blocksToPlainText(data.blocks);
+        changed = true;
+      }
+    }
 
     if (data.entityType === "kb_group") {
       const name = String(data.name || entry.title || "").trim() || "未命名分组";
@@ -1296,7 +1320,18 @@ function getBacklinks(pageId) {
   });
 }
 
-let kbSaveQueue = Promise.resolve();
+const kbSaves = createSaveScheduler();
+export function flushKnowledgeSaves() { kbSaves.flushAll(); }
+export function cancelKnowledgeSaves() { kbSaves.cancelAll(); }
+export function hasScheduledKnowledgeSave(id) { return kbSaves.has(id); }
+
+function scheduleKnowledgeSave(id, immediate = false) {
+  kbSaves.schedule(id, () => {
+    // Always resolve the current record. A deleted or replaced snapshot must not be reinserted.
+    const current = kbCtx.getEntries().find((entry) => entry.id === id);
+    if (current) void kbCtx.saveRemote(current);
+  }, immediate);
+}
 
 function getUndoStack(pageId) {
   if (!kbState.undoStacks.has(pageId)) {
@@ -1308,20 +1343,21 @@ function getUndoStack(pageId) {
 function pushUndoSnapshot(page, { mergeTyping = false } = {}) {
   if (!page) return;
   const stack = getUndoStack(page.id);
-  const activeEl = document.activeElement?.closest?.("[data-kb-editable], [data-kb-code-input]");
-  const activeBlockId = activeEl?.dataset?.kbEditable || activeEl?.dataset?.kbCodeInput || "";
+  const activeEl = document.activeElement?.closest?.("[data-kb-editable], [data-kb-code-input], [data-kb-toggle-detail]");
+  const activeBlockId = activeEl?.dataset?.kbEditable || activeEl?.dataset?.kbCodeInput || activeEl?.dataset?.kbToggleDetail || "";
   const snap = {
     title: page.title || "",
     blocks: JSON.parse(JSON.stringify(ensureKnowledgeBlocks(page))),
     activeBlockId,
     ts: Date.now(),
+    detailFocus: Boolean(activeEl?.dataset?.kbToggleDetail),
     typing: mergeTyping
   };
   const top = stack.past[stack.past.length - 1];
   if (top && top.title === snap.title && JSON.stringify(top.blocks) === JSON.stringify(snap.blocks)) {
     return;
   }
-  if (mergeTyping && top && top.typing && snap.ts - top.ts < 850) {
+  if (mergeTyping && top?.typing && top.activeBlockId === activeBlockId && top.detailFocus === snap.detailFocus && snap.ts - top.ts < 850) {
     top.ts = snap.ts;
     return;
   }
@@ -1368,7 +1404,7 @@ function applyUndoRedo(page, direction = "undo", paneEl = null) {
     || (curActiveBlockId && page.data.blocks.some((b) => b.id === curActiveBlockId) && curActiveBlockId)
     || page.data.blocks[0]?.id;
   if (focusId && scope) {
-    const focusEl = scope.querySelector(`[data-kb-editable="${CSS.escape(focusId)}"], [data-kb-code-input="${CSS.escape(focusId)}"]`);
+    const focusEl = (target.detailFocus && scope.querySelector(`[data-kb-toggle-detail="${CSS.escape(focusId)}"]`)) || scope.querySelector(`[data-kb-editable="${CSS.escape(focusId)}"], [data-kb-code-input="${CSS.escape(focusId)}"]`);
     if (focusEl) {
       focusEl.focus({ preventScroll: true });
       if (focusEl.isContentEditable) {
@@ -1395,8 +1431,7 @@ function touchParentKnowledgeBase(entry, nowIso = entry?.updatedAt || new Date()
   kb.updatedAt = nowIso;
   kb.data = { ...(kb.data || {}), updatedAt: nowMs };
   kbCtx.markPendingSync?.(kb.id);
-  const kbSnapshot = JSON.parse(JSON.stringify(kb));
-  kbSaveQueue = kbSaveQueue.then(() => kbCtx.saveRemote(kbSnapshot)).catch(() => false);
+  scheduleKnowledgeSave(kb.id);
 }
 
 function saveBatchKnowledgeChanges(entriesToSave = []) {
@@ -1404,7 +1439,7 @@ function saveBatchKnowledgeChanges(entriesToSave = []) {
   if (!list.length) return;
   const nowIso = new Date().toISOString();
   const allEntries = kbCtx.getEntries();
-  const snapshots = [];
+  const ids = [];
   const seenIds = new Set();
   for (const entry of list) {
     if (seenIds.has(entry.id)) continue;
@@ -1419,12 +1454,10 @@ function saveBatchKnowledgeChanges(entriesToSave = []) {
     const idx = allEntries.findIndex((item) => item.id === entry.id);
     if (idx >= 0 && allEntries[idx] !== entry) allEntries[idx] = entry;
     kbCtx.markPendingSync?.(entry.id);
-    snapshots.push(JSON.parse(JSON.stringify(entry)));
+    ids.push(entry.id);
   }
   kbCtx.persistLocal();
-  for (const snapshot of snapshots) {
-    kbSaveQueue = kbSaveQueue.then(() => kbCtx.saveRemote(snapshot)).catch(() => false);
-  }
+  for (const id of ids) scheduleKnowledgeSave(id, true);
 }
 
 function saveKnowledgeMetaChanges(entriesToSave = []) {
@@ -1432,7 +1465,7 @@ function saveKnowledgeMetaChanges(entriesToSave = []) {
   if (!list.length) return;
   const nowIso = new Date().toISOString();
   const allEntries = kbCtx.getEntries();
-  const snapshots = [];
+  const ids = [];
   for (const entry of list) {
     entry.updatedAt = nowIso;
     if (isKnowledgeBaseEntry(entry)) {
@@ -1450,12 +1483,10 @@ function saveKnowledgeMetaChanges(entriesToSave = []) {
     const idx = allEntries.findIndex((item) => item.id === entry.id);
     if (idx >= 0 && allEntries[idx] !== entry) allEntries[idx] = entry;
     kbCtx.markPendingSync?.(entry.id);
-    snapshots.push(JSON.parse(JSON.stringify(entry)));
+    ids.push(entry.id);
   }
   kbCtx.persistLocal();
-  for (const snapshot of snapshots) {
-    kbSaveQueue = kbSaveQueue.then(() => kbCtx.saveRemote(snapshot)).catch(() => false);
-  }
+  for (const id of ids) scheduleKnowledgeSave(id, true);
 }
 
 function savePage(entry, { immediate = false } = {}) {
@@ -1474,16 +1505,7 @@ function savePage(entry, { immediate = false } = {}) {
   kbCtx.markPendingSync?.(entry.id);
   touchParentKnowledgeBase(entry, nowIso);
   kbCtx.persistLocal();
-  const enqueueSave = () => {
-    const snapshot = JSON.parse(JSON.stringify(entry));
-    kbSaveQueue = kbSaveQueue.then(() => kbCtx.saveRemote(snapshot)).catch(() => false);
-  };
-  clearTimeout(kbState.saveTimer);
-  if (immediate) {
-    enqueueSave();
-  } else {
-    kbState.saveTimer = window.setTimeout(enqueueSave, 550);
-  }
+  scheduleKnowledgeSave(entry.id, immediate);
 }
 
 export function getActiveKbId() {
@@ -1563,8 +1585,7 @@ export function createKnowledgeGroup(name) {
   kbCtx.getEntries().unshift(entry);
   kbCtx.markPendingSync?.(entry.id);
   kbCtx.persistLocal();
-  const snapshot = JSON.parse(JSON.stringify(entry));
-  kbSaveQueue = kbSaveQueue.then(() => kbCtx.saveRemote(snapshot)).catch(() => false);
+  scheduleKnowledgeSave(entry.id, true);
   return {
     id: entry.id,
     name: cleanName,
@@ -1602,7 +1623,8 @@ function dissolveKnowledgeGroup(groupId) {
   kbCtx.markPendingDelete?.(groupId);
   kbCtx.setEntries(kbCtx.getEntries().filter((e) => e.id !== groupId));
   kbCtx.persistLocal();
-  kbSaveQueue = kbSaveQueue.then(() => kbCtx.deleteRemote(groupId)).catch(() => false);
+  kbSaves.cancel(groupId);
+  void kbCtx.deleteRemote(groupId);
   return true;
 }
 
@@ -1679,8 +1701,7 @@ export function createKnowledgeBase({ name, emoji = "📚", icon = null, groupId
   kbCtx.getEntries().unshift(entry);
   kbCtx.markPendingSync?.(entry.id);
   kbCtx.persistLocal();
-  const snapshot = JSON.parse(JSON.stringify(entry));
-  kbSaveQueue = kbSaveQueue.then(() => kbCtx.saveRemote(snapshot)).catch(() => false);
+  scheduleKnowledgeSave(entry.id, true);
   enterKnowledgeBase(entry.id);
   kbCtx.render();
   return entry;
@@ -1766,8 +1787,7 @@ export async function createKnowledgePage({ parentId = "", title = "无标题页
   touchParentKnowledgeBase(entry, now);
   kbCtx.persistLocal();
   openPageInPane(entry.id, { ...(paneId ? { paneId } : {}), newTab, enterEditMode: Boolean(focusTitle) });
-  const snapshot = JSON.parse(JSON.stringify(entry));
-  kbSaveQueue = kbSaveQueue.then(() => kbCtx.saveRemote(snapshot)).catch(() => false);
+  scheduleKnowledgeSave(entry.id, true);
   if (focusTitle) {
     const targetPane = paneId ? document.querySelector(`[data-kb-pane="${CSS.escape(paneId)}"]`) : getActivePaneEl();
     const titleInput = targetPane?.querySelector(".kb-page-title");
@@ -2591,7 +2611,8 @@ function findEnclosingHeadingIdx(blocks, idx) {
 
 function cloneBlockDeep(block) {
   if (isAtomBlockType(block?.type)) return cloneAtomBlockDeep(block);
-  const copy = JSON.parse(JSON.stringify(block || {}));
+  const copy = JSON.parse(JSON.stringify(block || {}, omitPasswords));
+  normalizeToggle(copy);
   copy.id = crypto.randomUUID();
   return copy;
 }
@@ -2617,7 +2638,12 @@ function blocksToMarkdown(blocksSlice = []) {
     if (b.type === "todo") return `${pad}- [${b.checked ? "x" : " "}] ${txt}`;
     if (b.type === "quote") return `${pad}> ${txt}`;
     if (b.type === "callout") return `${pad}> ${b.emoji || "💡"} ${txt}`;
-    if (b.type === "toggle") return `${pad}- ${b.open === false ? "▸" : "▾"} ${txt}`;
+    if (b.type === "toggle") {
+      const title = stripHtmlText(b.html || "");
+      const detail = b.detail ?? b.text ?? "";
+      return [`${pad}- ${b.open === false ? "▸" : "▾"} ${title}`,
+        ...(detail ? detail.split("\n").map((line) => `${pad}  ${line}`) : [])].join("\n");
+    }
     if (b.type === "divider") return `${pad}---`;
     if (b.type === "code") return `${pad}\`\`\`${b.lang || ""}\n${b.text || ""}\n${pad}\`\`\``;
     if (b.type === "table") {
@@ -2639,7 +2665,7 @@ function serializeBlockFragment(block, innerHtmlOverride = null) {
   if (block.type === "todo") return `<ul data-kb-type="todo" data-checked="${block.checked ? "true" : "false"}"${indentAttr}><li>${inner}</li></ul>`;
   if (block.type === "quote") return `<blockquote data-kb-type="quote"${indentAttr}>${inner}</blockquote>`;
   if (block.type === "callout") return `<div data-kb-type="callout" data-emoji="${esc(block.emoji || "💡")}"${indentAttr}>${inner}</div>`;
-  if (block.type === "toggle") return `<div data-kb-type="toggle"${indentAttr}>${inner}</div>`;
+  if (block.type === "toggle") return `<div data-kb-type="toggle" data-kb-detail="${esc(block.detail ?? block.text ?? "")}" data-kb-expanded="${block.open !== false}"${indentAttr}>${inner}</div>`;
   if (block.type === "code") return `<pre data-kb-type="code" data-lang="${esc(block.lang || "text")}"><code>${esc(block.text || "")}</code></pre>`;
   if (block.type === "table") {
     const rows = Array.isArray(block.rows) && block.rows.length ? block.rows : [["列 1", "列 2"], ["", ""]];
@@ -2651,8 +2677,8 @@ function serializeBlockFragment(block, innerHtmlOverride = null) {
 }
 
 function serializeBlocksClipboardPayload(blocksSlice = []) {
-  const json = JSON.stringify(blocksSlice);
-  const html = `<div data-kb-clipboard="1" data-kb-blocks="${esc(json)}">${blocksSlice.map((b) => serializeBlockFragment(b, b.html || esc(b.text || ""))).join("")}</div>`;
+  const json = JSON.stringify(blocksSlice, omitPasswords);
+  const html = `<div data-kb-clipboard="1" data-kb-blocks="${esc(json)}">${blocksSlice.map((b) => serializeBlockFragment(b, b.type === "toggle" ? b.html || "" : b.html || esc(b.text || ""))).join("")}</div>`;
   const text = blocksToMarkdown(blocksSlice);
   return { html, text, json };
 }
@@ -2808,7 +2834,7 @@ function renderBlockMarkup(block, index, blocks, hiddenCount = 0) {
         <button type="button" class="kb-toggle-btn" contenteditable="false" data-kb-toggle-block="${esc(block.id)}">${block.open !== false ? "▾" : "▸"}</button>
         <div class="kb-editable kb-toggle-title" contenteditable="${editableAttr}" data-kb-editable="${esc(block.id)}" data-placeholder="${placeholderMap.toggle}">${block.html || ""}</div>
       </div>
-      ${block.open !== false ? `<textarea class="kb-toggle-detail" data-kb-toggle-detail="${esc(block.id)}" rows="2" placeholder="输入折叠内容…"${isReadMode ? " readonly" : ""}>${esc(block.text || "")}</textarea>` : ""}
+      ${block.open !== false ? `<textarea class="kb-toggle-detail" data-kb-toggle-detail="${esc(block.id)}" rows="2" placeholder="输入折叠内容…"${isReadMode ? " readonly" : ""}>${esc(block.detail ?? block.text ?? "")}</textarea>` : ""}
     </div>`;
   } else if (block.type === "callout") {
     body = `<div class="kb-callout-block">
@@ -3332,6 +3358,7 @@ async function purgeEntriesByIds(idSet) {
   if (!idSet || !idSet.size) return;
   const ids = new Set(idSet);
   ids.forEach((id) => {
+    kbSaves.cancel(id);
     kbCtx.markPendingDelete?.(id);
     kbState.trashExpandedKbs.delete(id);
   });
@@ -4166,6 +4193,10 @@ function applySlashCommand(type, paneEl = null) {
   const blocks = ensureKnowledgeBlocks(page);
   const block = blocks.find((b) => b.id === kbState.slash.blockId);
   if (!block) return;
+  if (block.type === "toggle" && block.detail) {
+    kbCtx.showToast("请先移出折叠详情，再转换块类型");
+    return;
+  }
   if (type.startsWith("card:")) {
     const style = type.slice(5) || "cover";
     const cardObj = createCardData(style, { id: block.id });
@@ -4178,6 +4209,7 @@ function applySlashCommand(type, paneEl = null) {
     kbState.selectedAtomId = block.id;
   } else {
     block.type = type;
+    if (type === "toggle") block.detail = "";
     block.html = "";
     block.text = "";
     if (type === "table") block.rows = [["维度", "方案 A", "方案 B"], ["要点", "", ""]];
@@ -4303,6 +4335,10 @@ function openBlockActionMenu(blockId, anchorEl) {
             const targetPage = findPage(item.dataset.kbBmove);
             if (!targetPage) return;
             pushUndoSnapshot(page);
+            if (hasLegacyPassword(blocks.slice(start, end + 1))) {
+              kbCtx.showToast("请先迁出并清除旧密码，再跨页移动");
+              return;
+            }
             const moved = blocks.splice(start, count);
             if (!blocks.length) blocks.push(createBlock("paragraph"));
             const targetBlocks = ensureKnowledgeBlocks(targetPage);
@@ -4347,6 +4383,11 @@ function openBlockActionMenu(blockId, anchorEl) {
         blocks.splice(nextEnd + 1, 0, ...moved);
       } else if (act.startsWith("type:")) {
         const nextType = act.slice(5);
+        if (blocks[idx].type === "toggle" && blocks[idx].detail && nextType !== "toggle") {
+          kbCtx.showToast("请先移出折叠详情，再转换块类型");
+          return;
+        }
+        if (nextType === "toggle") blocks[idx].detail ??= "";
         if (nextType === "card:info") {
           const infoCard = createCardData("info", { id: blocks[idx].id, bodyHtml: blocks[idx].html || "", summary: blocks[idx].text || "" });
           Object.assign(blocks[idx], infoCard, { type: "card" });
@@ -5684,6 +5725,11 @@ export function bindKnowledgeWorkspace() {
       if (!page) return;
       const blocks = ensureKnowledgeBlocks(page);
 
+      if (hasLegacyPassword(blocks)) {
+        event.preventDefault();
+        kbCtx.showToast("本页含旧密码，请先迁出并清除再剪切");
+        return;
+      }
       if (sel && !sel.isCollapsed && hasRange) {
         const range = sel.getRangeAt(0);
         const payload = serializeKbSelection(range, blocksRoot, blocks);
@@ -5814,7 +5860,6 @@ export function bindKnowledgeWorkspace() {
             onModeChange: (id, mode, extra) => applyKbWebLinkMode(page, id, mode, extra)
           });
         }
-        hydrateKbLinkMetadata(page, linkData);
         return;
       }
 
@@ -6557,7 +6602,7 @@ export function bindKnowledgeWorkspace() {
           }
         });
         menu.querySelectorAll("[data-kb-bm]").forEach((item) => {
-          item.addEventListener("click", (ev) => {
+          item.addEventListener("click", async (ev) => {
             ev.stopPropagation();
             const act = item.dataset.kbBm;
             if (act === "pin") {
@@ -6596,15 +6641,17 @@ export function bindKnowledgeWorkspace() {
               });
             } else if (act === "export") {
               closeBaseMenu();
+              const scope = await kbCtx.prepareExport();
+              if (!scope) return;
               const allDocs = knowledgePages({ includeBases: true }).filter((p) => p.id === kb.id || getRootKbId(p.id) === kb.id);
-              const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), kbId: kb.id, title: kb.title, pages: allDocs }, null, 2)], { type: "application/json" });
+              const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), kbId: kb.id, title: kb.title, scope, pages: allDocs }, omitPasswords, 2)], { type: "application/json" });
               const url = URL.createObjectURL(blob);
               const a = document.createElement("a");
               a.href = url;
               a.download = `${(kb.title || "knowledge-base").replace(/[\\/:*?"<>|]/g, "_")}-backup.json`;
               a.click();
               URL.revokeObjectURL(url);
-              kbCtx.showToast(`已导出「${kb.title || "知识库"}」（${allDocs.length} 篇）`);
+              kbCtx.showToast(`已导出 ${allDocs.length} 篇（${scope === "cache" ? "仅本机缓存，" : ""}不含账号卡密码）`);
             } else if (act === "delete") {
               const docCount = countKbDescendants(kb.id);
               menu.innerHTML = `<div class="kb-menu-label">确认删除「${esc(kb.title || "知识库")}」${docCount ? `（含 ${docCount} 篇文档）` : ""}？</div>
@@ -7627,7 +7674,8 @@ function parseClipboardHtmlToBlocks(html = "") {
       if (kbType === "toggle") {
         flushInline();
         const inner = sanitizeInlineHtml(node.innerHTML);
-        parsedBlocks.push(createBlock("toggle", { html: inner, text: stripHtmlText(inner), indent }));
+        parsedBlocks.push(createBlock("toggle", { html: inner, text: stripHtmlText(inner), indent,
+          detail: node.getAttribute("data-kb-detail") || "", open: node.getAttribute("data-kb-expanded") !== "false" }));
         return;
       }
       if (tag === "H1" || tag === "H2" || tag === "H3" || tag === "H4" || tag === "H5" || tag === "H6") {
@@ -7743,7 +7791,7 @@ function findKbBlockWithLink(page, linkId) {
 
 function hydrateKbLinkMetadata(page, seedLink) {
   if (!page || !seedLink?.url) return;
-  fetchLinkMetadata(seedLink.url).then((meta) => {
+  fetchLinkMetadata(seedLink.url, kbCtx.showConfirmDialog).then((meta) => {
     if (!meta) return;
     const blocks = ensureKnowledgeBlocks(page);
     let updated = false;
@@ -8146,6 +8194,11 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
           focusBlockElement(nextBlock.id, false);
         }
       } else if (e.key === "Backspace" && isCaretAtStart(el)) {
+        if (block.type === "toggle" && block.detail) {
+          e.preventDefault();
+          kbCtx.showToast("折叠块仍有详情，请用块菜单删除整块");
+          return;
+        }
         if (block.type !== "paragraph" && !stripHtmlText(el.innerHTML)) {
           e.preventDefault();
           pushUndoSnapshot(page);
@@ -8311,24 +8364,6 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
   });
   root.querySelectorAll("[data-kb-card-editable]").forEach((ed) => {
     const field = ed.dataset.field || "body";
-    ed.addEventListener("focus", () => {
-      if (field !== "password") return;
-      if (ed.dataset.kbSecretMasked === "1") {
-        const loc = findCardLocation(ed.dataset.kbCardEditable);
-        ed.textContent = loc?.card?.password || ed.dataset.kbSecretVal || "";
-        ed.dataset.kbSecretMasked = "0";
-      }
-      ed.dataset.kbSecretEditing = "1";
-    });
-    ed.addEventListener("blur", () => {
-      if (field !== "password") return;
-      delete ed.dataset.kbSecretEditing;
-      if (ed.dataset.kbSecretUserRevealed === "1") return;
-      const loc = findCardLocation(ed.dataset.kbCardEditable);
-      const val = loc?.card?.password || "";
-      ed.textContent = val ? "•".repeat(Math.min(12, Math.max(6, val.length))) : "";
-      ed.dataset.kbSecretMasked = val ? "1" : "0";
-    });
     ed.addEventListener("keydown", (e) => {
       e.stopPropagation();
       if (e.key === "Enter" && !e.isComposing) {
@@ -8339,9 +8374,6 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
             || cardUnit?.querySelector('[data-kb-card-editable][data-field="body"]');
           nextEd?.focus();
         } else if (field === "account") {
-          e.preventDefault();
-          cardUnit?.querySelector('[data-kb-card-editable][data-field="password"]')?.focus();
-        } else if (field === "password") {
           e.preventDefault();
           const sumEd = cardUnit?.querySelector('[data-kb-card-editable][data-field="summary"]');
           if (sumEd) sumEd.focus();
@@ -8360,12 +8392,6 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
         loc.card.title = plain;
       } else if (field === "account") {
         loc.card.account = (ed.textContent || "").replace(/\u200B/g, "").replace(/\r?\n/g, "");
-      } else if (field === "password") {
-        const val = (ed.textContent || "").replace(/\u200B/g, "").replace(/\r?\n/g, "");
-        loc.card.password = val;
-        ed.dataset.kbSecretVal = val;
-        const eyeBtn = ed.closest(".kb-account-row")?.querySelector("[data-kb-account-eye]");
-        if (eyeBtn) eyeBtn.hidden = !val;
       } else if (field === "summary") {
         loc.card.summary = plain;
         loc.card.bodyHtml = html;
@@ -8377,7 +8403,7 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
     });
     ed.addEventListener("paste", (e) => {
       e.stopPropagation();
-      if (field === "account" || field === "password") {
+      if (field === "account") {
         e.preventDefault();
         const text = (e.clipboardData?.getData("text/plain") || "").replace(/\r?\n/g, "");
         if (text) document.execCommand("insertText", false, text);
@@ -8640,18 +8666,26 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
       return false;
     }
   };
-  root.querySelectorAll("[data-kb-account-eye]").forEach((eye) => eye.addEventListener("click", (e) => {
+  root.querySelectorAll("[data-kb-clear-legacy]").forEach((btn) => btn.addEventListener("click", async (e) => {
     e.stopPropagation();
-    const row = eye.closest(".kb-account-row");
-    const valEl = row?.querySelector('[data-kb-card-editable][data-field="password"]');
-    if (!valEl) return;
-    const loc = findCardLocation(valEl.dataset.kbCardEditable);
-    const raw = loc?.card?.password ?? valEl.dataset.kbSecretVal ?? "";
-    const isMasked = valEl.dataset.kbSecretMasked === "1";
-    valEl.dataset.kbSecretMasked = isMasked ? "0" : "1";
-    valEl.dataset.kbSecretUserRevealed = isMasked ? "1" : "0";
-    valEl.textContent = isMasked ? raw : (raw ? "•".repeat(Math.min(12, Math.max(6, raw.length))) : "");
-    eye.textContent = isMasked ? "🙈" : "👁";
+    const id = btn.dataset.kbClearLegacy;
+    const card = findCardLocation(id)?.card;
+    if (!card?.password) return;
+    const ok = await kbCtx.showConfirmDialog({
+      title: "已将旧密码转存到密码管理器？",
+      desc: "将清除本卡的旧密码和本页撤销记录，保存后同步到云端。旧备份和其他设备的历史副本不会自动清除。",
+      danger: true, confirmText: "已转存，清除"
+    });
+    if (!ok) return;
+    if (page !== findPage(page.id) || findCardLocation(id)?.card !== card) {
+      kbCtx.showToast("页面已变化，请重新打开后操作");
+      return;
+    }
+    delete card.password;
+    kbState.undoStacks.delete(page.id);
+    savePage(page, { immediate: true });
+    rerenderBlocksOnly(page);
+    kbCtx.showToast("本卡旧密码已清除，请检查同步状态");
   }));
   root.querySelectorAll("[data-kb-account-copy]").forEach((btn) => btn.addEventListener("click", async (e) => {
     e.stopPropagation();
@@ -8790,7 +8824,8 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
   root.querySelectorAll("[data-kb-toggle-detail]").forEach((ta) => ta.addEventListener("input", () => {
     const block = blocks.find((b) => b.id === ta.dataset.kbToggleDetail);
     if (!block) return;
-    block.text = ta.value;
+    pushUndoSnapshot(page, { mergeTyping: true });
+    block.detail = ta.value;
     savePage(page);
   }));
   root.querySelectorAll("[data-kb-callout-emoji]").forEach((btn) => btn.addEventListener("click", () => {
