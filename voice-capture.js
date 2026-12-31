@@ -113,11 +113,11 @@ const MIN_HOLD_DURATION_MS = 320;
 const TARGET_SAMPLE_RATE = 16000;
 const PRE_ROLL_MS = 450;
 const OVERLAP_TAIL_MS = 320;
-const HOLD_SOFT_PAUSE_FLUSH_MS = 1400;
-const HOLD_MIN_BEFORE_AUTO_FLUSH_MS = 12000;
-const HOLD_HARD_MAX_SEGMENT_MS = 25000;
-const LOCKED_PAUSE_FLUSH_MS = 1250;
-const MIN_SPEECH_ACTIVE_MS = 320;
+const HOLD_PAUSE_FLUSH_MS = 1200;
+const HOLD_SOFT_MAX_SEGMENT_MS = 14000;
+const HOLD_HARD_MAX_SEGMENT_MS = 22000;
+const LOCKED_PAUSE_FLUSH_MS = 1200;
+const MIN_SPEECH_ACTIVE_MS = 260;
 const LOCKED_SOFT_MAX_SEGMENT_MS = 14000;
 const LOCKED_SOFT_DIP_MS = 220;
 const LOCKED_HARD_MAX_SEGMENT_MS = 22000;
@@ -125,84 +125,15 @@ const UNTRIGGERED_BUFFER_MAX_MS = 25000;
 const TRANSCRIBE_TIMEOUT_MS = 25000;
 const FINISH_FLUSH_WAIT_MS = 15000;
 const MIN_AUDIO_BYTES = 500;
-const MIN_PCM_DURATION_SEC = 0.22;
-const MIN_VALID_PEAK_AMP = 0.0012;
-const PCM_WATCHDOG_MS = 950;
-const PCM_HEALTHY_NONZERO_FRAMES = 12;
-const PCM_HEALTHY_PEAK_AMP = 0.0025;
-const NOISE_FLOOR_INIT = 0.0022;
-const NOISE_FLOOR_MIN = 0.0008;
+const MIN_PCM_DURATION_SEC = 0.2;
+const MIN_VALID_PEAK_AMP = 0.00025;
+const PCM_WATCHDOG_MS = 850;
+const NOISE_FLOOR_INIT = 0.002;
+const NOISE_FLOOR_MIN = 0.0006;
 const NOISE_FLOOR_MAX = 0.008;
 const NORM_TARGET_RMS = 0.1;
 const NORM_TARGET_PEAK = 0.78;
-const NORM_MAX_GAIN = 10.0;
-
-const PCM_WORKLET_CODE = `
-class TianziPcmProcessor extends AudioWorkletProcessor {
-  constructor() {
-    super();
-    this._buf = new Float32Array(2048);
-    this._offset = 0;
-  }
-  process(inputs) {
-    const input = inputs && inputs[0] && inputs[0][0];
-    if (!input || !input.length) return true;
-    let idx = 0;
-    while (idx < input.length) {
-      const space = this._buf.length - this._offset;
-      const take = Math.min(space, input.length - idx);
-      this._buf.set(input.subarray(idx, idx + take), this._offset);
-      this._offset += take;
-      idx += take;
-      if (this._offset >= this._buf.length) {
-        const out = this._buf;
-        this.port.postMessage(out, [out.buffer]);
-        this._buf = new Float32Array(2048);
-        this._offset = 0;
-      }
-    }
-    return true;
-  }
-}
-registerProcessor("tianzi-pcm-processor", TianziPcmProcessor);
-`;
-
-const workletReadyByCtx = new WeakMap();
-
-function ensurePcmWorkletLoaded(ctx) {
-  if (!ctx || !ctx.audioWorklet || typeof AudioWorkletNode === "undefined" || typeof Blob === "undefined" || typeof URL === "undefined") {
-    return Promise.resolve(false);
-  }
-  if (workletReadyByCtx.has(ctx)) return workletReadyByCtx.get(ctx);
-  const p = (async () => {
-    let blobUrl = "";
-    try {
-      const blob = new Blob([PCM_WORKLET_CODE], { type: "application/javascript" });
-      blobUrl = URL.createObjectURL(blob);
-      await ctx.audioWorklet.addModule(blobUrl);
-      return true;
-    } catch {
-      return false;
-    } finally {
-      if (blobUrl) {
-        try { URL.revokeObjectURL(blobUrl); } catch { /* ignore */ }
-      }
-    }
-  })();
-  workletReadyByCtx.set(ctx, p);
-  return p;
-}
-
-async function resumeAudioContextWithTimeout(ctx, maxMs = 350) {
-  if (!ctx || ctx.state === "running") return true;
-  try {
-    await Promise.race([
-      ctx.resume(),
-      new Promise((resolve) => setTimeout(resolve, maxMs))
-    ]);
-  } catch { /* ignore */ }
-  return ctx.state === "running";
-}
+const NORM_MAX_GAIN = 16.0;
 
 async function requestMicrophoneStream() {
   try {
@@ -210,8 +141,7 @@ async function requestMicrophoneStream() {
       audio: {
         echoCancellation: false,
         noiseSuppression: false,
-        autoGainControl: true,
-        channelCount: 1
+        autoGainControl: true
       }
     });
   } catch (err) {
@@ -729,12 +659,12 @@ export function createVoiceCaptureController({
   let activeSessionToken = 0;
   let hintTimer = 0;
 
-  // Reusable gesture-unlocked AudioContext + AudioWorklet/PCM + parallel MediaRecorder safety net
+  // Reusable gesture-unlocked AudioContext + exclusive ScriptProcessor / MediaRecorder fallback
   let sharedAudioCtx = null;
   let mediaStream = null;
+  let keepAliveAudioEl = null;
   let mediaSourceNode = null;
   let analyser = null;
-  let pcmWorkletNode = null;
   let pcmProcessor = null;
   let silentGainNode = null;
   let pcmFrameCount = 0;
@@ -778,6 +708,9 @@ export function createVoiceCaptureController({
   let totalEnqueuedSegments = 0;
   let sessionTranscript = "";
   let lastAsrError = "";
+  let lastSentBytes = 0;
+  let lastSentExt = "";
+  let lastSentChannel = "";
   let pendingQueue = [];
   let completedMap = new Map();
   let activeControllers = new Set();
@@ -809,7 +742,6 @@ export function createVoiceCaptureController({
       if (sharedAudioCtx.state === "suspended") {
         void sharedAudioCtx.resume().catch(() => {});
       }
-      void ensurePcmWorkletLoaded(sharedAudioCtx);
     } catch { /* ignore */ }
   }
 
@@ -997,18 +929,7 @@ export function createVoiceCaptureController({
     } catch { /* ignore */ }
   }
 
-  function stopAudioHardware() {
-    if (waveRaf) { cancelAnimationFrame(waveRaf); waveRaf = 0; }
-    if (timerInterval) { clearInterval(timerInterval); timerInterval = 0; }
-    if (pcmWatchdogTimer) { clearTimeout(pcmWatchdogTimer); pcmWatchdogTimer = 0; }
-    releaseWakeLock();
-    if (pcmWorkletNode) {
-      try {
-        pcmWorkletNode.port.onmessage = null;
-        pcmWorkletNode.disconnect();
-      } catch { /* ignore */ }
-      pcmWorkletNode = null;
-    }
+  function disconnectWebAudioNodes() {
     if (pcmProcessor) {
       try {
         pcmProcessor.onaudioprocess = null;
@@ -1025,6 +946,21 @@ export function createVoiceCaptureController({
       mediaSourceNode = null;
     }
     analyser = null;
+  }
+
+  function stopAudioHardware() {
+    if (waveRaf) { cancelAnimationFrame(waveRaf); waveRaf = 0; }
+    if (timerInterval) { clearInterval(timerInterval); timerInterval = 0; }
+    if (pcmWatchdogTimer) { clearTimeout(pcmWatchdogTimer); pcmWatchdogTimer = 0; }
+    releaseWakeLock();
+    disconnectWebAudioNodes();
+    if (keepAliveAudioEl) {
+      try {
+        keepAliveAudioEl.pause();
+        keepAliveAudioEl.srcObject = null;
+      } catch { /* ignore */ }
+      keepAliveAudioEl = null;
+    }
     if (sharedAudioCtx && sharedAudioCtx.state === "running") {
       try { void sharedAudioCtx.suspend().catch(() => {}); } catch { /* ignore */ }
     }
@@ -1081,6 +1017,9 @@ export function createVoiceCaptureController({
     totalEnqueuedSegments = 0;
     sessionTranscript = "";
     lastAsrError = "";
+    lastSentBytes = 0;
+    lastSentExt = "";
+    lastSentChannel = "";
     sessionPeakRms = 0;
     sessionPeakAmp = 0;
     activeSpeakingMsTotal = 0;
@@ -1150,6 +1089,11 @@ export function createVoiceCaptureController({
     const presetInfo = VOICE_ASR_PRESETS[cfg.preset] || VOICE_ASR_PRESETS.custom;
     const protocol = cfg.mode === "direct" ? (presetInfo.protocol || "openai_audio") : "cloud";
     const hotwordsList = parseVoiceHotwords(cfg.hotwords);
+    lastSentBytes = blob.size || 0;
+    lastSentExt = safeExt;
+    lastSentChannel = cfg.mode === "direct"
+      ? `直连/${cfg.preset || "custom"}`
+      : `云端/${cfg.cloudProvider || "auto"}`;
 
     let url = "";
     let headers = { Accept: "application/json" };
@@ -1397,19 +1341,16 @@ export function createVoiceCaptureController({
     if (rms > sessionPeakRms) sessionPeakRms = rms;
     if (framePeak > sessionPeakAmp) sessionPeakAmp = framePeak;
     if (framePeak > 1e-6) pcmAnySignalFrameCount += 1;
-    if (backupRecorder && pcmAnySignalFrameCount >= PCM_HEALTHY_NONZERO_FRAMES && sessionPeakAmp >= PCM_HEALTHY_PEAK_AMP) {
-      discardBackupRecorder();
-    }
 
     const frameCopy = isOwned ? inputData : new Float32Array(inputData);
     const sr = sampleRate || 48000;
     const frameMs = (len / sr) * 1000;
 
-    const speechThreshold = Math.max(0.0035, noiseFloor * 2.0);
-    const continueThreshold = Math.max(0.0022, noiseFloor * 1.4);
+    const speechThreshold = Math.max(0.003, noiseFloor * 1.9);
+    const continueThreshold = Math.max(0.0018, noiseFloor * 1.35);
     const isSpeech = segmentHasSpeech ? (rms >= continueThreshold) : (rms >= speechThreshold);
 
-    // Hold mode: buffer the entire utterance without discarding soft speech or mid-sentence chopping.
+    // Hold mode: buffer every frame (never drop soft speech), flush cleanly on natural 1.2s pause or long ceiling.
     if (phase === "holding" || phase === "canceling") {
       segmentFrames.push(frameCopy);
       segmentTotalMs += frameMs;
@@ -1427,12 +1368,10 @@ export function createVoiceCaptureController({
         if (!segmentHasSpeech) updateNoiseFloor(rms);
       }
 
-      if (
-        segmentTotalMs >= HOLD_MIN_BEFORE_AUTO_FLUSH_MS &&
-        segmentHasSpeech &&
-        segmentSilenceMs >= HOLD_SOFT_PAUSE_FLUSH_MS
-      ) {
+      if (segmentHasSpeech && segmentSpeechMs >= MIN_SPEECH_ACTIVE_MS && segmentSilenceMs >= HOLD_PAUSE_FLUSH_MS) {
         flushPcmSegment({ force: false });
+      } else if (segmentTotalMs >= HOLD_SOFT_MAX_SEGMENT_MS && segmentDipMs >= LOCKED_SOFT_DIP_MS && segmentSpeechMs >= MIN_SPEECH_ACTIVE_MS) {
+        flushPcmSegment({ force: false, keepOverlap: true });
       } else if (segmentTotalMs >= HOLD_HARD_MAX_SEGMENT_MS) {
         flushPcmSegment({ force: true, keepOverlap: true });
       }
@@ -1529,53 +1468,43 @@ export function createVoiceCaptureController({
     }
   }
 
-  async function startAudioPipeline(stream, myToken) {
+  function startAudioPipeline(stream, myToken) {
     mediaStream = stream;
     usingPcmPipeline = false;
     pcmFrameCount = 0;
     pcmAnySignalFrameCount = 0;
-    // Start parallel MediaRecorder backup from t = 0 so silent/broken WebAudio never loses speech
-    startBackupMediaRecorder(stream);
+
+    // Attach a muted Audio sink to prevent Chromium/Android WebView silent MediaStreamSource bug
+    try {
+      if (typeof Audio !== "undefined") {
+        keepAliveAudioEl = new Audio();
+        keepAliveAudioEl.muted = true;
+        keepAliveAudioEl.playsInline = true;
+        keepAliveAudioEl.srcObject = stream;
+        void keepAliveAudioEl.play().catch(() => {});
+      }
+    } catch { /* ignore */ }
+
+    // IMPORTANT: Never run MediaRecorder and WebAudio concurrently on the same raw MediaStream on Android WebView.
+    // Start WebAudio ScriptProcessor exclusively first; only switch exclusively to MediaRecorder if watchdog detects zero signal.
     try {
       const Ctx = window.AudioContext || window.webkitAudioContext;
       if (Ctx) {
         if (!sharedAudioCtx || sharedAudioCtx.state === "closed") {
           sharedAudioCtx = new Ctx();
         }
-        await resumeAudioContextWithTimeout(sharedAudioCtx, 350);
-        if (myToken !== activeSessionToken || !mediaStream) return;
-
-        const workletOk = await Promise.race([
-          ensurePcmWorkletLoaded(sharedAudioCtx),
-          new Promise((resolve) => setTimeout(() => resolve(false), 350))
-        ]);
-        if (myToken !== activeSessionToken || !mediaStream) return;
-
+        if (sharedAudioCtx.state === "suspended") {
+          void sharedAudioCtx.resume().catch(() => {});
+        }
         mediaSourceNode = sharedAudioCtx.createMediaStreamSource(stream);
         analyser = sharedAudioCtx.createAnalyser();
         analyser.fftSize = 256;
         mediaSourceNode.connect(analyser);
 
-        silentGainNode = sharedAudioCtx.createGain();
-        silentGainNode.gain.value = 0;
-
-        if (workletOk) {
-          pcmWorkletNode = new AudioWorkletNode(sharedAudioCtx, "tianzi-pcm-processor", {
-            numberOfInputs: 1,
-            numberOfOutputs: 1,
-            outputChannelCount: [1]
-          });
-          pcmWorkletNode.port.onmessage = (ev) => {
-            if (ev.data && ev.data.length) {
-              processPcmAudioFrame(ev.data, sharedAudioCtx?.sampleRate || 48000, true);
-            }
-          };
-          mediaSourceNode.connect(pcmWorkletNode);
-          pcmWorkletNode.connect(silentGainNode);
-          silentGainNode.connect(sharedAudioCtx.destination);
-          usingPcmPipeline = true;
-        } else if (typeof sharedAudioCtx.createScriptProcessor === "function") {
+        if (typeof sharedAudioCtx.createScriptProcessor === "function") {
           pcmProcessor = sharedAudioCtx.createScriptProcessor(2048, 1, 1);
+          silentGainNode = sharedAudioCtx.createGain();
+          silentGainNode.gain.value = 0;
           pcmProcessor.onaudioprocess = (ev) => {
             const ch = ev.inputBuffer?.getChannelData?.(0);
             if (ch) processPcmAudioFrame(ch, sharedAudioCtx?.sampleRate || 48000, false);
@@ -1584,24 +1513,24 @@ export function createVoiceCaptureController({
           pcmProcessor.connect(silentGainNode);
           silentGainNode.connect(sharedAudioCtx.destination);
           usingPcmPipeline = true;
-        }
 
-        if (usingPcmPipeline) {
           pcmWatchdogTimer = setTimeout(() => {
             pcmWatchdogTimer = 0;
             if (myToken !== activeSessionToken || !mediaStream || isPaused) return;
             if (pcmAnySignalFrameCount === 0) {
               usingPcmPipeline = false;
-              if (!backupRecorder) startBackupMediaRecorder(mediaStream);
+              disconnectWebAudioNodes();
+              startBackupMediaRecorder(mediaStream);
             }
           }, PCM_WATCHDOG_MS);
         }
       }
     } catch {
       usingPcmPipeline = false;
+      disconnectWebAudioNodes();
     }
 
-    if (!usingPcmPipeline && !backupRecorder) {
+    if (!usingPcmPipeline) {
       startBackupMediaRecorder(stream);
     }
   }
@@ -1742,6 +1671,9 @@ export function createVoiceCaptureController({
     totalEnqueuedSegments = 0;
     sessionTranscript = "";
     lastAsrError = "";
+    lastSentBytes = 0;
+    lastSentExt = "";
+    lastSentChannel = "";
     sessionPeakRms = 0;
     sessionPeakAmp = 0;
     activeSpeakingMsTotal = 0;
@@ -1793,8 +1725,7 @@ export function createVoiceCaptureController({
       return;
     }
 
-    await startAudioPipeline(stream, myToken);
-    if (myToken !== activeSessionToken) return;
+    startAudioPipeline(stream, myToken);
 
     recordStartedAt = Date.now();
     lastTickAt = recordStartedAt;
@@ -1847,6 +1778,10 @@ export function createVoiceCaptureController({
       return;
     }
 
+    const diagFrames = pcmFrameCount;
+    const diagPeakPct = Math.round(sessionPeakAmp * 1000) / 10;
+    const diagPipe = usingPcmPipeline ? "pcm" : (backupRecorder ? "rec" : "none");
+
     let flushedAny = false;
     if (usingPcmPipeline) {
       flushedAny = flushPcmSegment({ force: true });
@@ -1869,6 +1804,9 @@ export function createVoiceCaptureController({
     const finalText = sessionTranscript.trim();
     const hadAnySegments = totalEnqueuedSegments > 0;
     const errMsg = lastAsrError;
+    const diagSentKb = Math.max(1, Math.round(lastSentBytes / 1024));
+    const diagSentExt = lastSentExt || "wav";
+    const diagChannel = lastSentChannel || "asr";
     resetAllState({ abortAsr: false, closeCenter: true });
 
     if (finalText) {
@@ -1876,9 +1814,9 @@ export function createVoiceCaptureController({
     } else if (errMsg) {
       showToast(errMsg);
     } else if (!hadAnySegments) {
-      showToast("未录到清晰声音，请靠近麦克风重试");
+      showToast(`未录到声音（帧:${diagFrames} 峰:${diagPeakPct}% ${diagPipe}）`);
     } else {
-      showToast("未识别到清晰语音内容，请再试一次");
+      showToast(`识别为空（已发${diagSentKb}KB ${diagSentExt} 峰:${diagPeakPct}% ${diagChannel}）`);
     }
   }
 

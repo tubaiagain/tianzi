@@ -1,7 +1,7 @@
 {
-  "webVersion": "2027.01.01.6",
-  "webUpdatedAt": "2027-01-01 03:45",
-  "webNotes": "语音识别支持自由切换阿里云百炼（Qwen3-ASR-Flash）、火山引擎豆包极速版与硅基流动（云端与本机直连均支持），支持各预设密钥独立保存与自定义常用词/热词纠偏。",
+  "webVersion": "2027.01.01.7",
+  "webUpdatedAt": "2027-01-01 03:50",
+  "webNotes": "修复安卓 WebView 下并行 MediaRecorder 与 Blob AudioWorklet 抢占麦克风流导致静音无字的问题，改为独占 WebAudio + 静音保活 + 850ms 独占降级，恢复按住停顿实时出字并补齐失败诊断提示。",
   "androidVersionCode": 2,
   "androidVersionName": "1.1",
   "androidApkUrl": "https://2633310.xyz/downloads/tianzi-latest.apk",

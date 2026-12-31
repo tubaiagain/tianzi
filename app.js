@@ -42,10 +42,10 @@ import {
   getVoicePresetProfile,
   VOICE_ASR_PRESETS,
   VOICE_CLOUD_PROVIDERS
-} from "./voice-capture.js?v=voice-live-7";
+} from "./voice-capture.js?v=voice-live-8";
 
-const APP_WEB_VERSION = "2027.01.01.6";
-const APP_WEB_UPDATED_AT = "2027-01-01 03:45";
+const APP_WEB_VERSION = "2027.01.01.7";
+const APP_WEB_UPDATED_AT = "2027-01-01 03:50";
 const DEFAULT_VIEW_KEY = "tianzi.default-view.v1";
 const NAV_ORDER_KEY = "tianzi.nav-order.v1";
 const MOBILE_BOTTOM_NAV_KEY = "tianzi.mobile-bottom-nav.v2";
