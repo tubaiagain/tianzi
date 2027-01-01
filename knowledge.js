@@ -4,7 +4,8 @@
  * 并保持 entry.content 同步为纯文本摘要，以兼容全局搜索、总览卡片与旧版记录。
  */
 
-import { createSaveScheduler, omitPasswords, hasLegacyPassword } from "./record-integrity.js?v=integrity-1";
+import { bindPasswordRow, unlockAccount, sealPassword, editPassword, readPassword } from "./account-secrets.js?v=1";
+import { createSaveScheduler, omitPasswords, hasLegacyPassword, backupPasswordCards } from "./record-integrity.js?v=backup-choice-1";
 import {
   ICON_THEME_COLORS,
   KB_COVERS,
@@ -27,7 +28,7 @@ import {
   createWebLinkInfoCard,
   renderCardBlockMarkup,
   openCardEditorPopover
-} from "./kb-cards.js?v=voice-asr-1";
+} from "./kb-cards.js?v=account-privacy-1";
 import {
   ATOM_THEMES,
   ATOM_THEME_KEYS,
@@ -47,6 +48,7 @@ import {
   renderAtomBlockMarkup
 } from "./kb-atoms.js?v=kb-atoms-2";
 import {
+  previewMode,
   extractPastedLinkData,
   extractDomain,
   deriveSiteNameFromDomain,
@@ -62,7 +64,7 @@ import {
   showLinkQuickBar,
   refreshLinkFloatingUi,
   bindLinkHoverScope
-} from "./link-rich.js?v=voice-asr-1";
+} from "./link-rich.js?v=preview-smart-1";
 
 const KB_SIDEBAR_WIDTH_KEY = "tianzi.kb-sidebar-width.v1";
 const KB_SIDEBAR_COLLAPSED_KEY = "tianzi.kb-sidebar-collapsed.v1";
@@ -987,6 +989,14 @@ function isKnowledgeDocEntry(entry) {
   return entry?.kind === "knowledge" && !isKnowledgeGroupEntry(entry) && !isKnowledgeBaseEntry(entry);
 }
 
+function hasEncryptedCard(block) {
+  return Boolean(block?.passwordBox || block?.columns?.some(card => card?.passwordBox));
+}
+
+function omitCopiedSecrets(key, value) {
+  return key === "passwordBox" ? undefined : omitPasswords(key, value);
+}
+
 function isKnowledgeTrashed(entry) {
   return Boolean(entry?.data?.trashedAt || entry?.data?.deletedAt != null);
 }
@@ -1598,8 +1608,9 @@ function savePage(entry, { immediate = false } = {}) {
   if (idx >= 0 && list[idx] !== entry) list[idx] = entry;
   kbCtx.markPendingSync?.(entry.id);
   touchParentKnowledgeBase(entry, nowIso);
-  kbCtx.persistLocal();
+  const stored = kbCtx.persistLocal();
   scheduleKnowledgeSave(entry.id, immediate);
+  return stored;
 }
 
 export function getActiveKbId() {
@@ -2848,7 +2859,7 @@ function findEnclosingHeadingIdx(blocks, idx) {
 
 function cloneBlockDeep(block) {
   if (isAtomBlockType(block?.type)) return cloneAtomBlockDeep(block);
-  const copy = JSON.parse(JSON.stringify(block || {}, omitPasswords));
+  const copy = JSON.parse(JSON.stringify(block || {}, omitCopiedSecrets));
   normalizeToggle(copy);
   copy.id = crypto.randomUUID();
   if (copy.type === "cardRow" && Array.isArray(copy.columns)) {
@@ -2926,7 +2937,7 @@ function serializeBlockFragment(block, innerHtmlOverride = null) {
 }
 
 function serializeBlocksClipboardPayload(blocksSlice = []) {
-  const json = JSON.stringify(blocksSlice, omitPasswords);
+  const json = JSON.stringify(blocksSlice, omitCopiedSecrets);
   const html = `<div data-kb-clipboard="1" data-kb-blocks="${esc(json)}">${blocksSlice.map((b) => serializeBlockFragment(b, b.type === "toggle" ? b.html || "" : b.html || esc(b.text || ""))).join("")}</div>`;
   const text = blocksToMarkdown(blocksSlice);
   return { html, text, json };
@@ -4622,13 +4633,21 @@ function openBlockActionMenu(blockId, anchorEl) {
             if (!targetPage) return;
             pushUndoSnapshot(page);
             if (hasLegacyPassword(blocks.slice(start, end + 1))) {
-              kbCtx.showToast("请先迁出并清除旧密码，再跨页移动");
+              kbCtx.showToast("请先加密旧密码，再跨页移动");
+              return;
+            }
+            // 移动时保留账号卡 ID，密文与该 ID 绑定；普通复制仍不携带凭据。
+            const targetBlocks = ensureKnowledgeBlocks(targetPage);
+            const targetIds = new Set(targetBlocks.flatMap(b => [b.id, ...(b.columns || []).map(c => c.id)]));
+            const containsSecret = blocks.slice(start, end + 1).some(hasEncryptedCard);
+            if (containsSecret && blocks.slice(start, end + 1).some(b =>
+              targetIds.has(b.id) || b.columns?.some(c => targetIds.has(c.id)))) {
+              kbCtx.showToast("目标页面有相同卡片，未移动密码");
               return;
             }
             const moved = blocks.splice(start, count);
             if (!blocks.length) blocks.push(createBlock("paragraph"));
-            const targetBlocks = ensureKnowledgeBlocks(targetPage);
-            targetBlocks.push(...moved.map(cloneBlockDeep));
+            targetBlocks.push(...moved.map(b => hasEncryptedCard(b) ? b : cloneBlockDeep(b)));
             savePage(page, { immediate: true });
             savePage(targetPage, { immediate: true });
             rerenderBlocksOnly(page);
@@ -6012,9 +6031,9 @@ export function bindKnowledgeWorkspace() {
       if (!page) return;
       const blocks = ensureKnowledgeBlocks(page);
 
-      if (hasLegacyPassword(blocks)) {
+      if (hasLegacyPassword(blocks) || blocks.some(hasEncryptedCard)) {
         event.preventDefault();
-        kbCtx.showToast("本页含旧密码，请先迁出并清除再剪切");
+        kbCtx.showToast("为防止密码丢失，请使用块菜单移动账号卡");
         return;
       }
       if (sel && !sel.isCollapsed && hasRange) {
@@ -6139,6 +6158,7 @@ export function bindKnowledgeWorkspace() {
         savePage(page, { immediate: true });
         const insertedEl = el.querySelector(`[data-link-id="${CSS.escape(linkData.id)}"]`);
         if (insertedEl) {
+          if (previewMode() === "smart" && needsLinkTitleHydration(linkData)) hydrateKbLinkMetadata(page, linkData);
           showLinkQuickBar({
             linkEl: insertedEl,
             linkId: linkData.id,
@@ -6932,17 +6952,10 @@ export function bindKnowledgeWorkspace() {
               });
             } else if (act === "export") {
               closeBaseMenu();
-              const scope = await kbCtx.prepareExport();
-              if (!scope) return;
-              const allDocs = knowledgePages({ includeBases: true }).filter((p) => p.id === kb.id || getRootKbId(p.id) === kb.id);
-              const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), kbId: kb.id, title: kb.title, scope, pages: allDocs }, omitPasswords, 2)], { type: "application/json" });
-              const url = URL.createObjectURL(blob);
-              const a = document.createElement("a");
-              a.href = url;
-              a.download = `${(kb.title || "knowledge-base").replace(/[\\/:*?"<>|]/g, "_")}-backup.json`;
-              a.click();
-              URL.revokeObjectURL(url);
-              kbCtx.showToast(`已导出 ${allDocs.length} 篇（${scope === "cache" ? "仅本机缓存，" : ""}不含账号卡密码）`);
+              await kbCtx.exportBackupFile({
+                kb,
+                getPages: () => knowledgePages({ includeBases: true }).filter((p) => p.id === kb.id || getRootKbId(p.id) === kb.id)
+              });
             } else if (act === "delete") {
               const docCount = countKbDescendants(kb.id);
               menu.innerHTML = `<div class="kb-menu-label">确认删除「${esc(kb.title || "知识库")}」${docCount ? `（含 ${docCount} 篇文档）` : ""}？</div>
@@ -8111,7 +8124,7 @@ function findKbBlockWithLink(page, linkId) {
 function hydrateKbLinkMetadata(page, seedLink) {
   if (!page || !seedLink?.url) return;
   fetchLinkMetadata(seedLink.url, kbCtx.showConfirmDialog).then((meta) => {
-    if (!meta) return;
+    if (!meta || page !== findPage(page.id) || isKnowledgeTrashed(page)) return;
     const blocks = ensureKnowledgeBlocks(page);
     let updated = false;
     let liveAnchor = null;
@@ -8123,7 +8136,7 @@ function hydrateKbLinkMetadata(page, seedLink) {
       const aEl = div.querySelector(`[data-link-id="${CSS.escape(seedLink.id)}"]`);
       if (aEl) {
         const cur = readLinkDataFromElement(aEl);
-        if (cur) {
+        if (cur && cur.url === seedLink.url) {
           const shouldUpdateTitle = Boolean(
             meta.siteTitle && (!cur.siteTitle || meta.hasPageTitle || needsLinkTitleHydration(cur))
           );
@@ -8151,7 +8164,11 @@ function hydrateKbLinkMetadata(page, seedLink) {
       for (let i = 0; i < blocks.length; i += 1) {
         const b = blocks[i];
         const checkCard = (card) => {
-          if (card?.webLink?.id !== seedLink.id) return false;
+          if (card?.webLink?.id !== seedLink.id || card.webLink.url !== seedLink.url) return false;
+          // 元数据返回前用户可能已经编辑了卡片，不覆盖手写内容。
+          if (card.title !== (card.webLink.siteTitle || deriveSiteNameFromDomain(card.webLink.url))
+            || card.summary !== (card.webLink.description || "")
+            || card.coverUrl !== (card.webLink.coverImage || "")) return false;
           const shouldUpdateTitle = Boolean(
             meta.siteTitle && (!card.webLink.siteTitle || meta.hasPageTitle || needsLinkTitleHydration(card.webLink))
           );
@@ -8920,6 +8937,10 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
         OverlayStore.closePopover("action");
         pushUndoSnapshot(page);
         const nextStyle = item.dataset.kbCsPick;
+        if (nextStyle !== "account" && (loc.card.passwordBox || loc.card.password)) {
+          kbCtx.showToast("含密码的账号卡不能直接转为其他样式");
+          return;
+        }
         if (nextStyle === "info") {
           if (!loc.card.titleHtml && loc.card.title) loc.card.titleHtml = esc(loc.card.title);
           if (!loc.card.bodyHtml && loc.card.summary) loc.card.bodyHtml = esc(loc.card.summary);
@@ -9021,6 +9042,71 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
       return false;
     }
   };
+  const passwordCards = () => [...backupPasswordCards(kbCtx.getEntries())];
+  const keyExample = () => passwordCards().find(card => card.passwordBox);
+  root.querySelectorAll("[data-secret-row]").forEach(row => {
+    const id = row.closest("[data-kb-card-id]")?.dataset.kbCardId;
+    const card = findCardLocation(id, row)?.card;
+    if (!card) return;
+    bindPasswordRow(row, card, async action => {
+      try {
+        if (action === "unlock") { await unlockAccount(card); return; }
+        if (action === "copy") {
+          const ok = await copySingleLine(await readPassword(card));
+          kbCtx.showToast(ok ? "密码已复制，请留意剪贴板历史" : "复制失败，请检查剪贴板权限");
+          return;
+        }
+        const previous = card.passwordBox;
+        const box = await editPassword(card, keyExample());
+        if (!box) return;
+        if (!row.isConnected || findPage(page.id) !== page || findCardLocation(id, row)?.card !== card || previous !== card.passwordBox) {
+          kbCtx.showToast("页面已变化，请重新编辑密码");
+          return;
+        }
+        card.passwordBox = box;
+        kbState.undoStacks.delete(page.id);
+        const stored = savePage(page, { immediate: true });
+        rerenderBlocksOnly(page);
+        if (stored) kbCtx.showToast("密码已加密保存到本机");
+      } catch (err) { kbCtx.showToast(err.message || "未能保存密码"); }
+    });
+  });
+  root.querySelectorAll("[data-encrypt-legacy]").forEach(btn => btn.addEventListener("click", async e => {
+    e.stopPropagation();
+    const pages = knowledgePages().map(doc => ({
+      doc, cards: [...backupPasswordCards([doc])].filter(card => card.password && !card.passwordBox)
+    })).filter(item => item.cards.length);
+    if (!pages.length) return;
+    const ok = await kbCtx.showConfirmDialog({
+      title: "原地加密旧密码？",
+      desc: `将加密当前全部知识库中 ${pages.length} 篇未删除文档的旧密码，清空这些页面的撤销记录并尝试同步。历史快照、旧备份和其他设备上的明文不会自动清除。`,
+      confirmText: "继续加密"
+    });
+    if (!ok) return;
+    try {
+      const salt = await unlockAccount(keyExample());
+      if (!salt) return;
+      const changes = [];
+      for (const { doc, cards } of pages) {
+        for (const card of cards) {
+          const value = card.password;
+          changes.push({ doc, card, value, box: await sealPassword(card, value, salt) });
+        }
+      }
+      if (changes.some(({doc,card,value}) => doc !== findPage(doc.id) || card.password !== value || !backupPasswordCards([doc]).has(card))) {
+        kbCtx.showToast("文档已变化，请重新加密");
+        return;
+      }
+      for (const {card, box} of changes) { card.passwordBox = box; delete card.password; }
+      let saved = true;
+      for (const {doc} of pages) {
+        kbState.undoStacks.delete(doc.id);
+        if (!savePage(doc, { immediate: true })) saved = false;
+      }
+      kbCtx.render();
+      if (saved) kbCtx.showToast(`已加密 ${changes.length} 张账号卡，请检查同步状态`);
+    } catch (err) { kbCtx.showToast(err.message || "未能加密，原卡保留"); }
+  }));
   root.querySelectorAll("[data-kb-clear-legacy]").forEach((btn) => btn.addEventListener("click", async (e) => {
     e.stopPropagation();
     const id = btn.dataset.kbClearLegacy;

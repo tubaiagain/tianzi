@@ -50,9 +50,27 @@ export function createSaveScheduler(delay = 550) {
   };
 }
 
-// 旧账号卡的密码只允许用户手动迁出。备份、复制及粘贴不能传播这个字段。
+// 上传、剪贴板和默认备份始终过滤密码。仅用户明确选择的单次备份可例外。
 export function omitPasswords(key, value) {
   return key === "password" ? undefined : value;
+}
+
+// 仅识别当前未删除的账号卡，用于原地加密和限定备份范围。
+export function backupPasswordCards(records) {
+  const cards = new Set();
+  function collect(card) {
+    if (card?.cardStyle === "account" && (card.passwordBox || (typeof card.password === "string" && card.password))) {
+      cards.add(card);
+    }
+  }
+  for (const entry of records) {
+    if (entry.kind !== "knowledge" || entry.data?.trashedAt || entry.data?.deletedAt != null || !Array.isArray(entry.data?.blocks)) continue;
+    for (const block of entry.data.blocks) {
+      if (block?.type === "card") collect(block);
+      if (block?.type === "cardRow" && Array.isArray(block.columns)) block.columns.forEach(collect);
+    }
+  }
+  return cards;
 }
 
 export function hasLegacyPassword(value) {

@@ -1,7 +1,7 @@
 {
-  "webVersion": "2027.01.01.10",
-  "webUpdatedAt": "2027-01-01 13:05",
-  "webNotes": "新增火山引擎「豆包流式 2.0（逐字实时）」云端语音通道：同一 transcribe 云函数与同一豆包 API Key 同时支持真·逐字实时 WebSocket 流式上屏与录音文件 2.0 极速版自动兜底，支持暂停/继续与超长听写自动续连。",
+  "webVersion": "2027.01.01.11",
+  "webUpdatedAt": "2027-01-01 13:10",
+  "webNotes": "恢复账号卡密码的加密保存、解锁直显、编辑与复制，旧卡可原地加密。全局及单库备份可选包含明文密码。小记和知识库支持智能获取网页预览、始终询问或关闭。",
   "androidVersionCode": 2,
   "androidVersionName": "1.1",
   "androidApkUrl": "https://2633310.xyz/downloads/tianzi-latest.apk",

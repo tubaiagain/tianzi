@@ -13,7 +13,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./styles.css?v=autofill-fix-1" />
+    <link rel="stylesheet" href="./styles.css?v=account-privacy-1" />
   </head>
   <body>
     <div class="app-shell">
@@ -469,7 +469,7 @@
             <div class="app-sheet-row is-static">
               <div class="app-sheet-row-main">
                 <strong>版本与更新</strong>
-                <small id="settings-version-info">当前网页版本：2027.01.01.10 · 更新时间：2027-01-01 13:05</small>
+                <small id="settings-version-info">当前网页版本：2027.01.01.11 · 更新时间：2027-01-01 13:10</small>
               </div>
               <button type="button" class="app-sheet-pill-btn" id="check-update-button">检查更新</button>
             </div>
@@ -505,6 +505,12 @@
             </select>
           </section>
 
+          <section class="app-sheet-card">
+            <button type="button" class="app-sheet-row" id="settings-preview" aria-haspopup="dialog">
+              <span class="app-sheet-row-main"><strong>网页预览</strong><small>小记与知识库 · 联网时由 Iframely 获取</small></span>
+              <span class="app-sheet-row-right"><span class="app-sheet-row-val" id="settings-preview-label">智能获取</span><span class="app-sheet-chev" aria-hidden="true">›</span></span>
+            </button>
+          </section>
           <div class="app-sheet-group-label">语音识别（长按 ＋ 录入）</div>
           <section class="app-sheet-card settings-voice-card">
             <div class="app-sheet-seg-wrap">
@@ -742,6 +748,22 @@
         <div class="kb-picker-popover" id="kb-create-icon-popover" hidden></div>
       </div>
       <div id="overlay-confirm-root" class="overlay-layer overlay-layer-confirm">
+    <div class="modal-backdrop is-confirm-layer app-unified-confirm-backdrop" id="account-secret-modal" hidden>
+      <section class="modal app-unified-confirm-card" role="dialog" aria-modal="true" aria-labelledby="account-secret-title" aria-describedby="account-secret-desc">
+        <header class="modal-header">
+          <h2 id="account-secret-title">解锁账号卡</h2>
+          <button type="button" class="app-sheet-close" data-close="account-secret-modal" aria-label="关闭">×</button>
+        </header>
+        <p class="note-action-desc" id="account-secret-desc"></p>
+        <label class="field"><input id="account-secret-input" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" /></label>
+        <label class="field" hidden><input id="account-secret-repeat" type="password" placeholder="再输入一次解锁口令" aria-label="确认口令" autocomplete="new-password" /></label>
+        <div role="status" aria-live="polite"></div>
+        <div class="modal-actions app-sheet-btn-pair">
+          <button type="button" class="button quiet" data-close="account-secret-modal">取消</button>
+          <button type="button" class="button primary" data-secret-save>解锁</button>
+        </div>
+      </section>
+    </div>
     <div class="modal-backdrop is-confirm-layer app-unified-confirm-backdrop" id="note-action-modal" hidden>
       <section class="modal note-action-modal app-unified-confirm-card" role="dialog" aria-modal="true" aria-labelledby="note-action-title">
         <header class="modal-header"><div><span class="eyebrow" id="note-action-eyebrow" hidden>小记操作</span><h2 id="note-action-title">确认操作</h2></div><button type="button" class="app-sheet-close" data-close="note-action-modal" aria-label="关闭">×</button></header>
@@ -777,6 +799,9 @@
           <button type="button" class="app-sheet-close" data-close="app-confirm-modal" aria-label="关闭">×</button>
         </header>
         <p class="note-action-desc" id="app-confirm-desc"></p>
+        <div class="note-action-check-row" id="app-confirm-option" hidden>
+          <label class="note-action-check"><input type="checkbox" id="app-confirm-checkbox" autocomplete="off" disabled /><span id="app-confirm-option-label"></span></label>
+        </div>
         <div class="app-confirm-tags" id="app-confirm-tags" hidden></div>
         <div class="modal-actions app-sheet-btn-pair">
           <button type="button" class="button quiet" id="app-confirm-cancel" data-close="app-confirm-modal">取消</button>
@@ -789,6 +814,6 @@
     <div class="toast" id="toast" role="status"></div>
       </div>
     </div>
-    <script type="module" src="./app.js?v=doubao-stream-1"></script>
+    <script type="module" src="./app.js?v=backup-choice-1"></script>
   </body>
 </html>

@@ -1,7 +1,7 @@
 // 知识库卡片式布局组件库：【信息卡 · 封面卡 · 导航卡 · 音频卡 · 账号卡】
 
 import { renderPageIconHtml, compressFileToCoverImage } from "./kb-pickers.js?v=knowledge-notion-46";
-import { extractDomain, deriveSiteNameFromDomain, safeMediaUrl } from "./link-rich.js?v=voice-asr-1";
+import { extractDomain, deriveSiteNameFromDomain, safeMediaUrl } from "./link-rich.js?v=preview-smart-1";
 import { OverlayStore } from "./overlay-store.js?v=voice-asr-1";
 
 export const CARD_STYLES = [
@@ -273,13 +273,22 @@ function renderSingleCardMarkup(card, ctx = {}) {
           </div>
         </div>
         ${card.password ? `<div class="kb-account-row">
-          <span class="kb-account-label">旧密码</span>
-          <span class="kb-account-value">请转存，含旧密码的页面暂停上传</span>
+          <span class="kb-account-label">密码</span>
+          <span class="kb-account-value">待加密，暂缓上传</span>
           <div class="kb-account-actions">
+            <button type="button" class="kb-account-copy-btn" data-encrypt-legacy>加密保留</button>
             <button type="button" class="kb-account-copy-btn" data-kb-account-copy="password" data-kb-account-label="旧密码" data-kb-card-id="${esc(card.id)}">复制迁出</button>
             ${isReadMode ? "" : `<button type="button" class="kb-account-del-btn" data-kb-clear-legacy="${esc(card.id)}">清除</button>`}
           </div>
-        </div>` : ""}
+        </div>` : `<div class="kb-account-row" data-secret-row data-readonly="${isReadMode}">
+          <span class="kb-account-label">密码</span>
+          <textarea readonly rows="1" class="kb-account-value is-secret" data-secret-value aria-label="账号卡密码" autocomplete="off" spellcheck="false"></textarea>
+          <div class="kb-account-actions">
+            <button type="button" class="kb-account-copy-btn" data-secret-action hidden>解锁</button>
+            <button type="button" class="kb-account-copy-btn" data-secret-copy hidden>复制</button>
+            <button type="button" class="kb-account-copy-btn" data-secret-lock hidden>锁定</button>
+          </div>
+        </div>`}
         ${card.hideSummary ? "" : `<div class="kb-account-row">
           <span class="kb-account-label">简介</span>
           <div class="kb-card-editable kb-account-value" contenteditable="${isReadMode ? "false" : "true"}" data-kb-card-editable="${esc(card.id)}" data-field="summary" data-placeholder="点击输入简介">${esc(summaryVal)}</div>

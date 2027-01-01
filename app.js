@@ -1,4 +1,5 @@
-import { readCompleteEntries, hasLegacyPassword, omitPasswords } from "./record-integrity.js?v=integrity-1";
+import { readCompleteEntries, hasLegacyPassword, omitPasswords, backupPasswordCards } from "./record-integrity.js?v=backup-choice-1";
+import { unlockForBackup, lockAccounts } from "./account-secrets.js?v=1";
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from "./config.js";
 import { OverlayStore } from "./overlay-store.js?v=voice-asr-1";
 import {
@@ -18,8 +19,9 @@ import {
   migrateKnowledgeEntries,
   openCreateKnowledgeBaseModal,
   getKnowledgeRootId
-} from "./knowledge.js?v=autofill-fix-1";
+} from "./knowledge.js?v=backup-choice-1";
 import {
+  previewMode, PREVIEW_MODES, setPreviewMode,
   extractPastedLinkData,
   needsLinkTitleHydration,
   normalizeDisplayMode,
@@ -34,7 +36,7 @@ import {
   closeLinkFloatingUi,
   bindLinkHoverScope,
   bindGlobalBrokenImageGuard
-} from "./link-rich.js?v=voice-asr-1";
+} from "./link-rich.js?v=preview-smart-1";
 import {
   createVoiceCaptureController,
   readVoiceAsrConfig,
@@ -44,8 +46,8 @@ import {
   VOICE_CLOUD_PROVIDERS
 } from "./voice-capture.js?v=doubao-stream-1";
 
-const APP_WEB_VERSION = "2027.01.01.10";
-const APP_WEB_UPDATED_AT = "2027-01-01 13:05";
+const APP_WEB_VERSION = "2027.01.01.11";
+const APP_WEB_UPDATED_AT = "2027-01-01 13:10";
 const DEFAULT_VIEW_KEY = "tianzi.default-view.v1";
 const NAV_ORDER_KEY = "tianzi.nav-order.v1";
 const MOBILE_BOTTOM_NAV_KEY = "tianzi.mobile-bottom-nav.v2";
@@ -629,6 +631,7 @@ function hydrateNoteLinkMetadata(linkId, url, { editor = null, onChange = null }
   fetchLinkMetadata(url, showConfirmDialog).then((meta) => {
     if (!meta) return;
     const mergeMeta = (cur) => {
+      if (cur.url !== url) return cur;
       const shouldUpdateTitle = Boolean(
         meta.siteTitle && (!cur.siteTitle || meta.hasPageTitle || needsLinkTitleHydration(cur))
       );
@@ -972,6 +975,9 @@ function bindNoteRichEditor(editor, toolbar, { onChange, onSubmitShortcut } = {}
       updateToolbarState();
       onChange?.();
       if (inserted) {
+        if (previewMode() === "smart" && needsLinkTitleHydration(linkData)) {
+          hydrateNoteLinkMetadata(linkData.id, linkData.url, { editor, onChange });
+        }
         showLinkQuickBar({
           linkEl: inserted,
           linkId: linkData.id,
@@ -6315,12 +6321,18 @@ function settleAppConfirm(result) {
   OverlayStore.popModal("app-confirm-modal", result ? "confirm" : "cancel", { skipOnClose: true });
   if (resolve) resolve(Boolean(result));
 }
-function showConfirmDialog({ title = "确认继续吗？", desc = "", tags = [], confirmText = "确定", cancelText = "取消", danger = false } = {}) {
+function showConfirmDialog({ title = "确认继续吗？", desc = "", tags = [], confirmText = "确定", cancelText = "取消", danger = false, option = null } = {}) {
   if (pendingAppConfirmResolve) settleAppConfirm(false);
   const modal = document.getElementById("app-confirm-modal");
   if (!modal) return Promise.resolve(false);
   document.querySelector("#app-confirm-title").textContent = title;
   document.querySelector("#app-confirm-desc").textContent = desc;
+  const optionRow = modal.querySelector("#app-confirm-option");
+  const checkbox = modal.querySelector("#app-confirm-checkbox");
+  optionRow.hidden = !option;
+  checkbox.disabled = !option;
+  checkbox.checked = false;
+  modal.querySelector("#app-confirm-option-label").textContent = option?.label || "";
   const tagsEl = document.querySelector("#app-confirm-tags");
   if (tagsEl) {
     if (tags.length) {
@@ -6339,7 +6351,15 @@ function showConfirmDialog({ title = "确认继续吗？", desc = "", tags = [],
   }
   if (cancelBtn) cancelBtn.textContent = cancelText;
   showModal("app-confirm-modal");
-  return new Promise((resolve) => { pendingAppConfirmResolve = resolve; });
+  return new Promise((resolve) => {
+    pendingAppConfirmResolve = (accepted) => {
+      if (option) option.checked = accepted && checkbox.checked;
+      checkbox.checked = false;
+      checkbox.disabled = true;
+      optionRow.hidden = true;
+      resolve(accepted);
+    };
+  });
 }
 document.querySelector("#app-confirm-ok")?.addEventListener("click", () => settleAppConfirm(true));
 
@@ -6566,9 +6586,9 @@ async function saveRemote(entry) {
   if (!current || current.updatedAt !== updatedAt || readPendingDeleteIds().includes(id)) return false;
   markPendingSync(id);
   if (entry.kind === "knowledge" && hasLegacyPassword(entry.data?.blocks)) {
-    if (!heldForPasswords.has(id)) showToast("请迁出并清除本页旧密码，修改暂留本机");
+    if (!heldForPasswords.has(id)) showToast("请先加密本页旧密码，修改暂留本机");
     heldForPasswords.add(id);
-    setSyncLabel("等待迁出旧密码", "error");
+    setSyncLabel("等待加密旧密码", "error");
     return false;
   }
   heldForPasswords.delete(id);
@@ -9784,26 +9804,68 @@ async function prepareExport() {
   if (session && !storageFailures.size && await syncCloudEntries({ silent: true, includeTags: true })) {
     return "synced-view";
   }
-  const ok = await showConfirmDialog({
-    title: "无法核实完整备份",
-    desc: "仍可导出本机现有记录，但可能缺少其他设备的内容。备份不含账号卡旧密码。",
-    confirmText: "仅导出本机缓存"
-  });
-  return ok ? "cache" : null;
+  return "cache";
 }
-async function exportBackupFile() {
+
+async function exportBackupFile({ kb, getPages } = {}) {
+  const owner = session?.user?.id;
   const scope = await prepareExport();
-  if (!scope) return;
-  const preCloudEntries = JSON.parse(localStorage.getItem(PRE_CLOUD_KEY) || "[]");
-  const backup = { exportedAt: new Date().toISOString(), scope, entries, noteTags, preCloudEntries };
-  const blob = new Blob([JSON.stringify(backup, omitPasswords, 2)], { type: "application/json" });
+  if (session?.user?.id !== owner) return;
+  const exportedAt = new Date().toISOString();
+  const records = kb ? getPages() : entries;
+  const cards = backupPasswordCards(records);
+  const option = cards.size ? { label: `本次包含账号卡密码（${cards.size} 张卡，明文）`, checked: false } : null;
+  const cacheOnly = scope === "cache";
+  if (cacheOnly || option) {
+    const ok = await showConfirmDialog({
+      title: cacheOnly ? "无法核实完整备份" : kb ? "导出此知识库" : "导出 JSON 备份",
+      desc: [
+        cacheOnly && "仅导出本机现有记录，可能缺少其他设备的内容。",
+        option && "默认不含密码。勾选后，拿到文件的人可直接读取密码，请妥善保管。",
+        option && !kb && "回收站和登录前快照中的账号卡密码仍会排除。"
+      ].filter(Boolean).join(""),
+      confirmText: cacheOnly ? "仅导出本机缓存" : "导出备份",
+      option
+    });
+    if (!ok || session?.user?.id !== owner) return;
+  }
+  let values = null;
+  if (option?.checked) {
+    try {
+      values = await unlockForBackup(cards);
+    } catch {
+      showToast("无法解锁全部账号卡，已取消导出，请检查口令或密文");
+      return;
+    }
+    if (!values || session?.user?.id !== owner) return;
+  }
+  const backup = kb
+    ? { exportedAt, kbId: kb.id, title: kb.title, scope, pages: records }
+    : { exportedAt, scope, entries: records, noteTags, preCloudEntries: JSON.parse(localStorage.getItem(PRE_CLOUD_KEY) || "[]") };
+  // 用实际卡片对象限定范围，同 ID 的历史快照也不能带出密码。
+  const includePasswords = option?.checked === true;
+  const exportedCards = new WeakSet();
+  const json = JSON.stringify(backup, function (key, value) {
+    if (key === "passwordBox") return undefined;
+    if (values?.has(value)) {
+      const copy = { ...value, password: values.get(value) };
+      exportedCards.add(copy);
+      return copy;
+    }
+    if (key === "password" && exportedCards.has(this)) return value;
+    return omitPasswords(key, value);
+  }, 2);
+  const blob = new Blob([json], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = `shipage-${scope === "cache" ? "cache" : "backup"}-${backup.exportedAt.slice(0, 10)}.json`;
+  const name = kb
+    ? `${(kb.title || "knowledge-base").replace(/[\\/:*?"<>|]/g, "_")}-backup`
+    : `shipage-${cacheOnly ? "cache" : "backup"}-${exportedAt.slice(0, 10)}`;
+  link.download = `${name}${includePasswords ? "-含明文密码" : ""}.json`;
   link.click();
   URL.revokeObjectURL(url);
-  showToast(`已导出${scope === "cache" ? "本机缓存" : "备份"}，不含账号卡密码`);
+  showToast(`已导出${cacheOnly ? "本机缓存" : kb ? "知识库备份" : "备份"}，${includePasswords ? "含明文密码，请妥善保管" : "不含账号卡密码"}`);
 }
 document.querySelector("#export-button").addEventListener("click", exportBackupFile);
 
@@ -9845,7 +9907,7 @@ async function connectCloud() {
     const { data } = await cloud.auth.getSession();
     if (data.session) await activateSession(data.session);
     else await recoverInterruptedNoteDrafts();
-    cloud.auth.onAuthStateChange((_event, newSession) => { if (newSession) activateSession(newSession); else { session = null; authUi(); } });
+    cloud.auth.onAuthStateChange((_event, newSession) => { if (newSession) activateSession(newSession); else { lockAccounts(); session = null; authUi(); } });
   } catch (error) {
     showToast(`云端连接初始化失败：${error.message}`);
     await recoverInterruptedNoteDrafts();
@@ -9999,6 +10061,7 @@ async function handleAppResume(force = false) {
 }
 async function activateSession(newSession) {
   const alreadyActive = session?.user?.id === newSession?.user?.id;
+  if (!alreadyActive) lockAccounts();
   session = newSession;
   authUi();
   if (alreadyActive) {
@@ -10048,7 +10111,7 @@ document.querySelector("#signout-button").addEventListener("click", async () => 
   flushKnowledgeSaves();
   if (pendingRecordCount() || storageFailures.size) {
     const leave = await showConfirmDialog({
-      title: "仍有未同步内容", desc: "退出会清除本机缓存，未上传的修改可能丢失。建议先迁出旧密码并完成同步或导出备份。",
+      title: "仍有未同步内容", desc: "退出会清除本机缓存，未上传的修改可能丢失。建议先加密旧密码并完成同步，或导出包含密码的备份。",
       confirmText: "仍然退出", danger: true
     });
     if (!leave) return;
@@ -10062,6 +10125,7 @@ document.querySelector("#signout-button").addEventListener("click", async () => 
   heldForPasswords.clear();
   storageFailures.clear();
   localStorage.removeItem(PENDING_DELETE_KEY);
+  lockAccounts();
   session = null; entries = []; noteTagsPendingRemoteSync = false; noteTagsMutationSeq += 1; inlineNoteDraft = ""; inlineNoteTags = []; activeModalNoteState = null; todoListScope = "all"; pendingStoredTodoListScope = ""; todoView = "all"; todoTagFilterId = ""; pendingStoredTodoTagFilterId = ""; localStorage.removeItem(STORAGE_KEY); localStorage.removeItem(NOTE_DRAFT_KEY); localStorage.removeItem(NOTE_PENDING_SYNC_KEY); localStorage.removeItem(TODO_LIST_SCOPE_KEY); localStorage.removeItem(TODO_VIEW_KEY); localStorage.removeItem(TODO_TAG_FILTER_KEY); localStorage.setItem(MODE_KEY, "local"); render(); authUi(); closeModal("auth-modal"); showToast("已退出云端账号"); });
 document.querySelector("#password-change-button").addEventListener("click", () => { document.querySelector("#password-form").reset(); document.querySelector("#password-error").textContent = ""; showModal("password-modal"); });
 document.querySelector("#forgot-password").addEventListener("click", async () => {
@@ -10211,7 +10275,22 @@ function syncSettingsVoiceUi() {
   }
 }
 
+function updatePreviewLabel() {
+  document.querySelector("#settings-preview-label").textContent = PREVIEW_MODES.find(item => item.value === previewMode()).label;
+}
+document.querySelector("#settings-preview")?.addEventListener("click", () => {
+  openSelectSheet({
+    title: "网页预览",
+    subtitle: "仅在本机生效。获取预览会把网址发送给 Iframely，图片可能从外站加载。无法识别所有私密链接。",
+    value: previewMode(), options: PREVIEW_MODES,
+    onSelect(mode) {
+      if (!setPreviewMode(mode)) showToast("预览设置保存失败，请检查本机存储");
+      updatePreviewLabel();
+    }
+  });
+});
 function openSettingsModal() {
+  updatePreviewLabel();
   const androidInfo = getAndroidBridgeInfo();
   const versionInfoEl = document.querySelector("#settings-version-info");
   versionInfoEl.textContent = androidInfo?.versionName
@@ -10492,7 +10571,7 @@ setKnowledgeContext({
     const globalSearchInput = document.querySelector("#global-search");
     if (globalSearchInput) globalSearchInput.value = "";
   },
-  prepareExport,
+  exportBackupFile,
   showConfirmDialog,
   persistLocal,
   saveRemote,

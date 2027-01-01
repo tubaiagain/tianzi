@@ -1,4 +1,4 @@
-// 共享网页链接。粘贴只处理本地数据，联网获取标题需要单次明确授权。
+// 小记与知识库共用本机预览偏好与缓存。
 import { OverlayStore } from "./overlay-store.js?v=voice-asr-1";
 
 export const LINK_DISPLAY_MODES = ["url", "title", "custom", "card"];
@@ -432,21 +432,70 @@ export function canRequestPreview(url) {
   } catch { return false; }
 }
 
+export const PREVIEW_MODES = [
+  { value: "smart", label: "智能获取", desc: "粘贴可识别的公开文章或视频时自动补全，疑似私密链接只在本机显示。" },
+  { value: "ask", label: "始终询问", desc: "切换网页名称或卡片时，联网获取前先确认。" },
+  { value: "off", label: "关闭", desc: "仅用已有信息，不再请求新的网页预览。" }
+];
+const PREVIEW_KEY = "tianzi.link-preview.v1";
+const pendingPreviews = new Map();
+export function previewMode() {
+  try {
+    const saved = localStorage.getItem(PREVIEW_KEY);
+    return saved === null ? "smart" : PREVIEW_MODES.find(item => item.value === saved)?.value || "off";
+  } catch { return "off"; }
+}
+export function setPreviewMode(mode) {
+  if (!PREVIEW_MODES.some(item => item.value === mode)) return false;
+  try { localStorage.setItem(PREVIEW_KEY, mode); return true; } catch { return false; }
+}
+
+// 无法可靠识别的地址留在本机；不把带查询参数或片段的原链接转发给预览服务。
+export function isSmartPreviewUrl(url) {
+  if (!canRequestPreview(url)) return false;
+  try {
+    const u = new URL(url);
+    const host = u.hostname.toLowerCase().replace(/^www\./, "");
+    const path = decodeURIComponent(u.pathname);
+    if (/(^|\.)(local|lan|corp|devbox|intranet|private|vpn|admin|internal|staging|mail|drive|docs\.google|pan|share|login|accounts?|auth|notion|feishu|figma|dropbox|onedrive|localhost)(\.|$)/i.test(host)) return false;
+    if (/[\\%?#@=;:]/.test(path) || /(?:^|\/)(?:s|d|u|share(?:d)?|private|download|drive|folders?|login|signin|account|profile|admin|auth|reset|token|verify|secret|invite|oauth|callback|preview|edit|draft|access)(?:\/|[_.-]|$)/i.test(path)) return false;
+    if (path === "/") return true;
+    if (host === "bilibili.com" || host === "m.bilibili.com") return /^\/(?:video\/(?:BV[\da-z]+|av\d+)|read\/cv\d+)\/?$/i.test(path);
+    if (host === "zhihu.com" || host === "zhuanlan.zhihu.com") return /^\/(?:p\/\d+|question\/\d+(?:\/answer\/\d+)?)\/?$/.test(path);
+    if (host.endsWith(".wikipedia.org")) return path.startsWith("/wiki/");
+    if (host === "developer.mozilla.org") return /^\/[\w-]+\/docs\//.test(path);
+    if (/[\da-z]{22,}|[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/i.test(path)) return false;
+    return /^\/(?:articles?|posts?|blog|news|wiki|stories|learn|read|tutorials?|guide|journal|20\d\d\/\d\d)\/[^/]/i.test(path);
+  } catch { return false; }
+}
+
 export async function fetchLinkMetadata(url, confirmPreview) {
   const normalized = normalizeHttpUrl(url);
   if (!canRequestPreview(normalized)) return null;
   const cached = getCachedLinkMetadata(normalized);
   if (cached) return cached;
-  if (typeof confirmPreview !== "function") return null;
-  const allowed = await confirmPreview({
-    title: "联网获取这个网页的预览？",
-    desc: `仅在确认它是公开链接时继续。完整地址将发送给 Iframely，预览图片可能从外站加载。取消会保留本地链接。\n${normalized}`,
-    confirmText: "仅此次允许", cancelText: "仅本地显示"
-  });
-  if (!allowed) return null;
+  const mode = previewMode();
+  if (mode === "off" || (mode === "smart" && !isSmartPreviewUrl(normalized))) return null;
+  if (mode === "ask") {
+    if (typeof confirmPreview !== "function") return null;
+    const allowed = await confirmPreview({
+      title: "联网获取这个网页的预览？",
+      desc: `仅在确认它是公开链接时继续。完整地址将发送给 Iframely，预览图片可能从外站加载。取消会保留本地链接。\n${normalized}`,
+      confirmText: "仅此次允许", cancelText: "仅本地显示"
+    });
+    if (!allowed || previewMode() !== mode) return null;
+  }
+  if (!pendingPreviews.has(normalized)) {
+    const request = loadPreview(normalized, mode).finally(() => pendingPreviews.delete(normalized));
+    pendingPreviews.set(normalized, request);
+  }
+  return pendingPreviews.get(normalized);
+}
+
+async function loadPreview(normalized, mode) {
   const result = await fetchJsonWithTimeout(`https://open.iframe.ly/api/iframely?url=${encodeURIComponent(normalized)}&origin=d`);
   const title = String(result?.meta?.title || "").trim().slice(0, 200);
-  if (!title || result.error) return null;
+  if (!title || result.error || previewMode() !== mode) return null;
   const media = (links) => {
     const url = safeMediaUrl(links?.[0]?.href);
     return url.startsWith("https://") ? url : "";
@@ -456,6 +505,7 @@ export async function fetchLinkMetadata(url, confirmPreview) {
   ]);
   const meta = { siteTitle: title, hasPageTitle: true, favicon, coverImage,
     description: String(result.meta.description || "").slice(0, 500) };
+  if (previewMode() !== mode) return null;
   memMetaCache.set(normalized, meta);
   writePersistentMetaCache(normalized, meta);
   return meta;

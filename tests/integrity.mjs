@@ -107,11 +107,34 @@ try {
   assert.equal(await page.locator('[data-field="password"],[data-kb-secret-val]').count(),0);
   assert.ok(!await page.evaluate(secret=>document.body.innerHTML.includes(secret),demo));
   assert.ok(!await page.evaluate(secret=>kbCheck.serializeBlocksClipboardPayload(check.entries.find(x=>x.id==="c").data.blocks).html.includes(secret),demo));
-  const download=page.waitForEvent("download");
-  await page.evaluate(()=>check.exportBackupFile());
-  const backup=await readFile(await (await download).path(),"utf8");
+  async function beginBackup() {
+    await page.evaluate(()=>{ void check.exportBackupFile(); });
+    await page.locator("#app-confirm-checkbox").waitFor({state:"visible"});
+    assert.equal(await page.isChecked("#app-confirm-checkbox"),false);
+  }
+  async function finishBackup(include=false) {
+    if(include) await page.check("#app-confirm-checkbox");
+    const downloaded=page.waitForEvent("download");
+    await page.click("#app-confirm-ok");
+    const item=await downloaded;
+    assert.equal(item.suggestedFilename().includes("含明文密码"),include);
+    return readFile(await item.path(),"utf8");
+  }
+  await beginBackup();
+  const backup=await finishBackup();
   assert.ok(!backup.includes(demo));
   assert.equal(JSON.parse(backup).entries.length,4);
+  await beginBackup();
+  const withOld=JSON.parse(await finishBackup(true));
+  assert.equal(withOld.entries.find(e=>e.id==="c").data.blocks[0].password,demo);
+  assert.ok(!JSON.stringify(withOld.preCloudEntries).includes(demo));
+  await beginBackup();
+  await page.check("#app-confirm-checkbox");
+  await page.keyboard.press("Escape");
+  await page.locator("#app-confirm-modal").waitFor({state:"hidden"});
+  await beginBackup();
+  await page.click("#app-confirm-cancel");
+  await page.evaluate(()=>localStorage.setItem("tianzi.link-preview.v1","ask"));
   const privacy=await page.evaluate(async()=>{
     let prompted=0;
     for (const url of ["https://example.org/?t=a","http://localhost/","https://127.0.0.1/","https://example.org/#hidden","https://example.org/private"]) {
@@ -121,6 +144,172 @@ try {
   });
   assert.equal(privacy,1);
   assert.ok(!network.some(s=>s.includes("iframe.ly")));
+  await page.evaluate(()=>localStorage.removeItem("tianzi.link-preview.v1"));
+  const previewCalls=[];
+  await page.route("https://open.iframe.ly/**",async route=>{
+    previewCalls.push(new URL(route.request().url()).searchParams.get("url"));
+    await route.fulfill({json:{meta:{title:"公开文章标题",description:"示例介绍"}}});
+  });
+  const smart=await page.evaluate(async()=>{
+    const link=await import("./link-rich.js?v=preview-smart-1");
+    let prompts=0;
+    const run=url=>check.fetchLinkMetadata(url,()=>{prompts++;return false;});
+    for(const url of ["https://example.org/share/demo","https://example.org/private","http://example.org/",
+      "https://example.org/blog/post?token=test","https://example.org/blog/%73hare/secret","https://192.168.1.1/",
+      "https://example.org/reset/demo","https://docs.google.com/document/d/abc","https://example.org/blog/demo#private"]) await run(url);
+    const url="https://example.org/article/synthetic";
+    const results=await Promise.all([run(url),run(url)]);
+    await run(url);
+    link.setPreviewMode("off");
+    await run("https://example.org/article/another");
+    link.setPreviewMode("smart");
+    return [prompts,results.map(r=>r?.siteTitle)];
+  });
+  assert.deepEqual(smart,[0,["公开文章标题","公开文章标题"]]);
+  assert.deepEqual(previewCalls,["https://example.org/article/synthetic"]);
+  console.log("PASS preview privacy rules, smart requests, shared cache and opt-out");
+
+  const phrase="only a synthetic test phrase", changed="synthetic-edited-密码<&>";
+  async function submitSecret(value, setup=false) {
+    await page.fill("#account-secret-input",value);
+    if(setup) await page.fill("#account-secret-repeat",value);
+    await page.click("[data-secret-save]");
+  }
+  async function expectValue(value) {
+    await page.waitForFunction(v=>document.querySelector("[data-secret-value]")?.value===v,value);
+  }
+  await page.click("[data-encrypt-legacy]");
+  await page.click("#app-confirm-ok");
+  await submitSecret(phrase,true);
+  await expectValue(demo);
+  const firstBox=await page.evaluate(()=>check.entries.find(x=>x.id==="c").data.blocks[0].passwordBox);
+  assert.ok(firstBox.iv&&firstBox.data&&!JSON.stringify(firstBox).includes(demo));
+  await page.click("[data-secret-action]");
+  assert.equal(await page.inputValue("#account-secret-input"),demo);
+  await submitSecret(changed);
+  await expectValue(changed);
+  await page.evaluate(()=>Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async v=>{window.testCopy=v;}}}));
+  await page.click("[data-secret-copy]");
+  assert.equal(await page.evaluate(()=>window.testCopy),changed);
+  const protectedStorage=await page.evaluate(async()=>{
+    const item=check.entries.find(e=>e.id==="c");
+    const clip=kbCheck.serializeBlocksClipboardPayload(item.data.blocks).html;
+    let uploaded;
+    check.attach({from:()=>({upsert:async row=>{uploaded=row;return {};}})});
+    await check.saveRemote(item);
+    check.attach(null);
+    return [localStorage.getItem("shipage.entries.v1"),clip,JSON.stringify(uploaded),item.data.blocks[0].passwordBox.iv];
+  });
+  assert.notEqual(protectedStorage[3],firstBox.iv);
+  assert.ok(!protectedStorage.join("").includes(changed));
+  assert.ok(!protectedStorage[0].includes(demo));
+  assert.ok(!protectedStorage[1].includes("passwordBox"));
+  assert.ok(protectedStorage[2].includes("passwordBox"));
+  await page.click("[data-secret-lock]");
+  await expectValue("");
+  await page.click("[data-secret-action]");
+  await submitSecret("a different test phrase");
+  await page.waitForFunction(()=>document.getElementById("toast").textContent.includes("口令不正确"));
+  await expectValue("");
+  await beginBackup();
+  const noSecrets=await finishBackup();
+  assert.ok(!noSecrets.includes("passwordBox")&&!noSecrets.includes(changed));
+  await beginBackup();
+  const explicit=finishBackup(true);
+  await submitSecret(phrase);
+  const unmasked=JSON.parse(await explicit);
+  assert.equal(unmasked.entries.find(e=>e.id==="c").data.blocks[0].password,changed);
+  assert.ok(!JSON.stringify(unmasked).includes(demo));
+  await expectValue(changed);
+  await page.reload();
+  await page.evaluate(()=>check.openKnowledgePage("c"));
+  await expectValue("");
+  await page.click("[data-secret-action]");
+  await submitSecret(phrase);
+  await expectValue(changed);
+  console.log("PASS encrypted in-place migration, editing, clipboard, lock, reload, sync and explicit export");
+  await page.click("[data-kb-back-home]");
+  async function singleBackup(include) {
+    await page.locator('[data-kb-base-id="base"]').first().hover();
+    await page.locator('[data-kb-base-menu="base"]').first().click();
+    await page.click('[data-kb-bm="export"]');
+    await page.locator("#app-confirm-checkbox").waitFor();
+    assert.equal(await page.isChecked("#app-confirm-checkbox"),false);
+    return finishBackup(include);
+  }
+  const single=JSON.parse(await singleBackup(true));
+  assert.equal(single.pages.find(x=>x.id==="c").data.blocks[0].password,changed);
+  assert.ok(!single.preCloudEntries);
+  assert.ok(!(await singleBackup(false)).includes(changed));
+  await page.evaluate(()=>check.setView("notes"));
+  await page.click("#settings-button");
+  await page.click("#settings-preview");
+  await page.locator("#app-select-sheet-options [data-app-select-idx='2']").click();
+  await page.waitForFunction(()=>document.getElementById("settings-preview-label").textContent==="关闭");
+  await page.click("#settings-preview");
+  await page.locator("#app-select-sheet-options [data-app-select-idx='0']").click();
+  await page.waitForFunction(()=>document.getElementById("settings-preview-label").textContent==="智能获取");
+  await page.keyboard.press("Escape");
+  async function pasteTest(selector,url){
+    const el=page.locator(selector).first();
+    await el.focus();
+    await el.evaluate((target,href)=>{
+      const data=new DataTransfer(); data.setData("text/plain",href);
+      target.dispatchEvent(new ClipboardEvent("paste",{clipboardData:data,bubbles:true,cancelable:true}));
+    },url);
+    await page.waitForFunction(selector=>document.querySelector(selector)?.querySelector("a")?.dataset.siteTitle==="公开文章标题",selector);
+    assert.ok(!await page.isVisible("#app-confirm-modal"));
+  }
+  await pasteTest("#inline-note-content","https://www.bilibili.com/video/BV12345678/");
+  await page.evaluate(()=>{check.setView("knowledge");check.openKnowledgePage("b")});
+  await pasteTest('[data-kb-editable="toggle-b"]',"https://zhuanlan.zhihu.com/p/123456");
+  assert.equal(previewCalls.length,3);
+  console.log("PASS single KB export, settings, pasted links in notes and knowledge");
+
+  // 在移动视口按新增、保存、重开、解锁顺序验证空白账号卡，不使用真实账号。
+  await page.evaluate(()=>{
+    const page=check.entries.find(e=>e.id==="c");
+    page.data.blocks.push({id:"new-card",type:"card",cardStyle:"account",title:"新卡测试",account:"demo2"});
+    check.persistLocal();
+  });
+  await page.setViewportSize({width:390,height:844});
+  await page.evaluate(()=>check.openKnowledgePage("c",{enterEditMode:true}));
+  const fresh=page.locator('[data-kb-card-id="new-card"] [data-secret-row]').first();
+  const longSecret="test-only-".repeat(6)+"新密码";
+  await fresh.locator("[data-secret-action]").click();
+  await submitSecret(longSecret);
+  await page.waitForFunction(v=>document.querySelector('[data-kb-card-id="new-card"] [data-secret-value]')?.value===v,longSecret);
+  assert.equal(await fresh.locator("[data-secret-value]").evaluate(el=>el.scrollHeight<=el.clientHeight+1),true);
+  assert.equal(await page.evaluate(v=>localStorage.getItem("shipage.entries.v1").includes(v),longSecret),false);
+  await fresh.locator("[data-secret-lock]").click();
+  await expectValue("");
+  await fresh.locator("[data-secret-action]").click();
+  await submitSecret(phrase);
+  await expectValue(changed);
+  assert.equal(await fresh.locator("[data-secret-value]").inputValue(),longSecret);
+  await page.setViewportSize({width:1360,height:850});
+  console.log("PASS new account card, mobile layout, lock and unlock multiple cards");
+  await page.evaluate(()=>check.openKnowledgePage("c",{enterEditMode:true}));
+  await page.locator('[data-kb-block="new-card"]').first().hover();
+  await page.locator('[data-kb-block-menu="new-card"]').first().click();
+  await page.click('[data-kb-bact="move-page"]');
+  await page.click('[data-kb-bmove="a"]');
+  await page.evaluate(()=>check.openKnowledgePage("a",{enterEditMode:true}));
+  await expectValue(longSecret);
+  const rejected=await page.evaluate(async()=>{
+    const {readPassword}=await import("./account-secrets.js?v=1");
+    const card=check.entries.find(e=>e.id==="a").data.blocks.find(c=>c.id==="new-card");
+    const altered={...card,passwordBox:{...card.passwordBox,data:card.passwordBox.data.slice(4)}};
+    return Promise.all([altered,{...card,id:"another"}].map(c=>readPassword(c).then(()=>false,()=>true)));
+  });
+  assert.deepEqual(rejected,[true,true]);
+  console.log("PASS cross-page move, modified ciphertext and ID rejected");
+  await page.evaluate(seed=>{
+    localStorage.setItem("shipage.entries.v1",JSON.stringify(seed));
+    localStorage.setItem("shipage.mode.v1","local");
+  },seed);
+  await page.reload();
+  await page.evaluate(()=>check.openKnowledgePage("c"));
   await page.locator("[data-kb-clear-legacy]").first().click();
   await page.locator("#app-confirm-cancel").click();
   assert.equal(await page.locator("[data-kb-clear-legacy]").count(),1);
