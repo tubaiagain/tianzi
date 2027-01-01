@@ -130,7 +130,7 @@
             </div>
             <div class="field full note-tags-field" id="note-tags-field" hidden><span>标签 <small>可多选；不选时自动归为随笔</small></span><div class="note-tag-picker" id="note-tag-picker"></div></div>
           </div>
-          <div class="modal-actions"><button type="button" class="button quiet delete-entry" id="delete-entry" hidden>删除</button><button type="button" class="button quiet" id="note-history-button" hidden>查看历史版本</button><button type="button" class="button quiet" id="note-to-todo-button" hidden>转为待办</button><button type="button" class="button quiet" id="note-to-knowledge-button" hidden>转为知识库</button><span class="modal-action-spacer"></span><span class="note-autosave-hint" id="note-autosave-hint" hidden>退出自动保存</span><button type="button" class="button quiet" id="entry-cancel-button" data-close="entry-modal">取消</button><button type="submit" class="button primary" id="entry-submit-button">保存记录 <span>↗</span></button></div>
+          <div class="modal-actions"><button type="button" class="button quiet delete-entry" id="delete-entry" hidden>删除</button><button type="button" class="button quiet" id="note-history-button" hidden>查看历史版本</button><button type="button" class="button quiet" id="note-to-todo-button" hidden>转为待办</button><button type="button" class="button quiet" id="note-to-knowledge-button" hidden>关联知识库</button><span class="modal-action-spacer"></span><span class="note-autosave-hint" id="note-autosave-hint" hidden>退出自动保存</span><button type="button" class="button quiet" id="entry-cancel-button" data-close="entry-modal">取消</button><button type="submit" class="button primary" id="entry-submit-button">保存记录 <span>↗</span></button></div>
         </form>
       </section>
     </div>
@@ -420,6 +420,26 @@
         <div class="note-trash-preview-actions">
           <button type="button" class="note-trash-batch-btn is-secondary" id="note-source-preview-copy-btn">复制原文</button>
           <button type="button" class="note-trash-batch-btn is-primary" id="note-source-preview-jump-btn">跳转到小记 ↗</button>
+        </div>
+      </section>
+    </div>
+    <div class="modal-backdrop app-sheet-backdrop note-kb-link-backdrop" id="note-kb-link-modal" hidden>
+      <section class="modal app-sheet note-kb-link-sheet" role="dialog" aria-modal="true" aria-labelledby="note-kb-link-title">
+        <div class="app-sheet-handle" aria-hidden="true"><span></span></div>
+        <header class="app-sheet-head">
+          <div class="app-sheet-title-wrap">
+            <h2 id="note-kb-link-title">关联知识库</h2>
+          </div>
+          <button type="button" class="app-sheet-close" data-close="note-kb-link-modal" aria-label="关闭">×</button>
+        </header>
+        <div class="app-sheet-body note-kb-link-body">
+          <div class="note-kb-link-attached" id="note-kb-link-attached" hidden></div>
+          <div class="note-kb-link-search-wrap">
+            <svg class="note-kb-link-search-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input type="text" class="note-kb-link-search-input" id="note-kb-link-search" autocomplete="off" maxlength="120" placeholder="搜索文档或输入新标题" aria-label="搜索文档或输入新标题" />
+            <button type="button" class="note-kb-link-search-clear" id="note-kb-link-search-clear" hidden aria-label="清空搜索">×</button>
+          </div>
+          <div class="note-kb-link-content" id="note-kb-link-content"></div>
         </div>
       </section>
     </div>

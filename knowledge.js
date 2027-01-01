@@ -192,6 +192,7 @@ const kbState = {
   collapsedNodes: new Set(),
   favoritesOpen: true,
   backlinksOpen: false,
+  linkedNotesOpen: true,
   tagsOpen: false,
   sidebarCollapsed: localStorage.getItem(KB_SIDEBAR_COLLAPSED_KEY) === "true",
   sidebarWidth: Math.min(420, Math.max(200, Number(localStorage.getItem(KB_SIDEBAR_WIDTH_KEY) || 250))),
@@ -3441,6 +3442,7 @@ function renderEditor(page, pane, totalPanes = 1) {
   const widthClass = page.data?.fullWidth ? "is-full-width" : "";
   const hasCover = Boolean(page.data?.cover && (KB_COVERS[page.data.cover] || /^(https?:\/\/|data:image\/)/i.test(page.data.cover)));
   const backlinks = getBacklinks(page.id);
+  const linkedNotes = kbCtx.getLinkedNotesForKnowledgeDoc ? kbCtx.getLinkedNotesForKnowledgeDoc(page.id) : [];
   const tags = page.tags || [];
   const isUnfiledDoc = isKnowledgeDocEntry(page) && !getRootKbId(page.id);
   const fromNoteId = page.data?.fromNoteId || "";
@@ -3494,6 +3496,20 @@ function renderEditor(page, pane, totalPanes = 1) {
         </div>
 
         <div class="kb-canvas-tail" data-kb-append-end title="点击在末尾继续书写"></div>
+
+        ${linkedNotes.length ? `<section class="kb-linked-notes">
+          <button type="button" class="kb-backlinks-toggle kb-linked-notes-toggle" data-kb-toggle-linked-notes>${kbState.linkedNotesOpen ? "▾" : "▸"} 关联小记（${linkedNotes.length}）</button>
+          ${kbState.linkedNotesOpen ? `<div class="kb-linked-notes-list">${linkedNotes.map((item) => `<article class="kb-linked-note-card">
+            <div class="kb-linked-note-head">
+              <span class="kb-linked-note-meta">${esc(item.timeLabel)}${item.tags.length ? ` · ${esc(item.tags.join(" · "))}` : ""}</span>
+              <div class="kb-linked-note-actions">
+                <button type="button" class="kb-linked-note-btn" data-kb-view-linked-note="${esc(item.id)}">查看</button>
+                ${!item.isOriginNote ? `<button type="button" class="kb-linked-note-btn is-insert" data-kb-insert-linked-note="${esc(item.id)}">＋ 插入正文</button>` : ""}
+              </div>
+            </div>
+            <p class="kb-linked-note-preview">${esc(item.preview)}</p>
+          </article>`).join("")}</div>` : ""}
+        </section>` : ""}
 
         ${backlinks.length ? `<section class="kb-backlinks">
           <button type="button" class="kb-backlinks-toggle" data-kb-toggle-backlinks>${kbState.backlinksOpen ? "▾" : "▸"} 反向链接（${backlinks.length}）</button>
@@ -7506,7 +7522,7 @@ export function bindKnowledgeWorkspace() {
     if (kbState.readMode && scrollerEl) {
       const enterEditFromReadMode = (target) => {
         if (!kbState.readMode) return;
-        if (target?.closest?.("button, a, select, input[type='range'], .kb-audio-play, .kb-backlinks-toggle, [data-kb-todo-toggle], [data-kb-toggle-block], [data-kb-heading-toggle], [data-kb-open], [data-kb-card-open], [data-kb-web-url], [data-kb-card-web-link]")) return;
+        if (target?.closest?.("button, a, select, input[type='range'], .kb-audio-play, .kb-backlinks-toggle, .kb-linked-notes, [data-kb-todo-toggle], [data-kb-toggle-block], [data-kb-heading-toggle], [data-kb-open], [data-kb-card-open], [data-kb-web-url], [data-kb-card-web-link]")) return;
         const paneId = paneEl.dataset.kbPane;
         const hitTitle = Boolean(target?.closest?.(".kb-page-title"));
         const targetBlockId = target?.closest?.("[data-kb-block]")?.dataset?.kbBlock || "";
@@ -7688,6 +7704,60 @@ export function bindKnowledgeWorkspace() {
         openKnowledgePage(btn.dataset.kbOpen, { paneId: paneEl.dataset.kbPane, splitRight: Boolean(ev.metaKey || ev.ctrlKey) });
       }));
     };
+
+    const renderLinkedNotesSection = () => {
+      const section = paneEl.querySelector(".kb-linked-notes");
+      if (!section) return;
+      const linkedNotes = kbCtx.getLinkedNotesForKnowledgeDoc ? kbCtx.getLinkedNotesForKnowledgeDoc(page.id) : [];
+      if (!linkedNotes.length) {
+        section.remove();
+        return;
+      }
+      section.innerHTML = `<button type="button" class="kb-backlinks-toggle kb-linked-notes-toggle" data-kb-toggle-linked-notes>${kbState.linkedNotesOpen ? "▾" : "▸"} 关联小记（${linkedNotes.length}）</button>
+        ${kbState.linkedNotesOpen ? `<div class="kb-linked-notes-list">${linkedNotes.map((item) => `<article class="kb-linked-note-card">
+          <div class="kb-linked-note-head">
+            <span class="kb-linked-note-meta">${esc(item.timeLabel)}${item.tags.length ? ` · ${esc(item.tags.join(" · "))}` : ""}</span>
+            <div class="kb-linked-note-actions">
+              <button type="button" class="kb-linked-note-btn" data-kb-view-linked-note="${esc(item.id)}">查看</button>
+              ${!item.isOriginNote ? `<button type="button" class="kb-linked-note-btn is-insert" data-kb-insert-linked-note="${esc(item.id)}">＋ 插入正文</button>` : ""}
+            </div>
+          </div>
+          <p class="kb-linked-note-preview">${esc(item.preview)}</p>
+        </article>`).join("")}</div>` : ""}`;
+      bindLinkedNotesEvents(section);
+    };
+
+    const bindLinkedNotesEvents = (scopeEl) => {
+      scopeEl?.querySelector("[data-kb-toggle-linked-notes]")?.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        kbState.linkedNotesOpen = !kbState.linkedNotesOpen;
+        renderLinkedNotesSection();
+      });
+      scopeEl?.querySelectorAll("[data-kb-view-linked-note]").forEach((btn) => btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        kbCtx.openNoteSourcePreview?.(btn.dataset.kbViewLinkedNote || "");
+      }));
+      scopeEl?.querySelectorAll("[data-kb-insert-linked-note]").forEach((btn) => btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const noteId = btn.dataset.kbInsertLinkedNote || "";
+        const incoming = kbCtx.noteToKnowledgeBlocks ? kbCtx.noteToKnowledgeBlocks(noteId) : [];
+        if (!incoming.length) {
+          kbCtx.showToast?.("小记内容为空");
+          return;
+        }
+        pushUndoSnapshot(page);
+        const curBlocks = ensureKnowledgeBlocks(page);
+        const nextBlocks = [...curBlocks, ...incoming.map((b) => ({ ...b, id: crypto.randomUUID() }))];
+        page.data = { ...(page.data || {}), blocks: nextBlocks };
+        page.content = blocksToPlainText(nextBlocks);
+        savePage(page, { immediate: true });
+        kbCtx.render();
+        kbCtx.showToast?.("已插入到正文末尾");
+      }));
+    };
+
+    bindLinkedNotesEvents(paneEl.querySelector(".kb-linked-notes"));
 
     paneEl.querySelector("[data-kb-toggle-backlinks]")?.addEventListener("click", (e) => {
       e.preventDefault();
