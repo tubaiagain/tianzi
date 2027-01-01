@@ -27,18 +27,21 @@ Check `git branch --show-current`, `git status --short`, and whether active work
 5. **Commit & push only to `<BRANCH>`**: Outside `快速模式`, explicitly stage intended files + `docs/pending/<branch-slug>.md` (via `git -C "<WT_DIR>"` in Mode B), commit, and `push -u origin <BRANCH>`. Inside `快速模式`, defer handoff/commit/push until `同步`, then push only to `<BRANCH>`.
 6. **Closing reminder**: State `<WT_DIR>`, `<BRANCH>`（未合入 `main`，`https://2633310.xyz/` 暂不受影响）、预览地址 `http://127.0.0.1:<PORT>/`，并提醒验收满意后可直接回复 **`合并上线`**（Mode B）或在主目录对话说 **`合并 <BRANCH>`** 自动加锁上线并清理临时目录。
 
-### 3. Serial Merge & Release SOP (`合并上线` / `合并 <branch>` / `合入 <branch>` / `上线 <branch>`)
+### 3. Serial & Batch Merge SOP (`合并上线` / `合并 <branch>` / `批量合并` / `同步当前所有 worktree`)
 
-Triggered by `合并上线` (Mode B targeting its own `<BRANCH>`/`<slug>`) or `合并/合入/上线 <branch>` in a main-repo conversation (in Mode A separate windows, instruct user to run `合并 <branch>` in `main`). Run strictly in order against `<MainRoot>` on `main`:
+Triggered in a main-repo `main` conversation (in Mode A separate windows, instruct user to run merge in `main`; Mode B also accepts `合并上线` for its own `<BRANCH>`). Run strictly in order against `<MainRoot>` on `main`:
 
-1. **Lock**: Run `.\scripts\wt.ps1 lock -Branch <target>` FIRST. If exit code `2` (another merge active), **STOP**, report lock holder, never bypass. Always run `.\scripts\wt.ps1 unlock` before finishing or aborting.
-2. **Sync `main`**: Verify `<MainRoot>` is on clean `main` (if dirty, unlock and alert user—never clobber), then `git -C "<MainRoot>" fetch origin` and `pull --ff-only origin main`.
-3. **Inspect & merge**: Resolve `<target>` (full name, shorthand, or Mode B's `<BRANCH>`), inspect `git log main..<target> --oneline`, `git diff main...<target> --stat`, and `docs/pending/<branch-slug>.md`, then `git -C "<MainRoot>" merge --no-ff <target>` (resolve conflicts preserving **both** sides' valid changes).
-4. **Archive docs & Bug Postmortem Gate**: Fold `docs/pending/<branch-slug>.md` into `README.md` and `开发者须知/*` (strictly passing the Mandatory Bug Postmortem Gate for any bug fix), then `git -C "<MainRoot>" rm` the pending file.
-5. **Bump `?v=...`** in `index.html` (and ES imports in `app.js`/`knowledge.js` if changed).
-6. **Verify**: Run `node --check` on modified `.js`, `node tests/integrity.mjs` when applicable, and overlay/`z-index` audit if UI/CSS changed.
-7. **Commit & push `main`**: Explicitly stage intended files (never blind `git add .`), commit, and `git -C "<MainRoot>" push origin main`.
-8. **Auto-clean & unlock**: Stop this conversation's preview server for `<WT_DIR>` (if running); if the worktree lives under `.worktrees/` or `../2026-wt/` (created by `wt.ps1`), run `.\scripts\wt.ps1 clean <slug>` (if blocked by open handle, give user the command)—if it is an externally managed IDE/Antigravity Worktree, leave its directory for the IDE UI to manage (do not force-delete); ALWAYS run `.\scripts\wt.ps1 unlock`. Report summary + `https://2633310.xyz/`.
+- **Batch pre-check & selection gate** (for `批量合并` / `同步当前所有 worktree` / `合并所有 worktree`, supporting `快速模式` worktrees that skipped `同步`):
+  1. Scan all non-`main` worktrees (`.\scripts\wt.ps1 list`) with uncommitted edits or commits ahead of `main`.
+  2. Flag anomalies / half-finished signs (`node --check` syntax errors on modified `.js`, broken JSON, conflict markers, tiny/incomplete edits, or shared-file overlap).
+  3. **STOP and ask user to select/confirm** which worktrees to merge (highlighting any flagged anomalies/half-finished candidates) before locking or modifying Git state.
+- **Merge & release steps** (single branch or user-selected batch):
+  1. **Lock & sync `main`**: Run `.\scripts\wt.ps1 lock -Branch <target-or-batch>` FIRST (if exit code `2`, STOP and report lock holder; ALWAYS `unlock` on exit/abort). Verify clean `main` (never clobber dirty files), then `fetch origin` and `pull --ff-only origin main`.
+  2. **Stage & merge**: For each target (shared infra first), if a selected `快速模式` worktree has uncommitted edits, verify no secrets/temp, ensure named branch if detached, explicitly stage intended files, and commit on its branch; then inspect diff + `docs/pending/<branch-slug>.md` (if any) and `git -C "<MainRoot>" merge --no-ff <target>` preserving **both** sides' valid changes.
+  3. **Archive docs & Bug Postmortem Gate (once for entire batch)**: Fold all merged changes/pending handoffs into `README.md` and `开发者须知/*` (never skip Bug Postmortem Gate for bug fixes), and `git -C "<MainRoot>" rm` merged pending files.
+  4. **Bump `?v=...` & version (once)**: Refresh changed `?v=...` in `index.html`/ES imports, `APP_WEB_VERSION`/`APP_WEB_UPDATED_AT`, and `version.json`.
+  5. **Verify (once)**: Run `node --check` on modified `.js`, `version.json` check, `node tests/integrity.mjs` when applicable, and overlay/`z-index` audit if UI/CSS changed.
+  6. **Commit, push, clean & unlock**: Explicitly stage intended files (never `git add .`), commit, and `push origin main`. Stop preview servers; run `.\scripts\wt.ps1 clean <slug>` ONLY for `.worktrees/` or `../2026-wt/` worktrees (leave external IDE/Antigravity Worktrees for IDE UI); ALWAYS run `.\scripts\wt.ps1 unlock`. Report summary + `https://2633310.xyz/`.
 
 ## Documentation, security & Git rules
 
@@ -57,7 +60,7 @@ Triggered by `合并上线` (Mode B targeting its own `<BRANCH>`/`<slug>`) or `�
   1. Implement fast (bump `?v=` on `main` if needed; never bump `?v=` on isolated branches); keep preview server alive.
   2. Defer `README.md`, `开发者须知/*`, `docs/pending/*`, `git commit`, and `git push`.
   3. Reply concisely with modified files + numbered key changes, and **always remind** the user: **当前仍处于快速模式（改动暂未同步文档、未提交/推送）**，随时说 **`同步`** 即可统一归档提交推送并退出。
-- **On `同步`**: Review `git status`/`git diff`; complete deferred docs (`main` → `README.md` + `开发者须知/*` incl. Bug Postmortem Gate; isolated branch → `docs/pending/<branch-slug>.md` without touching shared docs/`?v=`); run checks, explicitly stage, commit, and push (`origin main` or `origin <BRANCH>`); exit rapid mode and confirm preview server status.
+- **On `同步`**: Review `git status`/`git diff`; complete deferred docs (`main` → `README.md` + `开发者须知/*` incl. Bug Postmortem Gate; isolated branch → `docs/pending/<branch-slug>.md` without touching shared docs/`?v=`); run checks, explicitly stage, commit, and push (`origin main` or `origin <BRANCH>`); exit rapid mode and confirm preview server status. (Parallel `快速模式` worktrees may also skip per-worktree `同步` and be consolidated in one pass via `批量合并` / `同步当前所有 worktree` in a `main` conversation.)
 
 ## Mobile scroll & touch guidelines (soft reference)
 
