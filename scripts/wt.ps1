@@ -502,6 +502,15 @@ function Invoke-CleanWorktree {
         exit 1
     }
 
+    $managedInternal = Normalize-WinPath -P (Join-Path $MainRoot ".worktrees")
+    $managedExternal = Normalize-WinPath -P (Get-WorktreeBaseDir -MainRoot $MainRoot -UseExternal)
+    $isScriptManaged = $targetNorm.StartsWith($managedInternal + "\") -or $targetNorm.StartsWith($managedExternal + "\")
+    if (-not $isScriptManaged -and -not $Force) {
+        Write-Host "[提示] 该工作区位于外部托管路径（如 Antigravity 内置 Worktree）：$($matched.Path)" -ForegroundColor Yellow
+        Write-Host "       为避免干扰 IDE / 客户端状态，默认跳过强制删除；请在对应客户端 UI 清理，或确认后加 -Force 强制移除。" -ForegroundColor Yellow
+        return
+    }
+
     $dirty = Get-DirtyStatusLines -RepoPath $matched.Path
     if ($dirty.Count -gt 0 -and -not $Force) {
         Write-Host "[错误] 工作区仍有未提交改动：$($matched.Path)" -ForegroundColor Red

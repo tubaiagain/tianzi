@@ -57,6 +57,7 @@ python -m http.server 8000
 ```
 
 - **单 AI 零开销 + 并行自动隔离**：日常单个 AI 改小需求时，直接在主目录 `main` 改动；当你在主目录提到 `并行 / 隔离`，或当前 `.worktrees/` 中已有其他活跃并行任务、或 `main` 存在其他会话的未提交改动时，AI 会依据 [`AGENTS.md`](./AGENTS.md)（并附 `CLAUDE.md`、`GEMINI.md`、`.cursor/rules/tianzi-agents.mdc`、`.github/copilot-instructions.md` 跨 AI 入口）自动生成本对话独享的 `.worktrees/<slug>` 与 `--no-track` 分支，全部读写和 Git 操作限定在该目录内，暂不改 `README.md` / `开发者须知/*` / `?v=`，仅将变更摘要与 Bug 复盘草稿写入 [`docs/pending/`](./docs/pending/README.md) 下的分支交接单并推至自身远程分支。
+- **原生 Worktree 无缝兼容**：在 Antigravity 新建对话时直接点选内置 **`Worktree`** 选项也会自动命中上述分支隔离规则（若以 detached HEAD 启动会自动切出命名分支），验收后回主目录 `main` 对话一句 **`合并 <分支名>`** 即可走同一套加锁上线流程，且 `wt.ps1 clean` 默认保护外部 IDE 托管的 Worktree 目录不被误删。
 - **加锁串行上线与自动清理**：预览满意后，**直接回该对话一句 `合并上线`**（或在主目录任意对话说 `合并 <分支名>`），AI 会先通过 `.git/tz-merge.lock` 获取原子互斥锁，依次安全合入 `main`、归档文档与 Bug 复盘、统一刷新 `?v=` 版本号、推送发布至 `https://2633310.xyz/`，并自动清理临时隔离目录与释放合并锁。
 
 ### GitHub Pages 正式网站

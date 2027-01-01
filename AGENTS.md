@@ -8,7 +8,7 @@ Multiple AI tools or parallel conversations may edit this repo concurrently. Fol
 
 Check `git branch --show-current`, `git status --short`, and whether active worktrees exist under `.worktrees/` (e.g., `.\scripts\wt.ps1 list`). Choose mode automatically:
 
-- **Mode A (`branch != main`)**: Enter **Isolation Mode** in the current directory.
+- **Mode A (`branch != main` or detached HEAD, including Antigravity's built-in `Worktree` mode)**: Enter **Isolation Mode** in the current directory. If HEAD is detached (`git branch --show-current` is empty), first create a named `--no-track` branch (`git checkout -b feat/<short-slug>`, or `fix/<short-slug>` for bug fixes) before editing/pushing.
 - **Mode B (`branch == main` + any parallel trigger, unless user says `直接改主干` / `不用隔离`)**:
   - Triggers: (1) user mentions `并行` / `隔离` / `隔离改` / `开并行分支` / `多对话` / `不要影响主干`; (2) another active worktree exists under `.worktrees/` and this turn starts a new coding/fix task; (3) `git status --short` on `main` shows unexpected uncommitted edits unrelated to this conversation (do NOT touch `main`'s dirty files; alert the user and auto-isolate).
   - Enter **In-Main Auto-Isolation Mode**:
@@ -38,7 +38,7 @@ Triggered by `合并上线` (Mode B targeting its own `<BRANCH>`/`<slug>`) or `�
 5. **Bump `?v=...`** in `index.html` (and ES imports in `app.js`/`knowledge.js` if changed).
 6. **Verify**: Run `node --check` on modified `.js`, `node tests/integrity.mjs` when applicable, and overlay/`z-index` audit if UI/CSS changed.
 7. **Commit & push `main`**: Explicitly stage intended files (never blind `git add .`), commit, and `git -C "<MainRoot>" push origin main`.
-8. **Auto-clean & unlock**: Stop this conversation's preview server for `<WT_DIR>` (if running), run `.\scripts\wt.ps1 clean <slug>` (if blocked by open handle, give user the command), and ALWAYS run `.\scripts\wt.ps1 unlock`. Report summary + `https://2633310.xyz/`.
+8. **Auto-clean & unlock**: Stop this conversation's preview server for `<WT_DIR>` (if running); if the worktree lives under `.worktrees/` or `../2026-wt/` (created by `wt.ps1`), run `.\scripts\wt.ps1 clean <slug>` (if blocked by open handle, give user the command)—if it is an externally managed IDE/Antigravity Worktree, leave its directory for the IDE UI to manage (do not force-delete); ALWAYS run `.\scripts\wt.ps1 unlock`. Report summary + `https://2633310.xyz/`.
 
 ## Documentation, security & Git rules
 
