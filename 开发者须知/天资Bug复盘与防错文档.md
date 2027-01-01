@@ -40,7 +40,11 @@
   - **非激活分屏防点两次**：`setActivePane()` 严禁全量 `kbCtx.render()` 重建 `.kb-main`，跨库仅局部刷新 `#kb-sidebar`，顶栏按钮显式绑定 `paneId`/`docId`；`kbState.paneScrollTops` 按 `paneId` 保持多屏切换时的滚动位置。
   - **侧栏收起与左边缘抽屉**：`.kb-workspace.is-collapsed` 必须用单列 `grid-template-columns: minmax(0, 1fr)`（脱离流的固定侧栏否则会导致 `.kb-main` 落入 `0px` 列空白）；`.app-edge-hotzone` 设 `top: 38px; width: 7px` 避开顶栏 + `200ms` 延迟，触控/移动端禁用，并绑定全局 `mousemove` / `blur` / `visibilitychange` / 捕获阶段 `click` 防抽屉滞留。
   - **分屏底线与零闪烁大纲**：统一 `KB_MIN_PANE_WIDTH = 300`、`[0.08, 0.92]` 比例域防宽屏回弹；`.kb-toc-card` 悬停与固定态始终 `position: absolute` 纯数值过渡（禁切 `position` 或挂 `@keyframes`），取消固定加 `450ms` 防回弹锁；`.kb-tab` 锁定 `overflow: hidden` 且 `.kb-tab-close { flex-shrink: 0 }` 防长标题挤掉关闭钮。
-  - **移动端阅读模式菜单**：`.kb-page-menu` 打开时独立同步 `.is-mobile-pane`（与 `<380px` `.is-compact-pane` 解耦），确保全手机视口菜单顶置阅读模式开关，且 `@media(max-width:700px)` 保留顶栏 `[📖]` 可见。
+  - **移动端阅读模式与知识库首页菜单**：`.kb-page-menu`（含 `.kb-home-menu`）挂载到顶层 Portal 后严禁依赖祖先容器选择器或 `@container`，必须在打开时由 JS 显式同步 `.is-mobile-pane`（与 `<380px` `.is-compact-pane` 解耦），确保全手机视口在文档页顶置阅读模式开关、在知识库首页展示移动端搜索/标签/新建区块，且 `@media(max-width:700px)` 保留文档页顶栏 `[📖]` 可见。
+  - **【复盘】知识库首页自动收起左树污染文档偏好 & 实时筛选重绘丢焦**：
+    - *现象*：① 若进入知识库首页时直接写 `kbState.sidebarCollapsed = true` 并落盘 `localStorage`，切回普通文档时用户的侧栏展开习惯会被覆盖；② 在知识库首页搜索框打字或切换标签时若调用全量 `kbCtx.render()`，会导致输入框失焦、移动端键盘闪烁。
+    - *根因*：首页临时视觉策略与全局文档侧栏偏好共用同一持久化布尔位；搜索过滤未做目录区局部渲染。
+    - *防错*：引入内存态 `kbState.homeSidebarManualOverride` 与 `isKbSidebarEffectivelyCollapsed()` / `setKbSidebarCollapsedState()`，仅普通文档页读写 `KB_SIDEBAR_COLLAPSED_KEY`，首页↔文档切换时自动重置 `homeSidebarManualOverride = null`；首页搜索/标签过滤走 `syncHomeFilterUi()` 仅局部重绘 `[data-kb-home-directory]` 并跳过 `document.activeElement` 的值回写。
 - **网页链接预览、大厅拖拽与回收站状态机**：
   - 链接粘贴由 `extractPastedLinkData` 识别并按隐私设置（默认智能模式，跳过带参/片段/凭据/IP/本地地址）抓取，失败不写入 `tianzi.link-meta-cache.v2`，`bindGlobalBrokenImageGuard()` 捕获阶段清裂图，卡片异步回填仅替换所属块防抢焦。
   - 大厅拖拽用 Pointer Events（鼠标 `≥5px`、触控 `320ms` 长按），元数据变更走 `saveKnowledgeMetaChanges()` 保留 `data.updatedAt`。
@@ -76,6 +80,10 @@
   - *现象*：① 长小记开启 C4 聚焦后，用固定像素位移自动收起会中断阅读，滚出顶部时顺带折叠正文会导致滚动条跳位；② 移动端单击已有待办打开无键盘抽屉时，旧版 `prepareMobileSheetImeOpen` 默认按弹键盘处理导致白等或无谓入场。
   - *根因*：① 滚动退出未基于视口相交判定且未区分主动收起与被动离开；② `showModal`/`prepareMobileSheetImeOpen` 缺少“是否预期拉起键盘”区分。
   - *防错*：① 视口退出统一按 `cardRect.bottom <= visibleTop || cardRect.top >= visibleBottom` 判定，离开时传 `{ collapseAutoExpanded: false }` 仅恢复 `0px` 高度差的常态顶栏；② 为 `showModal` 与 `prepareMobileSheetImeOpen` 增加 `{ expectKeyboard }` 参数，仅预期弹键盘时才进入实色 `pre-open` / `opening` 动效，无键盘直接进入 `open` 态（后续点输入框仍无缝接管 1:1 软键盘联动）。
+- **【复盘】移动端标签栏伪溢出遮罩与「关联知识库文档」抽屉软键盘遮挡**：
+  - *现象*：① 移动端小记编辑抽屉仅有 1–2 个短标签未溢出时，`.note-tag-scroll-wrap::after` 渐变遮罩与 `16px` 右留白仍然常驻，导致标签与 `[ ＋ 搜/建 ]` 之间出现莫名空隙；② 移动端打开「关联知识库文档」抽屉聚焦搜索框拉起软键盘时，长文档列表会把底部的「＋ 新建文档并关联」顶出视口，且 `<16px` 输入框易触发移动浏览器自动缩放、抽屉在 `tz-ime-open` 下可能被键盘遮挡底部操作；③ 知识库文末「关联小记」元数据拼接全部标签在窄屏易撑破行宽导致按钮换行。
+  - *根因*：① 标签栏外层写死 `flex: 1 1 auto` 与常驻渐变伪元素，未根据实际溢出状态切换；② 新建入口混在 `.note-kb-link-content` 列表尾部，且缺少移动端 `16px` 输入字号与 `html.tz-ime-open` 高度约束；③ 关联小记元数据未限制单行省略与 `flex-wrap: nowrap`。
+  - *防错*：① `.note-tag-scroll-wrap` 改为 `flex: 0 1 auto`，在 `renderNoteTagPillsOnly()` 中通过 `requestAnimationFrame` 实测 `scroller.scrollWidth > scroller.clientWidth + 1` 动态切换 `.has-overflow`，仅真实溢出时展示渐变遮罩与 `16px` 右内边距；② 在 `#note-kb-link-modal` 拆分固定顶部槽 `#note-kb-link-create-slot`（`flex: none`）与独立滚动列表区 `.note-kb-link-content`（`flex: 1; min-height: 0; overflow-y: auto`），移动端输入框锁定 `font-size: 16px` 并补齐 `html.tz-ime-open .note-kb-link-backdrop` 底部避让与 `max-height` 限高；③ 知识库文末 `.kb-linked-note-head` 设 `flex-wrap: nowrap`，元数据 `flex: 1 1 0%` 单行省略且仅显示首标签（完整标签放 `title`），按钮区 `flex: none` 不换行。
 
 ---
 
