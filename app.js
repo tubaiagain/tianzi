@@ -1,4 +1,4 @@
-import { readCompleteEntries, omitPasswords, backupPasswordCards } from "./record-integrity.js?v=plain-clean-1";
+import { readCompleteEntries, omitPasswords, backupPasswordCards } from "./record-integrity.js?v=account-2fa-1";
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from "./config.js";
 import { OverlayStore } from "./overlay-store.js?v=voice-asr-1";
 import {
@@ -18,7 +18,7 @@ import {
   migrateKnowledgeEntries,
   openCreateKnowledgeBaseModal,
   getKnowledgeRootId
-} from "./knowledge.js?v=kb-read-switch-1";
+} from "./knowledge.js?v=account-2fa-1";
 import {
   previewMode, PREVIEW_MODES, setPreviewMode,
   extractPastedLinkData,
@@ -45,8 +45,8 @@ import {
   VOICE_CLOUD_PROVIDERS
 } from "./voice-capture.js?v=voice-a1a-1";
 
-const APP_WEB_VERSION = "2027.01.01.17";
-const APP_WEB_UPDATED_AT = "2027-01-01 18:36";
+const APP_WEB_VERSION = "2027.01.01.18";
+const APP_WEB_UPDATED_AT = "2027-01-01 21:35";
 const DEFAULT_VIEW_KEY = "tianzi.default-view.v1";
 const NAV_ORDER_KEY = "tianzi.nav-order.v1";
 const MOBILE_BOTTOM_NAV_KEY = "tianzi.mobile-bottom-nav.v2";
@@ -10463,15 +10463,15 @@ async function exportBackupFile({ kb, getPages } = {}) {
   const exportedAt = new Date().toISOString();
   const records = kb ? getPages() : entries;
   const cards = backupPasswordCards(records);
-  const option = cards.size ? { label: `本次包含账号卡密码（${cards.size} 张卡，明文）`, checked: false } : null;
+  const option = cards.size ? { label: `本次包含账号卡密码与 2FA 密钥（${cards.size} 张卡，明文）`, checked: false } : null;
   const cacheOnly = scope === "cache";
   if (cacheOnly || option) {
     const ok = await showConfirmDialog({
       title: cacheOnly ? "无法核实完整备份" : kb ? "导出此知识库" : "导出 JSON 备份",
       desc: [
         cacheOnly && "仅导出本机现有记录，可能缺少其他设备的内容。",
-        option && "默认不含密码。勾选后，拿到文件的人可直接读取密码，请妥善保管。",
-        option && !kb && "回收站和登录前快照中的账号卡密码仍会排除。"
+        option && "默认不含密码与 2FA 密钥。勾选后，拿到文件的人可直接读取密码与 2FA 密钥，请妥善保管。",
+        option && !kb && "回收站和登录前快照中的账号卡密码与 2FA 密钥仍会排除。"
       ].filter(Boolean).join(""),
       confirmText: cacheOnly ? "仅导出本机缓存" : "导出备份",
       option
@@ -10482,10 +10482,10 @@ async function exportBackupFile({ kb, getPages } = {}) {
   const backup = kb
     ? { exportedAt, kbId: kb.id, title: kb.title, scope, pages: records }
     : { exportedAt, scope, entries: records, noteTags, preCloudEntries: JSON.parse(localStorage.getItem(PRE_CLOUD_KEY) || "[]") };
-  // 用实际卡片对象限定范围，回收站与登录前快照中的密码仍会被过滤。
+  // 用实际卡片对象限定范围，回收站与登录前快照中的密码与 2FA 密钥仍会被过滤。
   const json = JSON.stringify(backup, function (key, value) {
     if (key === "passwordBox") return undefined;
-    if (includePasswords && key === "password" && cards.has(this)) return value;
+    if (includePasswords && (key === "password" || key === "totpSecret") && cards.has(this)) return value;
     return omitPasswords(key, value);
   }, 2);
   const blob = new Blob([json], { type: "application/json" });

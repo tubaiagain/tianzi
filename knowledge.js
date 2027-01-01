@@ -4,7 +4,7 @@
  * 并保持 entry.content 同步为纯文本摘要，以兼容全局搜索、总览卡片与旧版记录。
  */
 
-import { createSaveScheduler } from "./record-integrity.js?v=plain-clean-1";
+import { createSaveScheduler } from "./record-integrity.js?v=account-2fa-1";
 import {
   ICON_THEME_COLORS,
   KB_COVERS,
@@ -26,8 +26,10 @@ import {
   createCardData,
   createWebLinkInfoCard,
   renderCardBlockMarkup,
+  renderTotpDisplayHtml,
   openCardEditorPopover
-} from "./kb-cards.js?v=plain-clean-1";
+} from "./kb-cards.js?v=account-2fa-1";
+import { generateTotpSync, generateTotp } from "./kb-totp.js?v=account-2fa-1";
 import {
   ATOM_THEMES,
   ATOM_THEME_KEYS,
@@ -105,8 +107,70 @@ const KB_SLASH_COMMANDS = [
   { type: "card:cover", icon: "🖼", label: "封面卡 (CoverCard)", keywords: "card cover fengmian kapian" },
   { type: "card:nav", icon: "🧭", label: "导航卡 (NavGrid)", keywords: "card nav grid daohang kapian" },
   { type: "card:audio", icon: "🎵", label: "音频卡 (AudioCard)", keywords: "card audio yinpin kapian" },
-  { type: "card:account", icon: "🔐", label: "账号卡 (AccountCard)", keywords: "card account password zhanghao mima jianjie kapian 账号 密码 简介" }
+  { type: "card:account", icon: "🔐", label: "账号卡 (AccountCard)", keywords: "card account password 2fa totp zhanghao mima jianjie yanzhengma kapian 账号 密码 简介 验证码" }
 ];
+
+let kbTotpTickerId = 0;
+let kbTotpLastSec = -1;
+
+function readCardTotpRawFromDom(displayEl) {
+  const cardUnit = displayEl?.closest?.(".kb-card-unit");
+  const secretEl = cardUnit?.querySelector?.('[data-kb-card-editable][data-field="totpSecret"]');
+  return (secretEl?.textContent || "").replace(/\u200B/g, "").replace(/\r?\n/g, "").trim();
+}
+
+function updateTotpDisplayElement(displayEl, rawOverride = null, nowMs = Date.now()) {
+  if (!displayEl) return;
+  const raw = rawOverride !== null ? String(rawOverride) : readCardTotpRawFromDom(displayEl);
+  const syncRes = generateTotpSync(raw, nowMs);
+  if (syncRes.status !== "async") {
+    const nextHtml = renderTotpDisplayHtml(syncRes);
+    if (displayEl.innerHTML !== nextHtml) displayEl.innerHTML = nextHtml;
+    return;
+  }
+  const seq = (Number(displayEl._totpSeq) || 0) + 1;
+  displayEl._totpSeq = seq;
+  if (!displayEl.querySelector("[data-kb-totp-code]")) {
+    displayEl.innerHTML = renderTotpDisplayHtml(syncRes);
+  }
+  void generateTotp(raw, nowMs).then((asyncRes) => {
+    if (!displayEl.isConnected || displayEl._totpSeq !== seq) return;
+    const nextHtml = renderTotpDisplayHtml(asyncRes);
+    if (displayEl.innerHTML !== nextHtml) displayEl.innerHTML = nextHtml;
+  });
+}
+
+function refreshAllVisibleTotpDisplays({ force = false } = {}) {
+  const displays = document.querySelectorAll("[data-kb-totp-display]");
+  if (!displays.length) {
+    if (kbTotpTickerId) {
+      window.clearInterval(kbTotpTickerId);
+      kbTotpTickerId = 0;
+    }
+    return;
+  }
+  if (document.hidden && !force) return;
+  const nowMs = Date.now();
+  const sec = Math.floor(nowMs / 1000);
+  if (!force && sec === kbTotpLastSec) return;
+  kbTotpLastSec = sec;
+  displays.forEach((el) => updateTotpDisplayElement(el, null, nowMs));
+}
+
+function ensureTotpTicker() {
+  const displays = document.querySelectorAll("[data-kb-totp-display]");
+  if (!displays.length) {
+    if (kbTotpTickerId) {
+      window.clearInterval(kbTotpTickerId);
+      kbTotpTickerId = 0;
+    }
+    return;
+  }
+  refreshAllVisibleTotpDisplays({ force: true });
+  if (!kbTotpTickerId) {
+    kbTotpTickerId = window.setInterval(() => refreshAllVisibleTotpDisplays(), 500);
+  }
+}
 
 const kbState = {
   activeKbId: null,
@@ -5767,6 +5831,10 @@ export function bindKnowledgeWorkspace() {
           }
           return { html: `<span data-kb-inline="1">${inlineHtml}</span>`, text: plain, isMultiBlock: false };
         }
+        if (isRangeInsideIsolatedEditable(range)) {
+          const selectedText = (range.toString() || "").replace(/\u200B/g, "");
+          return { html: esc(selectedText), text: selectedText, isMultiBlock: false };
+        }
         const fragHtml = serializeBlockFragment(block);
         const plain = blocksToPlainText([block]);
         return { html: `<div data-kb-clipboard="1">${fragHtml}</div>`, text: plain, isMultiBlock: true };
@@ -5925,6 +5993,22 @@ export function bindKnowledgeWorkspace() {
     };
 
     const isNativeTextControl = (node) => Boolean(node?.closest?.("input, textarea, select, [data-kb-code-input], [data-kb-table-cell], [data-kb-toggle-detail]"));
+    const findIsolatedEditable = (node) => (node?.nodeType === 1 ? node : node?.parentElement)?.closest?.("[data-kb-card-editable], [data-kb-atom-field], [data-kb-totp-code]") || null;
+    const isRangeInsideIsolatedEditable = (range) => {
+      if (!range) return false;
+      const startEd = findIsolatedEditable(range.startContainer);
+      const endEd = findIsolatedEditable(range.endContainer);
+      if (startEd && startEd === endEd) return true;
+      const startUnit = (range.startContainer?.nodeType === 1 ? range.startContainer : range.startContainer?.parentElement)?.closest?.(".kb-card-unit, [data-kb-atom-id]");
+      const endUnit = (range.endContainer?.nodeType === 1 ? range.endContainer : range.endContainer?.parentElement)?.closest?.(".kb-card-unit, [data-kb-atom-id]");
+      return Boolean(startUnit && startUnit === endUnit);
+    };
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) refreshAllVisibleTotpDisplays({ force: true });
+    });
+    window.addEventListener("focus", () => {
+      refreshAllVisibleTotpDisplays({ force: true });
+    });
     const rangeIntersectsBlocks = (range, blocksRoot) => {
       if (!range || !blocksRoot) return false;
       if (blocksRoot.contains(range.commonAncestorContainer)) return true;
@@ -5984,6 +6068,11 @@ export function bindKnowledgeWorkspace() {
       const blocksRoot = resolvePaneBlocksRoot(range.commonAncestorContainer);
       if (!blocksRoot || !rangeIntersectsBlocks(range, blocksRoot)) return;
       if (isNativeTextControl(document.activeElement) || isNativeTextControl(range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement)) return;
+      if (findIsolatedEditable(document.activeElement) || isRangeInsideIsolatedEditable(range)) {
+        copyEventHandled = true;
+        kbState.internalClipboard = null;
+        return;
+      }
       const page = getPanePage(blocksRoot.closest("[data-kb-pane]"));
       if (!page) return;
       const payload = serializeKbSelection(range, blocksRoot, ensureKnowledgeBlocks(page));
@@ -6005,7 +6094,7 @@ export function bindKnowledgeWorkspace() {
       const hasRange = Boolean(sel && sel.rangeCount && rangeIntersectsBlocks(sel.getRangeAt(0), blocksRoot));
       if (!activeEditable && !hasRange) return;
       if (isNativeTextControl(document.activeElement)) return;
-      if (document.activeElement?.closest?.("[data-kb-card-editable]")) return;
+      if (findIsolatedEditable(document.activeElement) || (sel && !sel.isCollapsed && sel.rangeCount && isRangeInsideIsolatedEditable(sel.getRangeAt(0)))) return;
       const paneEl = blocksRoot.closest("[data-kb-pane]");
       const page = getPanePage(paneEl);
       if (!page) return;
@@ -6059,6 +6148,7 @@ export function bindKnowledgeWorkspace() {
       const blocksRoot = resolvePaneBlocksRoot(targetNode);
       if (!blocksRoot) return;
       if (isNativeTextControl(targetNode) || isNativeTextControl(document.activeElement)) return;
+      if (findIsolatedEditable(targetNode) || findIsolatedEditable(document.activeElement)) return;
       let el = targetNode?.closest?.(".kb-blocks [data-kb-editable]") || document.activeElement?.closest?.(".kb-blocks [data-kb-editable]");
       const sel0 = window.getSelection();
       const hasCrossSel = Boolean(sel0 && !sel0.isCollapsed && sel0.rangeCount && rangeIntersectsBlocks(sel0.getRangeAt(0), blocksRoot));
@@ -6247,7 +6337,7 @@ export function bindKnowledgeWorkspace() {
 
       // 快捷键 Cmd/Ctrl + A 选中当前知识库页面的全部块文本
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "a") {
-        if (isNativeTextControl(document.activeElement)) return;
+        if (isNativeTextControl(document.activeElement) || findIsolatedEditable(document.activeElement)) return;
         const inWorkspace = Boolean(document.activeElement?.closest?.("#kb-workspace") || document.activeElement === document.body);
         if (!inWorkspace) return;
         const contents = [...blocksRoot.querySelectorAll(".kb-block-content")];
@@ -6269,6 +6359,7 @@ export function bindKnowledgeWorkspace() {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "c") {
         const selInBlocks = Boolean(sel && !sel.isCollapsed && sel.rangeCount && rangeIntersectsBlocks(sel.getRangeAt(0), blocksRoot));
         if (!selInBlocks || isNativeTextControl(document.activeElement)) return;
+        if (findIsolatedEditable(document.activeElement) || isRangeInsideIsolatedEditable(sel.getRangeAt(0))) return;
         copyEventHandled = false;
         const rangeSnapshot = sel.getRangeAt(0).cloneRange();
         setTimeout(() => {
@@ -6289,7 +6380,7 @@ export function bindKnowledgeWorkspace() {
         const selInBlocks = Boolean(sel && sel.rangeCount && rangeIntersectsBlocks(sel.getRangeAt(0), blocksRoot));
         if (!activeEditable && !selInBlocks) return;
         if (isNativeTextControl(document.activeElement)) return;
-        if (document.activeElement?.closest?.("[data-kb-card-editable]")) return;
+        if (findIsolatedEditable(document.activeElement) || (sel && !sel.isCollapsed && sel.rangeCount && isRangeInsideIsolatedEditable(sel.getRangeAt(0)))) return;
         cutEventHandled = false;
         const rangeSnapshot = sel && !sel.isCollapsed && selInBlocks ? sel.getRangeAt(0).cloneRange() : null;
         setTimeout(() => {
@@ -6314,6 +6405,7 @@ export function bindKnowledgeWorkspace() {
       const range = sel.getRangeAt(0);
       if (!rangeIntersectsBlocks(range, blocksRoot)) return;
       if (isNativeTextControl(document.activeElement)) return;
+      if (findIsolatedEditable(document.activeElement) || isRangeInsideIsolatedEditable(range)) return;
       event.preventDefault();
       deleteKbSelection(range, blocksRoot);
     });
@@ -8727,14 +8819,21 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
           e.preventDefault();
           const pwdEd = cardUnit?.querySelector('[data-kb-card-editable][data-field="password"]');
           const sumEd = cardUnit?.querySelector('[data-kb-card-editable][data-field="summary"]');
+          const totpEd = cardUnit?.querySelector('[data-kb-card-editable][data-field="totpSecret"]');
           if (pwdEd) pwdEd.focus();
           else if (sumEd) sumEd.focus();
+          else if (totpEd) totpEd.focus();
           else ed.blur();
         } else if (field === "password") {
           e.preventDefault();
           const sumEd = cardUnit?.querySelector('[data-kb-card-editable][data-field="summary"]');
+          const totpEd = cardUnit?.querySelector('[data-kb-card-editable][data-field="totpSecret"]');
           if (sumEd) sumEd.focus();
+          else if (totpEd) totpEd.focus();
           else ed.blur();
+        } else if (field === "totpSecret") {
+          e.preventDefault();
+          ed.blur();
         }
       }
     });
@@ -8751,9 +8850,23 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
         loc.card.account = (ed.textContent || "").replace(/\u200B/g, "").replace(/\r?\n/g, "");
       } else if (field === "password") {
         loc.card.password = (ed.textContent || "").replace(/\u200B/g, "").replace(/\r?\n/g, "");
+      } else if (field === "totpSecret") {
+        const cleanTotp = (ed.textContent || "").replace(/\u200B/g, "").replace(/\r?\n/g, "");
+        loc.card.totpSecret = cleanTotp;
+        loc.card.showTotp = true;
+        const displayEl = ed.closest(".kb-card-unit")?.querySelector("[data-kb-totp-display]");
+        updateTotpDisplayElement(displayEl, cleanTotp);
+        ensureTotpTicker();
       } else if (field === "summary") {
-        loc.card.summary = plain;
-        loc.card.bodyHtml = html;
+        if (normalizeCardStyle(loc.card.cardStyle) === "account") {
+          const rawText = (ed.innerText ?? ed.textContent ?? "").replace(/\u200B/g, "").replace(/\r\n?/g, "\n");
+          const nextSummary = rawText.trim() ? rawText.replace(/\n$/, "") : "";
+          loc.card.summary = nextSummary;
+          loc.card.bodyHtml = esc(nextSummary).replace(/\n/g, "<br>");
+        } else {
+          loc.card.summary = plain;
+          loc.card.bodyHtml = html;
+        }
       } else {
         loc.card.bodyHtml = html;
         loc.card.summary = plain;
@@ -8762,9 +8875,13 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
     });
     ed.addEventListener("paste", (e) => {
       e.stopPropagation();
-      if (field === "account" || field === "password") {
+      if (field === "account" || field === "password" || field === "totpSecret") {
         e.preventDefault();
         const text = (e.clipboardData?.getData("text/plain") || "").replace(/\r?\n/g, "");
+        if (text) document.execCommand("insertText", false, text);
+      } else if (field === "summary" && ed.closest(".kb-card-account")) {
+        e.preventDefault();
+        const text = (e.clipboardData?.getData("text/plain") || "").replace(/\r\n?/g, "\n");
         if (text) document.execCommand("insertText", false, text);
       }
     });
@@ -9030,7 +9147,30 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
     const key = btn.dataset.kbAccountCopy;
     const label = btn.dataset.kbAccountLabel || "内容";
     const loc = findCardLocation(btn.dataset.kbCardId, btn);
-    const val = key === "account" ? (loc?.card?.account || "") : (loc?.card?.password || "");
+    let val = "";
+    if (key === "account") {
+      val = loc?.card?.account || "";
+    } else if (key === "password") {
+      val = loc?.card?.password || "";
+    } else if (key === "summary") {
+      val = loc?.card?.summary || "";
+    } else if (key === "totpSecret") {
+      val = loc?.card?.totpSecret || "";
+    } else if (key === "totpCode") {
+      const secret = loc?.card?.totpSecret || "";
+      const res = await generateTotp(secret);
+      const displayEl = btn.closest(".kb-card-unit")?.querySelector("[data-kb-totp-display]");
+      if (displayEl) displayEl.innerHTML = renderTotpDisplayHtml(res);
+      if (res.status === "empty") {
+        kbCtx.showToast("请先在上方 2FA 行填写密钥");
+        return;
+      }
+      if (res.status !== "ok") {
+        kbCtx.showToast("当前 2FA 密钥格式无效，无法生成验证码");
+        return;
+      }
+      val = res.code;
+    }
     if (!val) {
       kbCtx.showToast(`该行${label}为空，请先点击左侧填写`);
       return;
@@ -9047,8 +9187,33 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
       btn.classList.remove("is-copied");
       btn.textContent = "点击复制";
     }, 1400);
-    kbCtx.showToast(`已复制${label}`);
+    kbCtx.showToast(/^[A-Za-z0-9]/.test(label) ? `已复制 ${label}` : `已复制${label}`);
   }));
+  root.querySelectorAll("[data-kb-account-add-totp]").forEach((btn) => btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const loc = findCardLocation(btn.dataset.kbAccountAddTotp, btn);
+    if (!loc) return;
+    pushUndoSnapshot(page);
+    loc.card.showTotp = true;
+    kbState.selectedCardId = loc.card.id;
+    savePage(page, { immediate: true });
+    rerenderBlocksOnly(page);
+    const nextRoot = workspace?.querySelector?.(".kb-blocks") || root || document;
+    const totpEl = nextRoot.querySelector(`[data-kb-card-id="${CSS.escape(loc.card.id)}"] [data-kb-card-editable][data-field="totpSecret"]`);
+    totpEl?.focus();
+  }));
+  root.querySelectorAll("[data-kb-account-del-totp]").forEach((btn) => btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const loc = findCardLocation(btn.dataset.kbAccountDelTotp, btn);
+    if (!loc) return;
+    pushUndoSnapshot(page);
+    loc.card.showTotp = false;
+    loc.card.totpSecret = "";
+    savePage(page, { immediate: true });
+    rerenderBlocksOnly(page);
+    kbCtx.showToast("已删除 2FA 行");
+  }));
+  ensureTotpTicker();
   root.querySelectorAll("[data-kb-account-del-summary]").forEach((btn) => btn.addEventListener("click", (e) => {
     e.stopPropagation();
     const loc = findCardLocation(btn.dataset.kbAccountDelSummary, btn);
@@ -10045,7 +10210,7 @@ function attachBlocksRuntime(paneEl, page, blocks) {
       return;
     }
     restoreEditable();
-    if (e.button !== 0 || e.target.closest(".kb-block-gutter, button, input, textarea, select, [data-kb-atom-field], .kb-atom-quickbar, [data-kb-atom-rail]")) {
+    if (e.button !== 0 || e.target.closest(".kb-block-gutter, button, input, textarea, select, [data-kb-atom-field], .kb-atom-quickbar, [data-kb-atom-rail], [data-kb-card-editable], [data-kb-totp-code], .kb-card-toolbar, .kb-info-quickbar, .kb-card-resize-handles")) {
       dragSelectStartBlock = null;
       dragSelectStartCell = null;
       dragStartCaret = null;

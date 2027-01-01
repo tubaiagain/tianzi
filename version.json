@@ -1,7 +1,7 @@
 {
-  "webVersion": "2027.01.01.17",
-  "webUpdatedAt": "2027-01-01 18:36",
-  "webNotes": "移动端语音录入升级为极简暖纸悬浮卡片（方案 A1-a）：无框直出实时文字与呼吸光标、隐藏滚动条自动跟随、按住松手直接落地小记/待办并附 3.6 秒 Toast 快捷编辑、上滑锁定原位变形为「再编辑 / 一键发送」双胶囊，并并行预建连豆包流式 WebSocket 缩短首字等待。",
+  "webVersion": "2027.01.01.18",
+  "webUpdatedAt": "2027-01-01 21:35",
+  "webNotes": "修复知识库账号卡「简介」手动复制被全局块级剪贴板拦截并混入整卡字段/异常标记的问题；为简介行新增「点击复制」按钮（删除按钮位于其左侧）；新增账号卡「＋ 2FA」功能与实时自动 2FA 验证码识别器（支持 Base32 与 otpauth:// 自动识别、倒计时圆环与 2FA 密钥/验证码双一键复制，导出备份默认同步过滤 2FA 密钥）。",
   "androidVersionCode": 3,
   "androidVersionName": "1.2",
   "androidApkUrl": "https://2633310.xyz/downloads/tianzi-latest.apk",

@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { readCompleteEntries, createSaveScheduler, omitPasswords } from "../record-integrity.js";
+import { parseTotpInput, generateTotpSync, generateTotp, formatTotpCode } from "../kb-totp.js";
 const { chromium } = createRequire(import.meta.url)("playwright");
 const rows = Array.from({length: 1001}, (_, i) => ({
   id: String(i).padStart(6, "0"), user_id: "owner", updated_at: new Date(1700000000000 + i).toISOString()
@@ -36,6 +37,35 @@ saves.cancel("delete");
 await new Promise(resolve => setTimeout(resolve,30));
 assert.deepEqual(seen, ["a","b"]);
 console.log("PASS pagination, limits, interrupted reads and independent timers");
+
+// RFC 6238 官方 TOTP 向量校验（SHA-1 8位 / 6位、SHA-256、多种自动识别输入格式）
+const rfcSha1Base32 = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+for (const [sec, expected] of [
+  [59, "94287082"],
+  [1111111109, "07081804"],
+  [1111111111, "14050471"],
+  [1234567890, "89005924"],
+  [2000000000, "69279037"],
+  [20000000000, "65353130"]
+]) {
+  const res = generateTotpSync(`otpauth://totp/Test?secret=${rfcSha1Base32}&digits=8&period=30`, sec * 1000);
+  assert.equal(res.status, "ok");
+  assert.equal(res.code, expected);
+}
+assert.equal(generateTotpSync("gezd gnbv-gy3t qojq gezd gnbv gy3t qojq====", 59 * 1000).code, "287082");
+assert.equal(generateTotpSync("密钥：gezd gnbv gy3t qojq gezd gnbv gy3t qojq", 59 * 1000).code, "287082");
+assert.equal(generateTotpSync("secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&period=30", 59 * 1000).code, "287082");
+const sha256SecretBase32 = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA";
+const sha256Res = await generateTotp(`otpauth://totp/Test?secret=${sha256SecretBase32}&algorithm=SHA256&digits=8&period=30`, 59 * 1000);
+assert.equal(sha256Res.status, "ok");
+assert.equal(sha256Res.code, "46119246");
+assert.equal(formatTotpCode("287082"), "287 082");
+assert.equal(formatTotpCode("94287082"), "9428 7082");
+assert.equal(parseTotpInput("abc").status, "invalid");
+assert.equal(parseTotpInput("INVALID0189").status, "invalid");
+assert.equal(parseTotpInput("otpauth://hotp/Test?secret=JBSWY3DPEHPK3PXP").status, "invalid");
+assert.equal(omitPasswords("totpSecret", "JBSWY3DPEHPK3PXP"), undefined);
+console.log("PASS RFC 6238 TOTP vectors, auto-recognition formats and totpSecret export filter");
 
 const browser = await chromium.launch({ headless:true, ...(process.platform === "win32" ? {channel:"msedge"} : {}) });
 try {
@@ -654,5 +684,126 @@ try {
   assert.deepEqual(kbDesktopMenu, { isMobilePane: false, isCompactPane: false, switchVisible: false });
   await page.keyboard.press("Escape");
   console.log("PASS mobile KB top-right reading mode switch (390px/360px/desktop & overlay exclusion)");
+
+  // 账号卡：简介手动复制不被块级剪贴板劫持、简介点击复制与删除按钮在左侧、新增 2FA 与自动验证码识别器及导出过滤
+  await page.evaluate(() => {
+    check.setView("knowledge");
+    check.openKnowledgePage("c", { enterEditMode: true });
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (v) => { window.testCopy = v; } } });
+  });
+  const sumEl = page.locator('[data-kb-card-id="acct"] [data-kb-card-editable][data-field="summary"]').first();
+  await sumEl.click();
+  await sumEl.fill("第一行简介内容\n第二行简介内容");
+  assert.equal(await page.evaluate(() => check.entries.find((e) => e.id === "c").data.blocks[0].summary), "第一行简介内容\n第二行简介内容");
+  // 验证简介行「删除」按钮在「点击复制」左侧
+  const summaryBtnLayout = await page.evaluate(() => {
+    const row = document.querySelector('[data-kb-card-id="acct"] [data-field="summary"]')?.closest(".kb-account-row");
+    const btns = [...(row?.querySelectorAll(".kb-account-actions button") || [])];
+    const delRect = btns[0]?.getBoundingClientRect();
+    const copyRect = btns[1]?.getBoundingClientRect();
+    return {
+      count: btns.length,
+      firstIsDel: btns[0]?.hasAttribute("data-kb-account-del-summary"),
+      secondIsCopy: btns[1]?.getAttribute("data-kb-account-copy") === "summary",
+      delLeftOfCopy: Boolean(delRect && copyRect && delRect.right <= copyRect.left + 1)
+    };
+  });
+  assert.deepEqual(summaryBtnLayout, { count: 2, firstIsDel: true, secondIsCopy: true, delLeftOfCopy: true });
+  // 验证简介点击复制按钮
+  await page.click('[data-kb-card-id="acct"] [data-kb-account-copy="summary"]');
+  assert.equal(await page.evaluate(() => window.testCopy), "第一行简介内容\n第二行简介内容");
+  // 验证手动选中简介文字并触发 copy 事件时，不调用 preventDefault（不再混出整卡标题+账号+异常 HTML）
+  const manualCopyEdit = await page.evaluate(() => {
+    const ed = document.querySelector('[data-kb-card-id="acct"] [data-field="summary"]');
+    ed.focus();
+    const range = document.createRange();
+    range.selectNodeContents(ed);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    const dt = new DataTransfer();
+    const ev = new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData: dt });
+    ed.dispatchEvent(ev);
+    return { defaultPrevented: ev.defaultPrevented, plainSet: dt.getData("text/plain"), htmlSet: dt.getData("text/html") };
+  });
+  assert.deepEqual(manualCopyEdit, { defaultPrevented: false, plainSet: "", htmlSet: "" });
+
+  // 新增 2FA：点击「＋ 2FA」后自动出现 2FA 密钥行与验证码识别器行
+  await page.click('[data-kb-card-id="acct"] .kb-account-add-2fa-btn');
+  assert.equal(await page.locator('[data-kb-card-id="acct"] [data-field="totpSecret"]').isVisible(), true);
+  assert.equal(await page.locator('[data-kb-card-id="acct"] [data-kb-totp-display="acct"]').isVisible(), true);
+  const totpBtnLayout = await page.evaluate(() => {
+    const row = document.querySelector('[data-kb-card-id="acct"] [data-field="totpSecret"]')?.closest(".kb-account-row");
+    const btns = [...(row?.querySelectorAll(".kb-account-actions button") || [])];
+    const delRect = btns[0]?.getBoundingClientRect();
+    const copyRect = btns[1]?.getBoundingClientRect();
+    return {
+      firstIsDel: btns[0]?.hasAttribute("data-kb-account-del-totp"),
+      secondIsCopy: btns[1]?.getAttribute("data-kb-account-copy") === "totpSecret",
+      delLeftOfCopy: Boolean(delRect && copyRect && delRect.right <= copyRect.left + 1)
+    };
+  });
+  assert.deepEqual(totpBtnLayout, { firstIsDel: true, secondIsCopy: true, delLeftOfCopy: true });
+  const totpEl = page.locator('[data-kb-card-id="acct"] [data-field="totpSecret"]');
+  await totpEl.fill("bad-key-0189");
+  assert.equal(await page.locator('[data-kb-card-id="acct"] .kb-account-totp-invalid').isVisible(), true);
+  const sampleTotp = "JBSW Y3DP EHPK 3PXP";
+  await totpEl.fill(sampleTotp);
+  const totpDisplay = await page.evaluate(() => ({
+    codeText: document.querySelector('[data-kb-card-id="acct"] .kb-account-totp-code')?.textContent || "",
+    codeRaw: document.querySelector('[data-kb-card-id="acct"] [data-kb-totp-code]')?.getAttribute("data-kb-totp-code") || "",
+    timerText: document.querySelector('[data-kb-card-id="acct"] .kb-account-totp-timer span')?.textContent || ""
+  }));
+  assert.match(totpDisplay.codeText, /^\d{3} \d{3}$/);
+  assert.equal(totpDisplay.codeText.replace(/\s+/g, ""), totpDisplay.codeRaw);
+  assert.match(totpDisplay.timerText, /^\d+s$/);
+  // 验证 2FA 密钥与动态验证码双点击复制
+  await page.click('[data-kb-card-id="acct"] [data-kb-account-copy="totpSecret"]');
+  assert.equal(await page.evaluate(() => window.testCopy), sampleTotp);
+  await page.click('[data-kb-card-id="acct"] [data-kb-account-copy="totpCode"]');
+  assert.match(await page.evaluate(() => window.testCopy), /^\d{6}$/);
+  // 验证 otpauth:// 8 位识别
+  const otpUri = "otpauth://totp/Tianzi:test?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&digits=8&period=30";
+  await totpEl.fill(otpUri);
+  assert.match(await page.locator('[data-kb-card-id="acct"] .kb-account-totp-code').textContent(), /^\d{4} \d{4}$/);
+  await page.click('[data-kb-card-id="acct"] [data-kb-account-copy="totpCode"]');
+  assert.match(await page.evaluate(() => window.testCopy), /^\d{8}$/);
+  // 全文索引排除 2FA 密钥；导出备份默认过滤 2FA 密钥，勾选明文后包含
+  assert.ok(!await page.evaluate((uri) => kbCheck.blocksToPlainText(check.entries.find((e) => e.id === "c").data.blocks).includes(uri), otpUri));
+  await beginBackup();
+  assert.ok(!(await finishBackup(false)).includes("GEZDGNBVGY3TQOJQ"));
+  await beginBackup();
+  const backupWithTotp = JSON.parse(await finishBackup(true));
+  assert.equal(backupWithTotp.entries.find((e) => e.id === "c").data.blocks[0].totpSecret, otpUri);
+  // 移动端 390px 阅读模式与无横向溢出验证
+  await page.setViewportSize({width:390,height:844});
+  await page.evaluate(() => check.openKnowledgePage("c"));
+  const mobileCardCheck = await page.evaluate(() => {
+    const card = document.querySelector('[data-kb-card-id="acct"]');
+    const sum = card?.querySelector('[data-field="summary"]');
+    const range = document.createRange();
+    range.selectNodeContents(sum);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    const ev = new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData: new DataTransfer() });
+    sum.dispatchEvent(ev);
+    return {
+      noOverflow: Boolean(card && card.scrollWidth <= card.clientWidth + 1),
+      readModeCopyNotHijacked: !ev.defaultPrevented,
+      add2faHidden: !card?.querySelector(".kb-account-add-2fa-btn") || getComputedStyle(card.querySelector(".kb-account-add-2fa-btn")).display === "none",
+      delHidden: [...(card?.querySelectorAll(".kb-account-del-btn") || [])].every((b) => getComputedStyle(b).display === "none"),
+      copyButtonsCount: card?.querySelectorAll(".kb-account-copy-btn").length || 0
+    };
+  });
+  assert.deepEqual(mobileCardCheck, { noOverflow: true, readModeCopyNotHijacked: true, add2faHidden: true, delHidden: true, copyButtonsCount: 5 });
+  // 切回编辑模式删除 2FA 行应清空并恢复「＋ 2FA」按钮
+  await page.setViewportSize({width:1360,height:850});
+  await page.evaluate(() => check.openKnowledgePage("c", { enterEditMode: true }));
+  await page.click('[data-kb-card-id="acct"] [data-kb-account-del-totp="acct"]');
+  assert.equal(await page.locator('[data-kb-card-id="acct"] [data-field="totpSecret"]').count(), 0);
+  assert.equal(await page.locator('[data-kb-card-id="acct"] [data-kb-totp-display="acct"]').count(), 0);
+  assert.equal(await page.locator('[data-kb-card-id="acct"] .kb-account-add-2fa-btn').isVisible(), true);
+  console.log("PASS account card summary copy fix, button order, 2FA recognizer, copy & export");
   assert.deepEqual(errors, []);
 } finally { await browser.close(); }

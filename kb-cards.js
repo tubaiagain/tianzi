@@ -3,6 +3,7 @@
 import { renderPageIconHtml, compressFileToCoverImage } from "./kb-pickers.js?v=knowledge-notion-46";
 import { extractDomain, deriveSiteNameFromDomain, safeMediaUrl } from "./link-rich.js?v=preview-smart-1";
 import { OverlayStore } from "./overlay-store.js?v=voice-asr-1";
+import { generateTotpSync } from "./kb-totp.js?v=account-2fa-1";
 
 export const CARD_STYLES = [
   { key: "info", label: "信息卡", icon: "📋" },
@@ -47,6 +48,8 @@ export function createCardData(style = "info", extra = {}) {
     bodyHtml: extra.bodyHtml ?? (initialSummary ? esc(initialSummary) : ""),
     account: extra.account ?? "",
     password: extra.password ?? "",
+    totpSecret: extra.totpSecret ?? "",
+    showTotp: Boolean(extra.showTotp || extra.totpSecret),
     hideSummary: Boolean(extra.hideSummary),
     showIcon: extra.showIcon ?? true,
     showTitle: extra.showTitle ?? true,
@@ -75,13 +78,44 @@ function renderCardToolbar(cardId, styleKey, card = null) {
   const styleInfo = CARD_STYLES.find((s) => s.key === styleKey) || CARD_STYLES[0];
   const isWebLink = styleKey === "info" && Boolean(card?.webLink?.url);
   const canRestoreSummary = styleKey === "account" && Boolean(card?.hideSummary);
+  const canAddTotp = styleKey === "account" && !card?.showTotp && !String(card?.totpSecret || "").trim();
   return `<div class="kb-card-toolbar" contenteditable="false">
     ${isWebLink ? `<button type="button" class="kb-card-tool-btn" data-kb-card-to-inline="${esc(cardId)}" title="转为行内链接">转为行内链接</button>` : ""}
     ${canRestoreSummary ? `<button type="button" class="kb-card-tool-btn" data-kb-account-restore-summary="${esc(cardId)}" title="恢复简介行">＋ 简介</button>` : ""}
+    ${canAddTotp ? `<button type="button" class="kb-card-tool-btn" data-kb-account-add-totp="${esc(cardId)}" title="新增 2FA 密钥与自动验证码识别器">＋ 2FA</button>` : ""}
     <button type="button" class="kb-card-tool-btn" data-kb-card-style-btn="${esc(cardId)}" title="切换卡片样式">${styleInfo.label} ▾</button>
     <button type="button" class="kb-card-tool-btn" data-kb-card-edit-btn="${esc(cardId)}" title="编辑卡片内容">编辑内容</button>
     <button type="button" class="kb-card-tool-btn danger" data-kb-card-del-btn="${esc(cardId)}" title="删除卡片">删除</button>
   </div>`;
+}
+
+const TOTP_RING_CIRCUMFERENCE = Number((2 * Math.PI * 6).toFixed(2));
+
+export function renderTotpDisplayHtml(totpResult) {
+  if (!totpResult || totpResult.status === "empty") {
+    return `<span class="kb-account-totp-placeholder">输入 2FA 密钥后自动生成验证码</span>`;
+  }
+  if (totpResult.status === "async") {
+    return `<span class="kb-account-totp-placeholder">正在计算验证码…</span>`;
+  }
+  if (totpResult.status !== "ok") {
+    const msg = totpResult.reason === "no_subtle_crypto"
+      ? "当前非安全上下文，仅支持 SHA-1 2FA 密钥"
+      : "密钥格式无法识别（支持 Base32 或 otpauth://）";
+    return `<span class="kb-account-totp-invalid">${esc(msg)}</span>`;
+  }
+  const period = Math.max(1, Number(totpResult.period) || 30);
+  const remaining = Math.min(period, Math.max(1, Number(totpResult.remaining) || 1));
+  const dashOffset = (TOTP_RING_CIRCUMFERENCE * (1 - remaining / period)).toFixed(2);
+  const urgentClass = remaining <= 5 ? " is-urgent" : "";
+  return `<span class="kb-account-totp-code" data-kb-totp-code="${esc(totpResult.code)}">${esc(totpResult.formatted || totpResult.code)}</span>
+    <span class="kb-account-totp-timer${urgentClass}" title="验证码剩余有效时间">
+      <svg class="kb-account-totp-ring" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+        <circle class="kb-totp-ring-track" cx="8" cy="8" r="6" />
+        <circle class="kb-totp-ring-fill" cx="8" cy="8" r="6" style="stroke-dasharray:${TOTP_RING_CIRCUMFERENCE};stroke-dashoffset:${dashOffset}" />
+      </svg>
+      <span>${remaining}s</span>
+    </span>`;
 }
 
 export function createWebLinkInfoCard(linkData, { prevInlineMode = "title" } = {}) {
@@ -259,12 +293,16 @@ function renderSingleCardMarkup(card, ctx = {}) {
     const accountVal = String(card.account || "");
     const passwordVal = String(card.password || "");
     const summaryVal = String(card.summary || "");
+    const totpVal = String(card.totpSecret || "");
+    const hasTotpRow = Boolean(card.showTotp || totpVal.trim());
+    const initialTotp = hasTotpRow ? generateTotpSync(totpVal) : null;
     return `<div class="kb-card-unit kb-card-account${selClass}" data-kb-card-id="${esc(card.id)}" style="${sizeStyle}background:${tone.bg};border-color:${tone.border};color:${tone.ink}" contenteditable="false">
       ${renderCardTopbars(card, style, isReadMode, `<div class="kb-info-quickbar" contenteditable="false"><div class="kb-info-qb-tones">${renderToneDots(card, "white")}</div></div>`)}
       ${handles}
       <div class="kb-account-head">
         <span class="kb-account-icon">${esc(card.icon || "🔐")}</span>
         <div class="kb-card-editable kb-account-title" contenteditable="${isReadMode ? "false" : "true"}" data-kb-card-editable="${esc(card.id)}" data-field="title" data-placeholder="输入账号名称…">${esc(card.title || "")}</div>
+        ${!isReadMode && !hasTotpRow ? `<button type="button" class="kb-account-add-2fa-btn" data-kb-account-add-totp="${esc(card.id)}" title="新增 2FA 密钥与自动验证码识别器">＋ 2FA</button>` : ""}
       </div>
       <div class="kb-account-rows">
         <div class="kb-account-row">
@@ -284,10 +322,26 @@ function renderSingleCardMarkup(card, ctx = {}) {
         ${card.hideSummary ? "" : `<div class="kb-account-row">
           <span class="kb-account-label">简介</span>
           <div class="kb-card-editable kb-account-value" contenteditable="${isReadMode ? "false" : "true"}" data-kb-card-editable="${esc(card.id)}" data-field="summary" data-placeholder="点击输入简介">${esc(summaryVal)}</div>
-          ${isReadMode ? "" : `<div class="kb-account-actions">
-            <button type="button" class="kb-account-del-btn" data-kb-account-del-summary="${esc(card.id)}" title="删除简介行" aria-label="删除简介行">删除</button>
-          </div>`}
+          <div class="kb-account-actions">
+            ${isReadMode ? "" : `<button type="button" class="kb-account-del-btn" data-kb-account-del-summary="${esc(card.id)}" title="删除简介行" aria-label="删除简介行">删除</button>`}
+            <button type="button" class="kb-account-copy-btn" data-kb-account-copy="summary" data-kb-account-label="简介" data-kb-card-id="${esc(card.id)}">点击复制</button>
+          </div>
         </div>`}
+        ${hasTotpRow ? `<div class="kb-account-row kb-account-row-totp">
+          <span class="kb-account-label">2FA</span>
+          <div class="kb-card-editable kb-account-value is-secret" contenteditable="${isReadMode ? "false" : "true"}" data-kb-card-editable="${esc(card.id)}" data-field="totpSecret" data-placeholder="粘贴 Base32 密钥或 otpauth:// 链接">${esc(totpVal)}</div>
+          <div class="kb-account-actions">
+            ${isReadMode ? "" : `<button type="button" class="kb-account-del-btn" data-kb-account-del-totp="${esc(card.id)}" title="删除 2FA 行" aria-label="删除 2FA 行">删除</button>`}
+            <button type="button" class="kb-account-copy-btn" data-kb-account-copy="totpSecret" data-kb-account-label="2FA 密钥" data-kb-card-id="${esc(card.id)}">点击复制</button>
+          </div>
+        </div>
+        <div class="kb-account-row kb-account-row-totp-code" data-kb-totp-row="${esc(card.id)}">
+          <span class="kb-account-label">验证码</span>
+          <div class="kb-account-totp-display" data-kb-totp-display="${esc(card.id)}">${renderTotpDisplayHtml(initialTotp)}</div>
+          <div class="kb-account-actions">
+            <button type="button" class="kb-account-copy-btn" data-kb-account-copy="totpCode" data-kb-account-label="2FA 验证码" data-kb-card-id="${esc(card.id)}">点击复制</button>
+          </div>
+        </div>` : ""}
       </div>
     </div>`;
   }
@@ -362,6 +416,7 @@ export function openCardEditorPopover(card, { allEntries = [], onSave, anchorEl 
         ${style === "account" ? `
           <label class="kb-ce-field"><span>账号</span><input type="text" value="${esc(draft.account || "")}" data-kb-ce-account placeholder="输入账号 / 用户名 / 邮箱" autocomplete="off" /></label>
           <label class="kb-ce-field"><span>密码</span><input type="text" value="${esc(draft.password || "")}" data-kb-ce-password placeholder="输入密码（直接明文展示）" autocomplete="off" /></label>
+          <label class="kb-ce-field"><span>2FA 密钥（选填）</span><input type="text" value="${esc(draft.totpSecret || "")}" data-kb-ce-totp placeholder="支持 Base32 密钥或 otpauth:// 链接" autocomplete="off" /></label>
         ` : ""}
         <label class="kb-ce-field"><span>${style === "account" ? "简介" : "简介 / 正文"}</span><textarea rows="2" data-kb-ce-summary placeholder="${style === "account" ? "输入账号用途、备注或简介" : ""}">${esc(draft.summary || "")}</textarea></label>
         <div class="kb-ce-row">
@@ -440,6 +495,11 @@ export function openCardEditorPopover(card, { allEntries = [], onSave, anchorEl 
       if (style === "account" && nextSummary.trim()) draft.hideSummary = false;
       if (pop.querySelector("[data-kb-ce-account]")) draft.account = pop.querySelector("[data-kb-ce-account]").value;
       if (pop.querySelector("[data-kb-ce-password]")) draft.password = pop.querySelector("[data-kb-ce-password]").value;
+      if (pop.querySelector("[data-kb-ce-totp]")) {
+        const nextTotp = pop.querySelector("[data-kb-ce-totp]").value.replace(/\u200B/g, "").replace(/\r?\n/g, "").trim();
+        draft.totpSecret = nextTotp;
+        if (nextTotp) draft.showTotp = true;
+      }
       draft.icon = pop.querySelector("[data-kb-ce-icon]")?.value ?? draft.icon;
       draft.metaText = pop.querySelector("[data-kb-ce-meta]")?.value ?? draft.metaText;
       if (pop.querySelector("[data-kb-ce-show-icon]")) draft.showIcon = pop.querySelector("[data-kb-ce-show-icon]").checked;

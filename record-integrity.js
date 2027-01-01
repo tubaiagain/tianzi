@@ -50,16 +50,19 @@ export function createSaveScheduler(delay = 550) {
   };
 }
 
-// 默认备份始终过滤密码。仅用户明确选择的单次备份可例外。
+// 默认备份始终过滤密码与 2FA 密钥。仅用户明确选择的单次备份可例外。
 export function omitPasswords(key, value) {
-  return key === "password" ? undefined : value;
+  return (key === "password" || key === "totpSecret") ? undefined : value;
 }
 
-// 仅识别当前未删除且含密码的账号卡，用于限定备份范围。
+// 仅识别当前未删除且含密码或 2FA 密钥的账号卡，用于限定备份范围。
 export function backupPasswordCards(records) {
   const cards = new Set();
   function collect(card) {
-    if (card?.cardStyle === "account" && typeof card.password === "string" && card.password) {
+    if (
+      card?.cardStyle === "account"
+      && ((typeof card.password === "string" && card.password) || (typeof card.totpSecret === "string" && card.totpSecret))
+    ) {
       cards.add(card);
     }
   }
