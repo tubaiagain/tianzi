@@ -424,36 +424,67 @@
       </section>
     </div>
     <div class="modal-backdrop voice-capture-backdrop" id="voice-capture-modal" hidden>
-      <section class="modal voice-capture-card" id="voice-capture-card" role="dialog" aria-modal="true" aria-labelledby="voice-capture-title">
-        <div class="voice-capture-head">
-          <span class="voice-capture-badge" id="voice-capture-badge"><i class="voice-capture-badge-dot" aria-hidden="true"></i><span id="voice-capture-badge-text">小记 · 实时语音</span></span>
-          <div class="voice-capture-timer" id="voice-capture-timer">00:00</div>
-        </div>
-        <div class="voice-capture-transcript" id="voice-capture-transcript" aria-live="polite">
-          <span class="voice-capture-transcript-placeholder" id="voice-capture-transcript-placeholder">请开始说话…</span>
-          <span class="voice-capture-transcript-text" id="voice-capture-transcript-text"></span>
-          <span class="voice-capture-live-tag" id="voice-capture-live-tag" hidden>识别中</span>
-        </div>
-        <div class="voice-capture-status">
-          <div class="voice-capture-wave" id="voice-capture-wave" aria-hidden="true">
-            <span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+      <div class="voice-capture-stage" id="voice-capture-stage">
+        <section class="modal voice-capture-card" id="voice-capture-card" role="dialog" aria-modal="true" aria-label="语音输入">
+          <div class="voice-capture-transcript" id="voice-capture-transcript" aria-live="polite">
+            <span class="voice-capture-transcript-placeholder" id="voice-capture-transcript-placeholder">请开始说话…</span>
+            <span class="voice-capture-transcript-text" id="voice-capture-transcript-text"></span><span class="voice-capture-caret" id="voice-capture-caret" aria-hidden="true" hidden></span>
           </div>
-          <div class="voice-capture-spinner" aria-hidden="true"></div>
-          <h2 class="voice-capture-title" id="voice-capture-title">正在聆听</h2>
+          <div class="voice-capture-footer">
+            <div class="voice-capture-hold-bar" id="voice-capture-hold-bar">
+              <div class="voice-capture-meta-left">
+                <i class="voice-capture-dot" aria-hidden="true"></i>
+                <span class="voice-capture-timer" id="voice-capture-timer">00:00</span>
+              </div>
+              <div class="voice-capture-wave" id="voice-capture-wave" aria-hidden="true">
+                <span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+              </div>
+              <div class="voice-capture-spinner" aria-hidden="true"></div>
+              <span class="voice-capture-hint" id="voice-capture-hint">松开发送</span>
+            </div>
+            <div class="voice-capture-locked-bar" id="voice-capture-locked-bar" hidden>
+              <button type="button" class="voice-icon-btn is-cancel" id="voice-capture-locked-cancel" aria-label="取消语音输入">
+                <svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5"/></svg>
+              </button>
+              <div class="voice-capture-locked-mid">
+                <i class="voice-capture-dot" aria-hidden="true"></i>
+                <div class="voice-capture-wave" id="voice-capture-locked-wave" aria-hidden="true">
+                  <span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+                </div>
+                <span class="voice-capture-timer" id="voice-capture-locked-timer">00:00</span>
+              </div>
+              <button type="button" class="voice-icon-btn is-pause" id="voice-capture-locked-pause" aria-label="暂停聆听">
+                <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true"><rect x="4" y="3.2" width="2.8" height="9.6" rx="1"/><rect x="9.2" y="3.2" width="2.8" height="9.6" rx="1"/></svg>
+              </button>
+            </div>
+          </div>
+        </section>
+        <div class="voice-capture-lower-slot" id="voice-capture-lower-slot">
+          <div class="voice-capture-gestures" id="voice-capture-gestures">
+            <span class="voice-capture-cue is-cancel" id="voice-capture-cue-cancel">
+              <svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5"/></svg>
+              <span id="voice-capture-cue-cancel-text">左滑取消</span>
+            </span>
+            <span class="voice-capture-cue is-lock">
+              <svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 12V4M4.8 7.2 8 4l3.2 3.2"/></svg>
+              <span>上滑锁定</span>
+            </span>
+          </div>
+          <div class="voice-capture-locked-actions" id="voice-capture-locked-actions" hidden>
+            <button type="button" class="voice-pill-btn is-edit" id="voice-capture-locked-edit">
+              <svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.2 2.8 13.2 4.8 5.4 12.6l-2.6.6.6-2.6 7.8-7.8Z"/></svg>
+              <span>再编辑</span>
+            </button>
+            <button type="button" class="voice-pill-btn is-send" id="voice-capture-locked-send">
+              <svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 12.5V3.5M4.4 7.1 8 3.5l3.6 3.6"/></svg>
+              <span id="voice-capture-locked-send-label">一键发小记</span>
+            </button>
+          </div>
+          <div class="voice-capture-actions" id="voice-capture-actions" hidden>
+            <button type="button" class="voice-pill-btn is-cancel-finishing" id="voice-capture-cancel-btn">取消</button>
+          </div>
         </div>
-        <div class="voice-capture-gestures" id="voice-capture-gestures">
-          <span class="voice-capture-cue is-cancel"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.5 8H3.5M7 4.5 3.5 8 7 11.5"/></svg><span>左滑取消</span></span>
-          <span class="voice-capture-cue is-lock"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 12.5V3.5M4.5 7 8 3.5 11.5 7"/></svg><span>上滑锁定</span></span>
-        </div>
-        <div class="voice-capture-locked-actions" id="voice-capture-locked-actions" hidden>
-          <button type="button" class="voice-locked-btn is-cancel" id="voice-capture-locked-cancel">取消</button>
-          <button type="button" class="voice-locked-btn is-pause" id="voice-capture-locked-pause" aria-label="暂停聆听"><svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true"><rect x="3.5" y="3" width="3" height="10" rx="1"/><rect x="9.5" y="3" width="3" height="10" rx="1"/></svg><span>暂停</span></button>
-          <button type="button" class="voice-locked-btn is-done" id="voice-capture-locked-done"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 8.4 6.5 11.6 12.8 4.6"/></svg><span>完成</span></button>
-        </div>
-        <div class="voice-capture-actions" id="voice-capture-actions" hidden>
-          <button type="button" class="button quiet voice-capture-cancel-btn" id="voice-capture-cancel-btn">取消</button>
-        </div>
-      </section>
+      </div>
     </div>
     <div class="modal-backdrop app-sheet-backdrop settings-sheet-backdrop" id="settings-modal" hidden>
       <section class="modal settings-modal app-sheet is-tall-sheet" role="dialog" aria-modal="true" aria-labelledby="settings-title">

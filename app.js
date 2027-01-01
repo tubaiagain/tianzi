@@ -1464,7 +1464,32 @@ function renderGroupedNoteCards(list) {
     `<section class="notes-date-group" data-note-date-group="${esc(group.key)}"><div class="notes-date-sentinel" data-note-date-sentinel="${esc(group.key)}" aria-hidden="true"></div><button type="button" class="notes-date-group-head" data-note-date-open="${esc(group.key)}" aria-haspopup="dialog" aria-expanded="false"><span class="notes-date-group-title"><h3>${esc(group.label)}</h3><span class="notes-date-caret" aria-hidden="true">▾</span></span></button><div class="notes-date-group-items">${group.items.map(noteCard).join("")}</div></section>`
   )).join("");
 }
-function showToast(message) { toastElement.textContent = message; toastElement.classList.add("visible"); clearTimeout(toastTimer); toastTimer = setTimeout(() => toastElement.classList.remove("visible"), 2400); }
+function showToast(message, options = null) {
+  const actionLabel = options && typeof options === "object" ? String(options.actionLabel || "").trim() : "";
+  const onAction = options && typeof options === "object" && typeof options.onAction === "function" ? options.onAction : null;
+  const duration = options && typeof options === "object" && Number(options.duration) > 0 ? Number(options.duration) : (actionLabel && onAction ? 3600 : 2400);
+  toastElement.replaceChildren();
+  toastElement.classList.toggle("has-action", Boolean(actionLabel && onAction));
+  const msgSpan = document.createElement("span");
+  msgSpan.textContent = String(message ?? "");
+  toastElement.appendChild(msgSpan);
+  if (actionLabel && onAction) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "toast-action-btn";
+    btn.textContent = actionLabel;
+    btn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      clearTimeout(toastTimer);
+      toastElement.classList.remove("visible", "has-action");
+      onAction();
+    });
+    toastElement.appendChild(btn);
+  }
+  toastElement.classList.add("visible");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastElement.classList.remove("visible", "has-action"), duration);
+}
 function setSyncLabel(text, state = "ok") {
   if (storageFailures.size) { text = "本机保存失败，请导出"; state = "error"; }
   else if (session && state === "ok" && cloudReadIncomplete) { text = "云端读取不完整"; state = "error"; }
@@ -9103,6 +9128,77 @@ function triggerMobileQuickAdd() {
   else if (["skills", "assets"].includes(currentView)) openEntry(null, currentView);
   else openEntry(null, "notes");
 }
+async function createQuickVoiceNote(rawText) {
+  const trimmed = String(rawText || "").trim();
+  if (!trimmed) return;
+  const html = esc(trimmed).replace(/\n/g, "<br>");
+  const tags = activeNoteTagFilter && noteTags.includes(activeNoteTagFilter)
+    ? [activeNoteTagFilter]
+    : [DEFAULT_NOTE_TAG];
+  const saved = await saveNoteRecord(html, tags, "", { silent: true, immediatePersist: true });
+  if (!saved) {
+    openEntry(null, "notes", { initialText: trimmed });
+    return;
+  }
+  if (currentView === "notes") {
+    requestAnimationFrame(() => {
+      const cardEl = document.querySelector(`.note-card[data-note-card="${CSS.escape(saved.id)}"]`);
+      if (cardEl && typeof pulseElementHighlight === "function") {
+        pulseElementHighlight(cardEl);
+      }
+    });
+  }
+  showToast("已一键发送到小记", {
+    actionLabel: "编辑",
+    duration: 3600,
+    onAction: () => {
+      const latest = entries.find((item) => item.id === saved.id);
+      if (latest) openEntry(latest, "notes");
+    }
+  });
+}
+async function createQuickVoiceTodo(rawText) {
+  const trimmed = String(rawText || "").trim();
+  if (!trimmed) return;
+  const lines = trimmed.split(/\n+/).map((s) => s.trim()).filter(Boolean);
+  const title = lines.length ? lines[0].slice(0, 120).replace(/[\uD800-\uDBFF]$/, "") : trimmed.slice(0, 120);
+  const content = (lines.length > 1 || (lines[0] && lines[0].length > 120))
+    ? trimmed.slice(0, 4000).replace(/[\uD800-\uDBFF]$/, "")
+    : "";
+  const voiceDate = detectNoteDateSuggestion(trimmed);
+  const tagIds = todoTagFilterId && todoTagById(todoTagFilterId) ? [todoTagFilterId] : [];
+  const tagNames = [...new Set(tagIds.map((id) => todoLabelName(id)).filter(Boolean))];
+  const now = new Date().toISOString();
+  const entry = {
+    id: crypto.randomUUID(),
+    kind: "todos",
+    title,
+    content,
+    tags: tagNames,
+    data: {
+      entityType: "task",
+      status: "pending",
+      priority: 0,
+      tagIds,
+      tagId: tagIds[0] || "",
+      completedAt: "",
+      dueStart: voiceDate?.iso || "",
+      dueEnd: "",
+      remindAt: "",
+      subtasks: [],
+      listMigratedAt: now
+    },
+    createdAt: now,
+    updatedAt: now
+  };
+  await saveTodoEntry(entry, { renderBoard: true });
+  const msg = voiceDate?.label ? `已创建待办（${voiceDate.label}）` : "已一键创建待办";
+  showToast(msg, {
+    actionLabel: "编辑",
+    duration: 3600,
+    onAction: () => openTodoDialog("task", entry.id)
+  });
+}
 function initVoiceCapture() {
   if (voiceCapture) return voiceCapture;
   voiceCapture = createVoiceCaptureController({
@@ -9110,11 +9206,19 @@ function initVoiceCapture() {
     getSupabaseUrl: () => SUPABASE_URL,
     getSupabaseKey: () => SUPABASE_PUBLISHABLE_KEY,
     getAccessToken: () => session?.access_token || "",
-    onTranscript: (targetView, text) => {
+    onTranscript: (targetView, text, { mode = "send" } = {}) => {
+      if (mode === "edit") {
+        if (targetView === "todos") {
+          openTodoDialog("task", "", { initialVoiceText: text });
+        } else {
+          openEntry(null, "notes", { initialText: text });
+        }
+        return;
+      }
       if (targetView === "todos") {
-        openTodoDialog("task", "", { initialVoiceText: text });
+        void createQuickVoiceTodo(text);
       } else {
-        openEntry(null, "notes", { initialText: text });
+        void createQuickVoiceNote(text);
       }
     },
     onOpenSettings: () => openSettingsModal(),
