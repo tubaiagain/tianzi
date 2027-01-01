@@ -2,6 +2,14 @@ import { readCompleteEntries, omitPasswords, backupPasswordCards } from "./recor
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from "./config.js";
 import { OverlayStore } from "./overlay-store.js?v=voice-asr-1";
 import {
+  normalizeTagQuery,
+  sortNoteTagsAZ,
+  searchNoteTags,
+  highlightMatchedTagHtml,
+  getContentTagRecommendations,
+  formatRelativeTagTime
+} from "./note-tag-search.js";
+import {
   flushKnowledgeSaves, cancelKnowledgeSaves, hasScheduledKnowledgeSave,
   setKnowledgeContext,
   renderKnowledgeWorkspace,
@@ -367,12 +375,27 @@ function getOrderedNoteTags(stats = getNoteTagStats()) {
   return [...pinned, ...DEFAULT_NOTE_TAGS, ...unpinnedCustom];
 }
 function refreshAllNoteTagPickers() {
-  const modalAuto = document.getElementById("note-tag-picker")?.dataset.autoDefaultTag === "1";
-  const inlineAuto = document.getElementById("note-tag-picker-inline")?.dataset.autoDefaultTag === "1";
-  const modalSelected = selectedNoteTags("note-tag-picker");
-  const inlineSelected = selectedNoteTags("note-tag-picker-inline");
-  renderNoteTagPicker(modalAuto ? [DEFAULT_NOTE_TAG] : modalSelected, "note-tag-picker", { autoDefault: modalAuto });
-  renderNoteTagPicker(inlineAuto ? [DEFAULT_NOTE_TAG] : (inlineSelected.length ? inlineSelected : inlineNoteTags), "note-tag-picker-inline", { autoDefault: inlineAuto });
+  const validSet = new Set(noteTags);
+  ["note-tag-picker", "note-tag-picker-inline"].forEach((pickerId) => {
+    const picker = document.getElementById(pickerId);
+    if (!picker) return;
+    const st = noteTagPickerState.get(pickerId);
+    const autoDefault = st ? st.autoDefault : picker.dataset.autoDefaultTag === "1";
+    const baseSelected = st
+      ? st.selected.filter((tag) => validSet.has(tag))
+      : selectedNoteTags(pickerId).filter((tag) => validSet.has(tag));
+    const fallback = pickerId === "note-tag-picker-inline" && inlineNoteTags.length
+      ? inlineNoteTags.filter((tag) => validSet.has(tag))
+      : [DEFAULT_NOTE_TAG];
+    const nextSelected = autoDefault
+      ? [DEFAULT_NOTE_TAG]
+      : (baseSelected.length ? baseSelected : fallback);
+    const nextAuto = autoDefault || (!baseSelected.length && nextSelected.length === 1 && nextSelected[0] === DEFAULT_NOTE_TAG && !(pickerId === "note-tag-picker-inline" && inlineNoteTags.length));
+    if (st) {
+      st.promotedLeft = st.promotedLeft.filter((tag) => validSet.has(tag) && nextSelected.includes(tag));
+    }
+    renderNoteTagPicker(nextSelected, pickerId, { autoDefault: nextAuto, promoteSelected: false });
+  });
 }
 function writeLocalValue(key, value) {
   try {
@@ -5057,6 +5080,8 @@ function openEntry(entry = null, kind = "notes", options = {}) {
     }
   }
   if (selectedKind === "notes") {
+    closeNoteTagComboboxPopover();
+    closeNoteTagAllDrawer({ restoreFocus: false });
     ensureModalNoteEditorBound();
     const modalEditor = document.querySelector("#modal-note-content");
     const voiceInitialHtml = !entry && options?.initialText
@@ -5066,13 +5091,15 @@ function openEntry(entry = null, kind = "notes", options = {}) {
     const originalHtml = entry ? sanitizeNoteHtml(modalEditor.innerHTML) : "";
     const originalTags = entry?.tags ? [...entry.tags] : [];
     activeModalNoteState = { id: entry?.id || "", isNew: !entry, originalHtml, originalTags };
-    renderNoteTagPicker(entry ? (entry.tags || []) : [DEFAULT_NOTE_TAG], "note-tag-picker", { autoDefault: !entry });
+    renderNoteTagPicker(entry ? (entry.tags || []) : [DEFAULT_NOTE_TAG], "note-tag-picker", { autoDefault: !entry, promoteSelected: Boolean(entry) });
     cancelBtn.hidden = Boolean(entry);
     cancelBtn.textContent = "关闭";
     submitBtn.innerHTML = entry ? "完成 <span>✓</span>" : "保存小记 <span>↗</span>";
     submitBtn.setAttribute("aria-label", entry ? "完成" : "保存小记");
     submitBtn.setAttribute("title", entry ? "完成" : "保存小记");
   } else {
+    closeNoteTagComboboxPopover();
+    closeNoteTagAllDrawer({ restoreFocus: false });
     activeModalNoteState = null;
     cancelBtn.hidden = false;
     cancelBtn.textContent = "取消";
@@ -5081,7 +5108,6 @@ function openEntry(entry = null, kind = "notes", options = {}) {
   showModal("entry-modal");
   if (selectedKind === "notes") {
     const modalEditor = document.querySelector("#modal-note-content");
-    layoutNoteTagOverflow("note-tag-picker");
     refreshMobileSheetImeMetrics("entry-modal");
     placeCaretAtEnd(modalEditor);
     if (entry) {
@@ -5101,132 +5127,784 @@ function startNoteCapture() {
   if (currentView !== "notes") setView("notes");
   requestAnimationFrame(() => document.querySelector("#inline-note-content")?.focus());
 }
-function closeNoteTagOverflowMenu() {
-  OverlayStore.closePopoverIf("note-tag-overflow-menu");
-}
-function updateNoteTagMoreButtonState(picker) {
-  const moreBtn = picker?.querySelector("[data-note-tag-more]");
-  if (!moreBtn) return;
-  const hiddenSelectedCount = [...picker.querySelectorAll("[data-tag][hidden][aria-pressed='true']")].length;
-  moreBtn.classList.toggle("has-selected", hiddenSelectedCount > 0);
-  moreBtn.textContent = hiddenSelectedCount > 0 ? `⋯ ${hiddenSelectedCount}` : "⋯";
-  moreBtn.setAttribute("aria-label", hiddenSelectedCount > 0 ? `更多标签（已选 ${hiddenSelectedCount} 个）` : "更多标签");
-}
-function applyNoteTagButtonToggle(picker, button, pickerId) {
-  const tag = button.dataset.tag;
-  const active = button.getAttribute("aria-pressed") === "true";
-  const isAutoDefault = picker.dataset.autoDefaultTag === "1";
-  if (!active && isAutoDefault && tag !== DEFAULT_NOTE_TAG) {
-    picker.querySelectorAll(`[data-tag]`).forEach((btn) => {
-      if (btn.dataset.tag === DEFAULT_NOTE_TAG) {
-        btn.setAttribute("aria-pressed", "false");
-        btn.classList.remove("selected");
-      }
-    });
-    picker.dataset.autoDefaultTag = "0";
+const NOTE_TAG_POPOVER_ID = "note-tag-combobox-popover";
+const NOTE_TAG_HINT_TEXT = "直接点击单选 · 圆点多选";
+const NOTE_TAG_MATCH_HINT_TEXT = "已有匹配 · 直接点击单选，圆点多选";
+const NOTE_TAG_EMPTY_MATCH_HINT_TEXT = "无匹配 · 直接点击单选，圆点多选";
+const NOTE_TAG_CHECK_SVG = `<svg viewBox="0 0 24 24" width="9" height="9" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg>`;
+const noteTagPickerState = new Map();
+let activeNoteTagComboboxPickerId = "";
+let noteTagComboboxEl = null;
+let noteTagDrawerState = { open: false, multiMode: false, query: "" };
+
+function getNoteTagPickerState(pickerId = "note-tag-picker") {
+  let st = noteTagPickerState.get(pickerId);
+  if (!st) {
+    st = {
+      selected: [DEFAULT_NOTE_TAG],
+      autoDefault: true,
+      promotedLeft: [],
+      lastPopTag: "",
+      multiMode: false,
+      query: ""
+    };
+    noteTagPickerState.set(pickerId, st);
   }
-  button.setAttribute("aria-pressed", String(!active));
-  button.classList.toggle("selected", !active);
-  if (isAutoDefault && tag === DEFAULT_NOTE_TAG && active) {
-    picker.dataset.autoDefaultTag = "0";
+  return st;
+}
+
+function isMobileNoteSheetPicker(pickerId) {
+  if (pickerId !== "note-tag-picker") return false;
+  const modal = document.getElementById("entry-modal");
+  return Boolean(modal && !modal.hidden && modal.classList.contains("note-sheet-mode") && window.matchMedia("(max-width: 700px)").matches);
+}
+
+function getNoteEditorPlainTextForPicker(pickerId) {
+  const editor = pickerId === "note-tag-picker-inline"
+    ? document.getElementById("inline-note-content")
+    : document.getElementById("modal-note-content");
+  if (!editor) return "";
+  return notePlainText(editor.innerHTML, true);
+}
+
+function focusNoteEditorForPicker(pickerId) {
+  const editor = pickerId === "note-tag-picker-inline"
+    ? document.getElementById("inline-note-content")
+    : document.getElementById("modal-note-content");
+  if (editor) placeCaretAtEnd(editor);
+}
+
+function scrollNoteTagBarToStart(pickerId) {
+  const picker = document.getElementById(pickerId);
+  const scroller = picker?.querySelector(".note-tag-scroll");
+  if (scroller && scroller.scrollLeft > 0) {
+    try {
+      scroller.scrollTo({ left: 0, behavior: "smooth" });
+    } catch {
+      scroller.scrollLeft = 0;
+    }
   }
+}
+
+function getOrderedTagsForNotePicker(pickerId) {
+  const st = getNoteTagPickerState(pickerId);
+  const base = getOrderedNoteTags();
+  if (st.autoDefault || !st.promotedLeft.length) return base;
+  const selSet = new Set(st.selected);
+  const promoted = st.promotedLeft.filter((tag) => selSet.has(tag) && base.includes(tag));
+  if (!promoted.length) return base;
+  const promotedSet = new Set(promoted);
+  return [...promoted, ...base.filter((tag) => !promotedSet.has(tag))];
+}
+
+function formatTagStatMeta(stat) {
+  const count = stat?.count || 0;
+  const rel = formatRelativeTagTime(stat?.latestAt || 0);
+  if (count > 0 && rel) return `${count}条 · ${rel}`;
+  if (count > 0) return `${count}条`;
+  return "未使用";
+}
+
+function syncPickerStateSideEffects(pickerId) {
+  const picker = document.getElementById(pickerId);
+  const st = getNoteTagPickerState(pickerId);
+  if (picker) picker.dataset.autoDefaultTag = st.autoDefault ? "1" : "0";
   if (pickerId === "note-tag-picker-inline") {
-    inlineNoteTags = picker.dataset.autoDefaultTag === "1" ? [] : selectedNoteTags(pickerId);
+    inlineNoteTags = st.autoDefault ? [] : [...st.selected];
   }
-  updateNoteTagMoreButtonState(picker);
   syncNoteDraftsSnapshot();
 }
-function openNoteTagOverflowMenu(picker, moreBtn, pickerId) {
-  const hiddenTags = [...picker.querySelectorAll("[data-tag][hidden]")];
-  if (!hiddenTags.length) return;
-  OverlayStore.togglePopover("note-tag-overflow-menu", () => {
-    const menu = document.createElement("div");
-    menu.className = "note-tag-overflow-menu";
-    menu.setAttribute("role", "menu");
-    menu.setAttribute("aria-label", "更多标签");
-    const syncMenuPills = () => {
-      menu.querySelectorAll("[data-overflow-tag]").forEach((pill) => {
-        const real = [...picker.querySelectorAll("[data-tag]")].find((btn) => btn.dataset.tag === pill.dataset.overflowTag);
-        const isSelected = real?.getAttribute("aria-pressed") === "true";
-        pill.classList.toggle("selected", Boolean(isSelected));
-        pill.setAttribute("aria-pressed", String(Boolean(isSelected)));
-      });
-    };
-    hiddenTags.forEach((realBtn) => {
-      const pill = document.createElement("button");
-      pill.type = "button";
-      pill.className = `tag-choice${realBtn.getAttribute("aria-pressed") === "true" ? " selected" : ""}`;
-      pill.dataset.overflowTag = realBtn.dataset.tag;
-      pill.setAttribute("aria-pressed", realBtn.getAttribute("aria-pressed") || "false");
-      pill.textContent = realBtn.dataset.tag;
-      pill.addEventListener("click", (event) => {
-        event.stopPropagation();
-        applyNoteTagButtonToggle(picker, realBtn, pickerId);
-        syncMenuPills();
-      });
-      menu.appendChild(pill);
-    });
-    OverlayStore.openPopover({
-      id: "note-tag-overflow-menu",
-      type: "note-tag-overflow-menu",
-      el: menu,
-      anchorEl: moreBtn,
-      ownerModalId: "entry-modal",
-      placement: "top-end",
-      offset: 8,
-      removeOnClose: true
-    });
-  });
+
+function ensureTagExistsAndPersist(rawName) {
+  const requested = normalizeTagQuery(rawName);
+  if (!requested) return { tag: "", created: false };
+  const existing = noteTags.find((item) => item.toLocaleLowerCase() === requested.toLocaleLowerCase());
+  if (existing) return { tag: existing, created: false };
+  noteTags = [...noteTags, requested];
+  persistNoteTagsLocal();
+  void saveNoteTagsRemote();
+  return { tag: requested, created: true };
 }
-function layoutNoteTagOverflow(pickerId = "note-tag-picker") {
-  if (pickerId !== "note-tag-picker") return;
-  const picker = document.getElementById(pickerId);
-  const modal = document.getElementById("entry-modal");
-  if (!picker || !modal) return;
-  closeNoteTagOverflowMenu();
-  picker.querySelector("[data-note-tag-more]")?.remove();
-  const tagButtons = [...picker.querySelectorAll("[data-tag]")];
-  tagButtons.forEach((btn) => { btn.hidden = false; });
-  if (modal.hidden || !modal.classList.contains("note-sheet-mode") || !window.matchMedia("(max-width: 700px)").matches) return;
-  const addInput = picker.querySelector(".note-tag-add-input");
-  const rowWidth = picker.clientWidth;
-  if (!rowWidth || !addInput || !tagButtons.length) return;
-  const gap = parseFloat(window.getComputedStyle(picker).columnGap || window.getComputedStyle(picker).gap || "8") || 8;
-  const addWidth = addInput.getBoundingClientRect().width;
-  const totalTagsWidth = tagButtons.reduce((sum, btn) => sum + btn.getBoundingClientRect().width + gap, 0);
-  if (totalTagsWidth + addWidth <= rowWidth + 1) return;
-  const moreBtn = document.createElement("button");
-  moreBtn.type = "button";
-  moreBtn.className = "note-tag-more-btn";
-  moreBtn.dataset.noteTagMore = "1";
-  moreBtn.setAttribute("aria-haspopup", "menu");
-  moreBtn.setAttribute("aria-expanded", "false");
-  moreBtn.textContent = "⋯";
-  picker.insertBefore(moreBtn, addInput);
-  const moreReserve = Math.max(moreBtn.getBoundingClientRect().width, 46);
-  const budget = Math.max(0, rowWidth - addWidth - moreReserve - gap * 2);
-  let used = 0;
-  let hiddenCount = 0;
-  tagButtons.forEach((btn) => {
-    const w = btn.getBoundingClientRect().width;
-    const needed = used === 0 ? w : w + gap;
-    if (hiddenCount === 0 && used + needed <= budget) {
-      used += needed;
-    } else {
-      btn.hidden = true;
-      hiddenCount += 1;
+
+function selectNoteTagInState(pickerId, rawName, { promoteLeft = false } = {}) {
+  const { tag, created } = ensureTagExistsAndPersist(rawName);
+  if (!tag) return { tag: "", created: false };
+  const st = getNoteTagPickerState(pickerId);
+  if (st.autoDefault && tag !== DEFAULT_NOTE_TAG) {
+    st.selected = st.selected.filter((item) => item !== DEFAULT_NOTE_TAG);
+    st.autoDefault = false;
+  } else if (st.autoDefault && tag === DEFAULT_NOTE_TAG) {
+    st.autoDefault = false;
+  }
+  if (!st.selected.includes(tag)) {
+    st.selected = [...st.selected, tag];
+  }
+  if (promoteLeft) {
+    st.promotedLeft = [tag, ...st.promotedLeft.filter((item) => item !== tag)];
+    st.lastPopTag = tag;
+  }
+  syncPickerStateSideEffects(pickerId);
+  return { tag, created };
+}
+
+function toggleNoteTagInState(pickerId, tagName, { promoteLeft = false } = {}) {
+  const st = getNoteTagPickerState(pickerId);
+  const isActivelySelected = !st.autoDefault && st.selected.includes(tagName);
+  const isUntouchedDefault = st.autoDefault && tagName === DEFAULT_NOTE_TAG && st.selected.includes(DEFAULT_NOTE_TAG);
+  if (isActivelySelected || isUntouchedDefault) {
+    if (isUntouchedDefault) st.autoDefault = false;
+    st.selected = st.selected.filter((item) => item !== tagName);
+    st.promotedLeft = st.promotedLeft.filter((item) => item !== tagName);
+    if (!st.selected.length) {
+      st.selected = [DEFAULT_NOTE_TAG];
+      st.autoDefault = true;
     }
-  });
-  if (!hiddenCount) {
-    moreBtn.remove();
+    syncPickerStateSideEffects(pickerId);
+    return { selected: false, created: false, tag: tagName };
+  }
+  const res = selectNoteTagInState(pickerId, tagName, { promoteLeft });
+  return { selected: Boolean(res.tag), created: res.created, tag: res.tag };
+}
+
+function closeNoteTagComboboxPopover(reason = "manual") {
+  OverlayStore.closePopoverIf(NOTE_TAG_POPOVER_ID, reason);
+}
+
+function ensureNoteTagComboboxElement() {
+  if (noteTagComboboxEl) return noteTagComboboxEl;
+  const el = document.createElement("div");
+  el.id = NOTE_TAG_POPOVER_ID;
+  el.className = "note-tag-combobox-popover";
+  el.setAttribute("role", "listbox");
+  el.setAttribute("aria-label", "选择或新建标签");
+  el.hidden = true;
+  noteTagComboboxEl = el;
+  return el;
+}
+
+function positionNoteTagComboboxPopover(popEl, anchorEl, pickerId) {
+  if (!popEl) return;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const isMobileSheet = isMobileNoteSheetPicker(pickerId);
+
+  if (isMobileSheet) {
+    const modalPanel = document.querySelector("#entry-modal .modal");
+    const sheetRect = modalPanel?.getBoundingClientRect();
+    const marginX = 12;
+    const width = Math.min(vw - marginX * 2, 440);
+    const gap = 10;
+    const topSafe = 12;
+    const sheetTop = sheetRect ? sheetRect.top : vh * 0.5;
+    const availAbove = Math.max(128, sheetTop - topSafe - gap);
+    const maxH = Math.min(268, availAbove);
+
+    popEl.classList.add("is-mobile-above-sheet");
+    popEl.style.position = "fixed";
+    popEl.style.width = `${Math.round(width)}px`;
+    popEl.style.maxHeight = `${Math.round(maxH)}px`;
+    popEl.style.left = `${Math.round((vw - width) / 2)}px`;
+    popEl.style.right = "auto";
+    const actualH = Math.min(maxH, Math.max(88, popEl.scrollHeight || maxH));
+    const top = Math.max(topSafe, sheetTop - actualH - gap);
+    popEl.style.top = `${Math.round(top)}px`;
+    popEl.style.bottom = "auto";
     return;
   }
-  updateNoteTagMoreButtonState(picker);
-  moreBtn.addEventListener("click", (event) => {
-    event.stopPropagation();
-    openNoteTagOverflowMenu(picker, moreBtn, pickerId);
+
+  popEl.classList.remove("is-mobile-above-sheet");
+  const margin = 10;
+  const width = Math.min(360, vw - margin * 2);
+  popEl.style.position = "fixed";
+  popEl.style.width = `${Math.round(width)}px`;
+
+  const rect = anchorEl?.isConnected ? anchorEl.getBoundingClientRect() : null;
+  if (!rect) {
+    popEl.style.maxHeight = "280px";
+    popEl.style.left = `${Math.round((vw - width) / 2)}px`;
+    popEl.style.top = `${Math.round(vh * 0.25)}px`;
+    popEl.style.right = "auto";
+    popEl.style.bottom = "auto";
+    return;
+  }
+
+  const gap = 6;
+  const spaceBelow = vh - rect.bottom - gap - margin;
+  const spaceAbove = rect.top - gap - margin;
+  const preferAbove = spaceBelow < 210 && spaceAbove > spaceBelow;
+  const avail = Math.max(150, preferAbove ? spaceAbove : spaceBelow);
+  const maxH = Math.min(300, avail);
+  popEl.style.maxHeight = `${Math.round(maxH)}px`;
+
+  const actualH = Math.min(maxH, Math.max(96, popEl.scrollHeight || maxH));
+  const left = Math.max(margin, Math.min(vw - width - margin, rect.left));
+  const top = preferAbove
+    ? Math.max(margin, rect.top - actualH - gap)
+    : Math.min(vh - actualH - margin, rect.bottom + gap);
+
+  popEl.style.left = `${Math.round(left)}px`;
+  popEl.style.top = `${Math.round(top)}px`;
+  popEl.style.right = "auto";
+  popEl.style.bottom = "auto";
+}
+
+function buildTagOptionRowHtml({ tag, hlIndices = [], metaText = "", isSelected = false, isFocused = false, isExact = false, isDrawer = false }) {
+  return `<div class="note-tag-opt-row${isDrawer ? " is-drawer" : ""}">
+    <button type="button" class="note-tag-opt-main${isFocused ? " is-focused" : ""}" data-tag-opt-pick="${esc(tag)}">
+      <span class="note-tag-opt-label"><span class="note-tag-opt-hash">#</span>${highlightMatchedTagHtml(tag, hlIndices, esc)}${isExact ? `<span class="note-tag-opt-exact">已有</span>` : ""}</span>
+      <span class="note-tag-opt-meta">${esc(metaText)}</span>
+    </button>
+    <button type="button" class="note-tag-opt-check" data-tag-opt-multi="${esc(tag)}" aria-label="多选 ${esc(tag)}" aria-pressed="${isSelected}">
+      <span class="note-tag-check-circle${isSelected ? " is-checked" : ""}">${isSelected ? NOTE_TAG_CHECK_SVG : ""}</span>
+    </button>
+  </div>`;
+}
+
+function buildTagCreateRowHtml(query, { isHero = false, isDrawer = false } = {}) {
+  const label = isHero ? `＋ 新建并关联「# ${esc(query)}」` : `＋ 新建「# ${esc(query)}」`;
+  return `<div class="note-tag-opt-row note-tag-create-row${isHero ? " is-create-hero" : " is-create-weak"}${isDrawer ? " is-drawer" : ""}">
+    <button type="button" class="note-tag-opt-main" data-tag-create-pick="${esc(query)}">
+      <span class="note-tag-opt-label note-tag-create-label">${label}</span>
+      ${isHero ? `<span class="note-tag-opt-meta note-tag-create-enter" aria-hidden="true">↵</span>` : ""}
+    </button>
+    <button type="button" class="note-tag-opt-check" data-tag-create-multi="${esc(query)}" aria-label="新建 ${esc(query)} 并继续搜索">
+      <span class="note-tag-check-circle"></span>
+    </button>
+  </div>`;
+}
+
+function renderNoteTagComboboxContent(pickerId) {
+  const popEl = ensureNoteTagComboboxElement();
+  const st = getNoteTagPickerState(pickerId);
+  const stats = getNoteTagStats();
+  const activeSelected = st.autoDefault ? [] : st.selected;
+  const selSet = new Set(activeSelected);
+  const { query, matches, exactMatch } = searchNoteTags(noteTags, st.query, stats);
+  const isMobileSheet = isMobileNoteSheetPicker(pickerId);
+
+  const headerHint = !query
+    ? NOTE_TAG_HINT_TEXT
+    : (matches.length > 0 ? NOTE_TAG_MATCH_HINT_TEXT : NOTE_TAG_EMPTY_MATCH_HINT_TEXT);
+
+  const headerRightHtml = st.multiMode
+    ? `<button type="button" class="note-tag-pop-done" data-pop-done="1">完成${activeSelected.length ? ` (${activeSelected.length})` : ""}</button>`
+    : `${isMobileSheet ? `<button type="button" class="note-tag-pop-all" data-pop-open-all="1">全部 (${noteTags.length}) ›</button>` : ""}<button type="button" class="note-tag-pop-close" data-pop-close="1" aria-label="关闭">×</button>`;
+
+  let bodyHtml = "";
+  if (!query) {
+    const noteText = getNoteEditorPlainTextForPicker(pickerId);
+    const recs = getContentTagRecommendations(noteText, noteTags, selSet, DEFAULT_NOTE_TAGS, stats);
+    if (recs.length) {
+      bodyHtml += `<div class="note-tag-pop-recs"><div class="note-tag-pop-section-label">关联推荐 · 来自正文</div><div class="note-tag-pop-rec-pills">${recs.map((tag) => `<button type="button" class="note-tag-rec-pill" data-tag-rec-pick="${esc(tag)}"># ${esc(tag)}</button>`).join("")}</div></div>`;
+    }
+    const azTags = sortNoteTagsAZ(noteTags);
+    bodyHtml += `<div class="note-tag-pop-list">${azTags.map((tag) => buildTagOptionRowHtml({
+      tag,
+      metaText: formatTagStatMeta(stats.get(tag)),
+      isSelected: selSet.has(tag)
+    })).join("")}</div>`;
+  } else if (matches.length > 0) {
+    bodyHtml += `<div class="note-tag-pop-list">${matches.map((m, idx) => buildTagOptionRowHtml({
+      tag: m.tag,
+      hlIndices: m.indices,
+      metaText: formatTagStatMeta({ count: m.count, latestAt: m.latestAt }),
+      isSelected: selSet.has(m.tag),
+      isFocused: idx === 0,
+      isExact: m.exact
+    })).join("")}</div>`;
+    if (!exactMatch) {
+      bodyHtml += `<div class="note-tag-pop-create-foot">${buildTagCreateRowHtml(query, { isHero: false })}</div>`;
+    }
+  } else {
+    bodyHtml += `<div class="note-tag-pop-empty-create">${buildTagCreateRowHtml(query, { isHero: true })}</div>`;
+  }
+
+  popEl.innerHTML = `<div class="note-tag-pop-head"><span class="note-tag-pop-hint">${esc(headerHint)}</span><div class="note-tag-pop-head-actions">${headerRightHtml}</div></div>${bodyHtml}`;
+
+  // Prevent stealing focus from the combobox input when clicking buttons inside the popover
+  popEl.querySelectorAll("button").forEach((btn) => {
+    btn.addEventListener("mousedown", (event) => event.preventDefault());
+  });
+
+  const clearAndRefocusInput = () => {
+    const picker = document.getElementById(pickerId);
+    const input = picker?.querySelector(".note-tag-add-input");
+    st.query = "";
+    if (input) {
+      input.value = "";
+      syncNoteTagComboboxWidth(input);
+      input.focus();
+    }
+  };
+
+  popEl.querySelector("[data-pop-close]")?.addEventListener("click", () => {
+    closeNoteTagComboboxPopover("close-btn");
+  });
+  popEl.querySelector("[data-pop-done]")?.addEventListener("click", () => {
+    closeNoteTagComboboxPopover("done-btn");
+    scrollNoteTagBarToStart(pickerId);
+    focusNoteEditorForPicker(pickerId);
+  });
+  popEl.querySelector("[data-pop-open-all]")?.addEventListener("click", () => {
+    const initialQuery = st.query;
+    closeNoteTagComboboxPopover("open-all-drawer");
+    openNoteTagAllDrawer(initialQuery);
+  });
+
+  popEl.querySelectorAll("[data-tag-rec-pick]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tag = btn.dataset.tagRecPick;
+      if (!tag) return;
+      selectNoteTagInState(pickerId, tag, { promoteLeft: true });
+      renderNoteTagPillsOnly(pickerId);
+      scrollNoteTagBarToStart(pickerId);
+      if (st.multiMode) {
+        clearAndRefocusInput();
+        renderNoteTagComboboxContent(pickerId);
+        OverlayStore.repositionActivePopover();
+      } else {
+        closeNoteTagComboboxPopover("select-rec");
+        focusNoteEditorForPicker(pickerId);
+      }
+    });
+  });
+
+  // Left body click = Single-select & Go (unless already selected -> unselect & stay briefly)
+  popEl.querySelectorAll("[data-tag-opt-pick]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tag = btn.dataset.tagOptPick;
+      if (!tag) return;
+      const alreadyActive = !st.autoDefault && st.selected.includes(tag);
+      if (alreadyActive) {
+        toggleNoteTagInState(pickerId, tag, { promoteLeft: true });
+        renderNoteTagPillsOnly(pickerId);
+        renderNoteTagComboboxContent(pickerId);
+        OverlayStore.repositionActivePopover();
+        return;
+      }
+      selectNoteTagInState(pickerId, tag, { promoteLeft: true });
+      renderNoteTagPillsOnly(pickerId);
+      scrollNoteTagBarToStart(pickerId);
+      closeNoteTagComboboxPopover("select-single");
+      focusNoteEditorForPicker(pickerId);
+    });
+  });
+
+  // Right circle click = Multi-select & Stay (clear input so user can immediately search next!)
+  popEl.querySelectorAll("[data-tag-opt-multi]").forEach((btn) => {
+    btn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      const tag = btn.dataset.tagOptMulti;
+      if (!tag) return;
+      st.multiMode = true;
+      toggleNoteTagInState(pickerId, tag, { promoteLeft: true });
+      renderNoteTagPillsOnly(pickerId);
+      scrollNoteTagBarToStart(pickerId);
+      clearAndRefocusInput();
+      renderNoteTagComboboxContent(pickerId);
+      OverlayStore.repositionActivePopover();
+    });
+  });
+
+  // Create row left body = Create & Go
+  popEl.querySelectorAll("[data-tag-create-pick]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const raw = btn.dataset.tagCreatePick;
+      const { tag, created } = selectNoteTagInState(pickerId, raw, { promoteLeft: true });
+      if (!tag) return;
+      renderNoteTagPillsOnly(pickerId);
+      scrollNoteTagBarToStart(pickerId);
+      closeNoteTagComboboxPopover("create-single");
+      focusNoteEditorForPicker(pickerId);
+      if (created) showToast(`已新建并选中「# ${tag}」`);
+    });
+  });
+
+  // Create row right circle = Create & Stay (clear input to continue searching next!)
+  popEl.querySelectorAll("[data-tag-create-multi]").forEach((btn) => {
+    btn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      const raw = btn.dataset.tagCreateMulti;
+      st.multiMode = true;
+      const { tag, created } = selectNoteTagInState(pickerId, raw, { promoteLeft: true });
+      if (!tag) return;
+      renderNoteTagPillsOnly(pickerId);
+      scrollNoteTagBarToStart(pickerId);
+      clearAndRefocusInput();
+      renderNoteTagComboboxContent(pickerId);
+      OverlayStore.repositionActivePopover();
+      if (created) showToast(`已新建「# ${tag}」，可继续搜下一个`);
+    });
   });
 }
+
+function openNoteTagComboboxPopover(pickerId) {
+  const picker = document.getElementById(pickerId);
+  const input = picker?.querySelector(".note-tag-add-input");
+  if (!picker || !input) return;
+  const popEl = ensureNoteTagComboboxElement();
+  activeNoteTagComboboxPickerId = pickerId;
+  const isMobileSheet = isMobileNoteSheetPicker(pickerId);
+  const entryModal = document.getElementById("entry-modal");
+  if (isMobileSheet && entryModal) {
+    entryModal.classList.add("is-tag-pop-open");
+  }
+  renderNoteTagComboboxContent(pickerId);
+
+  OverlayStore.openPopover({
+    id: NOTE_TAG_POPOVER_ID,
+    type: NOTE_TAG_POPOVER_ID,
+    el: popEl,
+    anchorEl: input,
+    ownerModalId: pickerId === "note-tag-picker" ? "entry-modal" : null,
+    updateIfSame: true,
+    closeOnScroll: pickerId === "note-tag-picker-inline",
+    containsTarget: (target) => Boolean(picker.contains(target)),
+    positionFn: (el, anchor) => positionNoteTagComboboxPopover(el, anchor, pickerId),
+    onClose: () => {
+      const st = getNoteTagPickerState(pickerId);
+      st.multiMode = false;
+      st.query = "";
+      const curPicker = document.getElementById(pickerId);
+      const curInput = curPicker?.querySelector(".note-tag-add-input");
+      if (curInput) {
+        curInput.value = "";
+        curInput.classList.remove("is-pop-open");
+        syncNoteTagComboboxWidth(curInput);
+      }
+      if (activeNoteTagComboboxPickerId === pickerId) {
+        activeNoteTagComboboxPickerId = "";
+      }
+      if (pickerId === "note-tag-picker") {
+        document.getElementById("entry-modal")?.classList.remove("is-tag-pop-open");
+        requestAnimationFrame(() => refreshMobileSheetImeMetrics("entry-modal"));
+      }
+    }
+  });
+
+  input.classList.add("is-pop-open");
+  requestAnimationFrame(() => {
+    OverlayStore.repositionActivePopover();
+    if (isMobileSheet) refreshMobileSheetImeMetrics("entry-modal");
+  });
+}
+
+function handleNoteTagComboboxEnter(pickerId) {
+  const st = getNoteTagPickerState(pickerId);
+  const stats = getNoteTagStats();
+  const { query, matches, exactMatch } = searchNoteTags(noteTags, st.query, stats);
+  if (!query) return;
+  const target = exactMatch ? exactMatch.tag : (matches.length ? matches[0].tag : query);
+  const { tag, created } = selectNoteTagInState(pickerId, target, { promoteLeft: true });
+  if (!tag) return;
+  renderNoteTagPillsOnly(pickerId);
+  scrollNoteTagBarToStart(pickerId);
+  if (st.multiMode) {
+    const picker = document.getElementById(pickerId);
+    const input = picker?.querySelector(".note-tag-add-input");
+    st.query = "";
+    if (input) {
+      input.value = "";
+      syncNoteTagComboboxWidth(input);
+      input.focus();
+    }
+    renderNoteTagComboboxContent(pickerId);
+    OverlayStore.repositionActivePopover();
+  } else {
+    closeNoteTagComboboxPopover("enter-commit");
+    focusNoteEditorForPicker(pickerId);
+  }
+  if (created) showToast(`已新建并选中「# ${tag}」`);
+}
+
+// ---------- Mobile Single-Backdrop All-Tags Drawer (inside #entry-modal .modal) ----------
+function ensureNoteTagAllDrawerElement() {
+  const modalPanel = document.querySelector("#entry-modal .modal");
+  if (!modalPanel) return null;
+  let drawer = modalPanel.querySelector("#note-tag-all-drawer");
+  if (drawer) return drawer;
+  drawer = document.createElement("div");
+  drawer.id = "note-tag-all-drawer";
+  drawer.className = "note-tag-all-drawer";
+  drawer.hidden = true;
+  drawer.innerHTML = `
+    <div class="note-tag-drawer-handle" aria-hidden="true"><span></span></div>
+    <div class="note-tag-drawer-head">
+      <h3 class="note-tag-drawer-title">全部标签</h3>
+      <div class="note-tag-drawer-head-right" id="note-tag-drawer-head-right"></div>
+    </div>
+    <div class="note-tag-drawer-search">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+      <input type="text" id="note-tag-drawer-input" placeholder="搜索标签（支持拼音）或新建..." autocomplete="off" enterkeyhint="search" aria-label="搜索全部标签或新建" />
+      <button type="button" id="note-tag-drawer-clear" class="note-tag-drawer-clear" aria-label="清空搜索" hidden>×</button>
+    </div>
+    <div class="note-tag-drawer-chips" id="note-tag-drawer-chips" hidden></div>
+    <div class="note-tag-drawer-hint-bar" id="note-tag-drawer-hint-bar"></div>
+    <div class="note-tag-drawer-list" id="note-tag-drawer-list"></div>
+  `;
+  modalPanel.appendChild(drawer);
+
+  const input = drawer.querySelector("#note-tag-drawer-input");
+  const clearBtn = drawer.querySelector("#note-tag-drawer-clear");
+  const listEl = drawer.querySelector("#note-tag-drawer-list");
+
+  input.addEventListener("input", () => {
+    noteTagDrawerState.query = input.value;
+    renderNoteTagAllDrawerBody();
+  });
+  input.addEventListener("keydown", (event) => {
+    if (event.isComposing) return;
+    if (event.key === "Enter") {
+      event.preventDefault();
+      handleNoteTagAllDrawerEnter();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeNoteTagAllDrawer();
+    }
+  });
+  clearBtn.addEventListener("click", () => {
+    noteTagDrawerState.query = "";
+    input.value = "";
+    renderNoteTagAllDrawerBody();
+    input.focus();
+  });
+
+  // Scroll-to-dismiss mobile keyboard so full A-Z list opens up
+  let lastBlurAt = 0;
+  const blurOnListScroll = () => {
+    if (document.activeElement !== input) return;
+    const now = Date.now();
+    if (now - lastBlurAt < 280) return;
+    lastBlurAt = now;
+    input.blur();
+  };
+  listEl.addEventListener("scroll", () => {
+    if (listEl.scrollTop > 10) blurOnListScroll();
+  }, { passive: true });
+  listEl.addEventListener("touchmove", blurOnListScroll, { passive: true });
+
+  return drawer;
+}
+
+function renderNoteTagAllDrawerBody() {
+  const drawer = document.getElementById("note-tag-all-drawer");
+  if (!drawer || drawer.hidden) return;
+  const st = getNoteTagPickerState("note-tag-picker");
+  const stats = getNoteTagStats();
+  const activeSelected = st.autoDefault ? [] : st.selected;
+  const selSet = new Set(activeSelected);
+  const { query, matches, exactMatch } = searchNoteTags(noteTags, noteTagDrawerState.query, stats);
+
+  const input = drawer.querySelector("#note-tag-drawer-input");
+  const clearBtn = drawer.querySelector("#note-tag-drawer-clear");
+  if (input) {
+    input.placeholder = noteTagDrawerState.multiMode ? "搜索或新建下一个标签..." : "搜索标签（支持拼音）或新建...";
+    if (input.value !== noteTagDrawerState.query) input.value = noteTagDrawerState.query;
+  }
+  if (clearBtn) clearBtn.hidden = !noteTagDrawerState.query;
+
+  const headRight = drawer.querySelector("#note-tag-drawer-head-right");
+  headRight.innerHTML = noteTagDrawerState.multiMode
+    ? `<button type="button" class="note-tag-drawer-done" data-drawer-done="1">完成${activeSelected.length ? ` (${activeSelected.length})` : ""}</button>`
+    : `<button type="button" class="app-sheet-close" data-drawer-close="1" aria-label="返回正文">×</button>`;
+  headRight.querySelector("[data-drawer-close]")?.addEventListener("click", () => closeNoteTagAllDrawer());
+  headRight.querySelector("[data-drawer-done]")?.addEventListener("click", () => closeNoteTagAllDrawer());
+
+  const chipsEl = drawer.querySelector("#note-tag-drawer-chips");
+  if (activeSelected.length > 0) {
+    chipsEl.hidden = false;
+    chipsEl.innerHTML = activeSelected.map((tag) => `<button type="button" class="note-tag-drawer-chip" data-drawer-remove="${esc(tag)}"><span># ${esc(tag)}</span><span aria-hidden="true">×</span></button>`).join("");
+    chipsEl.querySelectorAll("[data-drawer-remove]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        toggleNoteTagInState("note-tag-picker", btn.dataset.drawerRemove, { promoteLeft: true });
+        renderNoteTagPillsOnly("note-tag-picker");
+        renderNoteTagAllDrawerBody();
+      });
+    });
+  } else {
+    chipsEl.hidden = true;
+    chipsEl.innerHTML = "";
+  }
+
+  const hintBar = drawer.querySelector("#note-tag-drawer-hint-bar");
+  hintBar.innerHTML = `<span>${esc(!query ? NOTE_TAG_HINT_TEXT : (matches.length > 0 ? NOTE_TAG_MATCH_HINT_TEXT : NOTE_TAG_EMPTY_MATCH_HINT_TEXT))}</span>${!query ? `<span class="note-tag-drawer-az">A–Z</span>` : ""}`;
+
+  const listEl = drawer.querySelector("#note-tag-drawer-list");
+  let html = "";
+  if (!query) {
+    const noteText = getNoteEditorPlainTextForPicker("note-tag-picker");
+    const recs = getContentTagRecommendations(noteText, noteTags, selSet, DEFAULT_NOTE_TAGS, stats);
+    if (recs.length) {
+      html += `<div class="note-tag-drawer-recs"><div class="note-tag-pop-section-label">关联推荐 · 来自正文</div><div class="note-tag-pop-rec-pills">${recs.map((tag) => `<button type="button" class="note-tag-rec-pill" data-drawer-rec="${esc(tag)}"># ${esc(tag)}</button>`).join("")}</div></div>`;
+    }
+    const azTags = sortNoteTagsAZ(noteTags);
+    html += azTags.map((tag) => buildTagOptionRowHtml({
+      tag,
+      metaText: formatTagStatMeta(stats.get(tag)),
+      isSelected: selSet.has(tag),
+      isDrawer: true
+    })).join("");
+  } else if (matches.length > 0) {
+    html += matches.map((m, idx) => buildTagOptionRowHtml({
+      tag: m.tag,
+      hlIndices: m.indices,
+      metaText: formatTagStatMeta({ count: m.count, latestAt: m.latestAt }),
+      isSelected: selSet.has(m.tag),
+      isFocused: idx === 0,
+      isExact: m.exact,
+      isDrawer: true
+    })).join("");
+    if (!exactMatch) {
+      html += `<div class="note-tag-drawer-create-wrap">${buildTagCreateRowHtml(query, { isHero: false, isDrawer: true })}</div>`;
+    }
+  } else {
+    html += `<div class="note-tag-drawer-create-wrap">${buildTagCreateRowHtml(query, { isHero: true, isDrawer: true })}</div>`;
+  }
+
+  listEl.innerHTML = html;
+
+  const clearDrawerInput = () => {
+    noteTagDrawerState.query = "";
+    if (input) input.value = "";
+  };
+
+  listEl.querySelectorAll("[data-drawer-rec]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tag = btn.dataset.drawerRec;
+      if (!tag) return;
+      selectNoteTagInState("note-tag-picker", tag, { promoteLeft: true });
+      renderNoteTagPillsOnly("note-tag-picker");
+      if (noteTagDrawerState.multiMode) {
+        renderNoteTagAllDrawerBody();
+      } else {
+        closeNoteTagAllDrawer();
+      }
+    });
+  });
+
+  listEl.querySelectorAll("[data-tag-opt-pick]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tag = btn.dataset.tagOptPick;
+      if (!tag) return;
+      const alreadyActive = !st.autoDefault && st.selected.includes(tag);
+      if (alreadyActive) {
+        toggleNoteTagInState("note-tag-picker", tag, { promoteLeft: true });
+        renderNoteTagPillsOnly("note-tag-picker");
+        renderNoteTagAllDrawerBody();
+        return;
+      }
+      selectNoteTagInState("note-tag-picker", tag, { promoteLeft: true });
+      renderNoteTagPillsOnly("note-tag-picker");
+      closeNoteTagAllDrawer();
+    });
+  });
+
+  listEl.querySelectorAll("[data-tag-opt-multi]").forEach((btn) => {
+    btn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      const tag = btn.dataset.tagOptMulti;
+      if (!tag) return;
+      noteTagDrawerState.multiMode = true;
+      toggleNoteTagInState("note-tag-picker", tag, { promoteLeft: true });
+      renderNoteTagPillsOnly("note-tag-picker");
+      clearDrawerInput();
+      renderNoteTagAllDrawerBody();
+    });
+  });
+
+  listEl.querySelectorAll("[data-tag-create-pick]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const { tag, created } = selectNoteTagInState("note-tag-picker", btn.dataset.tagCreatePick, { promoteLeft: true });
+      if (!tag) return;
+      renderNoteTagPillsOnly("note-tag-picker");
+      closeNoteTagAllDrawer();
+      if (created) showToast(`已新建并选中「# ${tag}」`);
+    });
+  });
+
+  listEl.querySelectorAll("[data-tag-create-multi]").forEach((btn) => {
+    btn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      noteTagDrawerState.multiMode = true;
+      const { tag, created } = selectNoteTagInState("note-tag-picker", btn.dataset.tagCreateMulti, { promoteLeft: true });
+      if (!tag) return;
+      renderNoteTagPillsOnly("note-tag-picker");
+      clearDrawerInput();
+      renderNoteTagAllDrawerBody();
+      if (created) showToast(`已新建「# ${tag}」，可继续搜下一个`);
+    });
+  });
+}
+
+function handleNoteTagAllDrawerEnter() {
+  const stats = getNoteTagStats();
+  const { query, matches, exactMatch } = searchNoteTags(noteTags, noteTagDrawerState.query, stats);
+  if (!query) return;
+  const target = exactMatch ? exactMatch.tag : (matches.length ? matches[0].tag : query);
+  const { tag, created } = selectNoteTagInState("note-tag-picker", target, { promoteLeft: true });
+  if (!tag) return;
+  renderNoteTagPillsOnly("note-tag-picker");
+  if (noteTagDrawerState.multiMode) {
+    noteTagDrawerState.query = "";
+    renderNoteTagAllDrawerBody();
+  } else {
+    closeNoteTagAllDrawer();
+  }
+  if (created) showToast(`已新建并选中「# ${tag}」`);
+}
+
+function openNoteTagAllDrawer(initialQuery = "") {
+  const modal = document.getElementById("entry-modal");
+  if (!modal || modal.hidden) return;
+  const drawer = ensureNoteTagAllDrawerElement();
+  if (!drawer) return;
+  const st = getNoteTagPickerState("note-tag-picker");
+  const activeCount = st.autoDefault ? 0 : st.selected.length;
+  noteTagDrawerState = {
+    open: true,
+    multiMode: activeCount >= 2,
+    query: String(initialQuery || "")
+  };
+  modal.classList.add("is-tag-drawer-open");
+  drawer.hidden = false;
+  renderNoteTagAllDrawerBody();
+  requestAnimationFrame(() => {
+    refreshMobileSheetImeMetrics("entry-modal");
+    const input = drawer.querySelector("#note-tag-drawer-input");
+    if (input) {
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+    }
+  });
+}
+
+function closeNoteTagAllDrawer({ restoreFocus = true } = {}) {
+  const modal = document.getElementById("entry-modal");
+  const drawer = document.getElementById("note-tag-all-drawer");
+  const wasOpen = noteTagDrawerState.open || Boolean(modal?.classList.contains("is-tag-drawer-open"));
+  noteTagDrawerState = { open: false, multiMode: false, query: "" };
+  if (drawer) drawer.hidden = true;
+  if (modal) modal.classList.remove("is-tag-drawer-open");
+  if (!wasOpen) return false;
+  const st = getNoteTagPickerState("note-tag-picker");
+  if (!st.autoDefault && st.selected.length) {
+    st.promotedLeft = [...st.selected];
+    renderNoteTagPillsOnly("note-tag-picker");
+    scrollNoteTagBarToStart("note-tag-picker");
+  }
+  requestAnimationFrame(() => {
+    refreshMobileSheetImeMetrics("entry-modal");
+    if (restoreFocus) focusNoteEditorForPicker("note-tag-picker");
+  });
+  return true;
+}
+
+function closeNoteTagAllDrawerIfOpen() {
+  if (!noteTagDrawerState.open) return false;
+  return closeNoteTagAllDrawer({ restoreFocus: true });
+}
+
 let noteTagInputSizer = null;
 function syncNoteTagInputWidth(input) {
   if (!input) return;
@@ -5252,58 +5930,138 @@ function syncNoteTagInputWidth(input) {
     2;
   input.style.width = `${Math.ceil(textWidth + chrome)}px`;
 }
+
+// Scheme 1 width behavior: compact on idle & empty focus, smoothly widens as user types!
+function syncNoteTagComboboxWidth(input) {
+  if (!input) return;
+  if (!input.value) {
+    input.style.width = "";
+    return;
+  }
+  syncNoteTagInputWidth(input);
+}
+
 function selectedNoteTags(pickerId = "note-tag-picker") {
+  const st = noteTagPickerState.get(pickerId);
+  if (st) return [...st.selected];
   return [...document.querySelectorAll(`#${pickerId} [aria-pressed=true]`)].map((button) => button.dataset.tag);
 }
-function renderNoteTagPicker(selected = [], pickerId = "note-tag-picker", { autoDefault = false } = {}) {
+
+function renderNoteTagPillsOnly(pickerId = "note-tag-picker") {
+  const picker = document.getElementById(pickerId);
+  const scroller = picker?.querySelector(".note-tag-scroll");
+  if (!picker || !scroller) return;
+  const st = getNoteTagPickerState(pickerId);
+  const selectedSet = new Set(st.selected);
+  const orderedTags = getOrderedTagsForNotePicker(pickerId);
+  const popTag = st.lastPopTag;
+  st.lastPopTag = "";
+
+  scroller.innerHTML = orderedTags.map((tag) => {
+    const isSel = selectedSet.has(tag);
+    const isAuto = isSel && st.autoDefault && tag === DEFAULT_NOTE_TAG;
+    const cls = `tag-choice${isSel ? " selected" : ""}${isAuto ? " is-auto-default" : ""}${popTag === tag && isSel && !isAuto ? " is-just-added" : ""}`;
+    const suffix = isAuto
+      ? `<span class="tag-choice-default">默认</span>`
+      : (isSel ? `<span class="tag-choice-x" aria-hidden="true">×</span>` : "");
+    return `<button type="button" class="${cls}" data-tag="${esc(tag)}" aria-pressed="${isSel}"><span class="tag-choice-text">${esc(tag)}</span>${suffix}</button>`;
+  }).join("");
+
+  scroller.querySelectorAll("[data-tag]").forEach((button) => {
+    button.addEventListener("click", () => {
+      // Locked preference: inline tap on visible pills toggles in place without jumping left!
+      toggleNoteTagInState(pickerId, button.dataset.tag, { promoteLeft: false });
+      renderNoteTagPillsOnly(pickerId);
+      if (activeNoteTagComboboxPickerId === pickerId && OverlayStore.isPopoverOpen(NOTE_TAG_POPOVER_ID)) {
+        renderNoteTagComboboxContent(pickerId);
+        OverlayStore.repositionActivePopover();
+      }
+    });
+  });
+}
+
+function ensureNoteTagPickerShell(pickerId) {
+  const picker = document.getElementById(pickerId);
+  if (!picker) return null;
+  let input = picker.querySelector(".note-tag-add-input");
+  if (input && picker.querySelector(".note-tag-scroll")) return input;
+
+  picker.innerHTML = `<div class="note-tag-scroll-wrap"><div class="note-tag-scroll" role="group" aria-label="小记标签"></div></div><div class="note-tag-input-slot"><input type="text" class="note-tag-add-input" placeholder="＋ 搜/建" aria-label="搜索或新建标签" autocomplete="off" enterkeyhint="done" /></div>`;
+  input = picker.querySelector(".note-tag-add-input");
+
+  input.addEventListener("focus", () => {
+    const st = getNoteTagPickerState(pickerId);
+    st.query = input.value;
+    syncNoteTagComboboxWidth(input);
+    openNoteTagComboboxPopover(pickerId);
+  });
+  input.addEventListener("input", () => {
+    const st = getNoteTagPickerState(pickerId);
+    st.query = input.value;
+    syncNoteTagComboboxWidth(input);
+    if (activeNoteTagComboboxPickerId === pickerId && OverlayStore.isPopoverOpen(NOTE_TAG_POPOVER_ID)) {
+      renderNoteTagComboboxContent(pickerId);
+      OverlayStore.repositionActivePopover();
+    } else {
+      openNoteTagComboboxPopover(pickerId);
+    }
+  });
+  input.addEventListener("compositionend", () => {
+    const st = getNoteTagPickerState(pickerId);
+    st.query = input.value;
+    syncNoteTagComboboxWidth(input);
+    if (activeNoteTagComboboxPickerId === pickerId && OverlayStore.isPopoverOpen(NOTE_TAG_POPOVER_ID)) {
+      renderNoteTagComboboxContent(pickerId);
+      OverlayStore.repositionActivePopover();
+    }
+  });
+  input.addEventListener("keydown", (event) => {
+    if (event.isComposing) return;
+    if (event.key === "Enter") {
+      event.preventDefault();
+      handleNoteTagComboboxEnter(pickerId);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeNoteTagComboboxPopover("escape");
+      input.blur();
+    }
+  });
+  // Intentionally NO blur auto-create: dismissing without explicit select/Enter never creates stray tags!
+  return input;
+}
+
+function renderNoteTagPicker(selected = [], pickerId = "note-tag-picker", { autoDefault = false, promoteSelected = true } = {}) {
   const picker = document.getElementById(pickerId);
   if (!picker) return;
-  closeNoteTagOverflowMenu();
-  picker.dataset.autoDefaultTag = autoDefault ? "1" : "0";
-  const selectedSet = new Set(selected);
-  const orderedTags = getOrderedNoteTags();
-  picker.innerHTML = `${orderedTags.map((tag) => `<button type="button" class="tag-choice${selectedSet.has(tag) ? " selected" : ""}" data-tag="${esc(tag)}" aria-pressed="${selectedSet.has(tag)}">${esc(tag)}</button>`).join("")}<input type="text" class="note-tag-add-input" placeholder="＋ 添加标签" aria-label="输入并添加标签" />`;
-  picker.querySelectorAll("[data-tag]").forEach((button) => button.addEventListener("click", () => {
-    applyNoteTagButtonToggle(picker, button, pickerId);
-  }));
-  const input = picker.querySelector(".note-tag-add-input");
-  const refreshInputSize = () => {
-    syncNoteTagInputWidth(input);
-    if (pickerId === "note-tag-picker") layoutNoteTagOverflow(pickerId);
-  };
-  input.addEventListener("focus", () => closeNoteTagOverflowMenu());
-  input.addEventListener("input", refreshInputSize);
-  input.addEventListener("compositionend", refreshInputSize);
-  input.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") { event.preventDefault(); input.dataset.committing = "true"; addAndSelectNoteTag(input.value, pickerId); }
-  });
-  input.addEventListener("blur", () => { if (input.value.trim() && input.dataset.committing !== "true") addAndSelectNoteTag(input.value, pickerId); });
-  syncNoteTagInputWidth(input);
-  if (pickerId === "note-tag-picker") requestAnimationFrame(refreshInputSize);
-}
-async function addAndSelectNoteTag(value, pickerId) {
-  const requested = String(value || "").trim();
-  if (!requested) return;
-  const picker = document.getElementById(pickerId);
-  const existing = noteTags.find((tag) => tag.toLocaleLowerCase() === requested.toLocaleLowerCase());
-  const tag = existing || requested;
-  if (!existing) noteTags = [...noteTags, tag];
-  const isAutoDefault = picker?.dataset.autoDefaultTag === "1";
-  let currentSelected = selectedNoteTags(pickerId);
-  let nextAutoDefault = isAutoDefault;
-  if (isAutoDefault && tag !== DEFAULT_NOTE_TAG) {
-    currentSelected = currentSelected.filter((item) => item !== DEFAULT_NOTE_TAG);
-    nextAutoDefault = false;
-  } else if (isAutoDefault && tag === DEFAULT_NOTE_TAG) {
-    nextAutoDefault = false;
+  if (activeNoteTagComboboxPickerId === pickerId) {
+    closeNoteTagComboboxPopover("rerender");
   }
-  const selected = [...new Set([...currentSelected, tag])];
-  if (pickerId === "note-tag-picker-inline") inlineNoteTags = nextAutoDefault ? [] : selected;
-  persistNoteTagsLocal();
-  renderNoteTagPicker(selected, pickerId, { autoDefault: nextAutoDefault });
-  syncNoteDraftsSnapshot();
-  if (!existing) await saveNoteTagsRemote();
-  showToast(existing ? "已选择这个标签" : "标签已添加并选中");
+  const st = getNoteTagPickerState(pickerId);
+  const cleanSelected = [...new Set((selected || []).filter(Boolean))];
+  const nextAuto = Boolean(autoDefault) && (!cleanSelected.length || (cleanSelected.length === 1 && cleanSelected[0] === DEFAULT_NOTE_TAG));
+  st.selected = cleanSelected.length ? cleanSelected : [DEFAULT_NOTE_TAG];
+  st.autoDefault = nextAuto;
+  if (promoteSelected) {
+    st.promotedLeft = nextAuto ? [] : [...st.selected];
+  } else {
+    const selSet = new Set(st.selected);
+    st.promotedLeft = st.promotedLeft.filter((tag) => selSet.has(tag));
+  }
+  st.query = "";
+  st.multiMode = false;
+  picker.dataset.autoDefaultTag = st.autoDefault ? "1" : "0";
+
+  const input = ensureNoteTagPickerShell(pickerId);
+  if (input) {
+    input.value = "";
+    input.classList.remove("is-pop-open");
+    syncNoteTagComboboxWidth(input);
+  }
+  renderNoteTagPillsOnly(pickerId);
+  if (promoteSelected && !nextAuto) {
+    scrollNoteTagBarToStart(pickerId);
+  }
 }
 let editingTagManagerName = "";
 function renderTagManager() {
@@ -5417,10 +6175,10 @@ function renderTagManager() {
     persistLocal();
     await saveNoteTagsRemote();
     for (const entry of changed) await saveRemote(entry);
-    const modalPicker = document.getElementById("note-tag-picker");
-    if (modalPicker) {
-      modalPicker.querySelectorAll("[data-tag]").forEach((btn) => { if (btn.dataset.tag === oldTag) btn.dataset.tag = nextTag; });
-    }
+    noteTagPickerState.forEach((st) => {
+      st.selected = [...new Set(st.selected.map((item) => (item === oldTag ? nextTag : item)))];
+      st.promotedLeft = [...new Set(st.promotedLeft.map((item) => (item === oldTag ? nextTag : item)))];
+    });
     renderTagManager();
     refreshAllNoteTagPickers();
     render();
@@ -6159,6 +6917,8 @@ function initMobileImeBridge() {
 initMobileImeBridge();
 
 function dismissEntryModal(reason = "exit") {
+  closeNoteTagComboboxPopover("modal-dismiss");
+  closeNoteTagAllDrawer({ restoreFocus: false });
   const modal = document.getElementById("entry-modal");
   if (modal && document.activeElement && modal.contains(document.activeElement)) {
     prepareMobileSheetImeClosing("entry-modal");
@@ -9814,7 +10574,7 @@ window.addEventListener("resize", () => {
   lastNoteLayoutResizeWidth = nextWidth;
   const entryModal = document.querySelector("#entry-modal");
   if (entryModal && !entryModal.hidden && entryModal.classList.contains("note-sheet-mode")) {
-    layoutNoteTagOverflow("note-tag-picker");
+    OverlayStore.repositionActivePopover();
     refreshMobileSheetImeMetrics("entry-modal");
   }
   if (currentView !== "notes" || noteCollapseResizeRaf) return;
@@ -10751,7 +11511,17 @@ document.addEventListener("touchmove", (e) => {
   if (e.cancelable) e.preventDefault();
 }, { passive: false });
 
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && closeNoteTagAllDrawerIfOpen()) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+}, true);
+
 function handleAppBack() {
+  if (closeNoteTagAllDrawerIfOpen()) {
+    return true;
+  }
   if (OverlayStore.dismissTopOverlay("popstate")) {
     return true;
   }
