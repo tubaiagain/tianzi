@@ -34,7 +34,7 @@ Triggered in a main-repo `main` conversation (in Mode A separate windows, instru
   3. **Archive docs & Bug Postmortem Gate (once for entire batch)**: Fold all merged changes/pending handoffs into `README.md` and `开发者须知/*` (never skip Bug Postmortem Gate for bug fixes), and `git -C "<MainRoot>" rm` merged pending files.
   4. **Bump `?v=...` & version (once)**: Refresh changed `?v=...` in `index.html`/ES imports, `APP_WEB_VERSION`/`APP_WEB_UPDATED_AT`, and `version.json`.
   5. **Verify (once)**: Run `node --check` on modified `.js`, `version.json` check, `node tests/integrity.mjs` when applicable, and overlay/`z-index` audit if UI/CSS changed.
-  6. **Commit, push, clean & unlock**: Explicitly stage intended files (never `git add .`), commit, and `push origin main`. Stop preview servers; run `.\scripts\wt.ps1 clean <slug>` ONLY for `.worktrees/` or `../2026-wt/` worktrees (leave external IDE/Antigravity Worktrees for IDE UI); ALWAYS run `.\scripts\wt.ps1 unlock`. Report summary + `https://2633310.xyz/`.
+  6. **Commit, push, clean, archive & unlock**: Explicitly stage intended files (never `git add .`), commit, and `push origin main`. Stop preview servers; remove merged worktrees & local branches (run `.\scripts\wt.ps1 clean <slug>` for `.worktrees/` or `../2026-wt/` worktrees, and `git worktree remove` + `git branch -d` + `git worktree prune` for clean, fully merged external IDE/Antigravity Worktrees); archive each merged worktree's associated Antigravity conversation via `ConversationService/UpdateConversation` (`{"annotations": {"archived": true}}`, using the `conversations` skill); ALWAYS run `.\scripts\wt.ps1 unlock`. Report summary + `https://2633310.xyz/`.
 
 ## Documentation, security & Git rules
 
