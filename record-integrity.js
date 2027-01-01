@@ -55,11 +55,11 @@ export function omitPasswords(key, value) {
   return key === "password" ? undefined : value;
 }
 
-// 仅识别当前未删除的账号卡，用于限定备份范围（同时兼容普通明文密码与待迁移的历史加密卡）。
+// 仅识别当前未删除且含密码的账号卡，用于限定备份范围。
 export function backupPasswordCards(records) {
   const cards = new Set();
   function collect(card) {
-    if (card?.cardStyle === "account" && (card.passwordBox || (typeof card.password === "string" && card.password))) {
+    if (card?.cardStyle === "account" && typeof card.password === "string" && card.password) {
       cards.add(card);
     }
   }

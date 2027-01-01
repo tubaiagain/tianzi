@@ -13,7 +13,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./styles.css?v=plain-migrate-1" />
+    <link rel="stylesheet" href="./styles.css?v=plain-clean-1" />
   </head>
   <body>
     <div class="app-shell">
@@ -748,21 +748,6 @@
         <div class="kb-picker-popover" id="kb-create-icon-popover" hidden></div>
       </div>
       <div id="overlay-confirm-root" class="overlay-layer overlay-layer-confirm">
-    <div class="modal-backdrop is-confirm-layer app-unified-confirm-backdrop" id="account-secret-modal" hidden>
-      <section class="modal app-unified-confirm-card" role="dialog" aria-modal="true" aria-labelledby="account-secret-title" aria-describedby="account-secret-desc">
-        <header class="modal-header">
-          <h2 id="account-secret-title">解锁并转为明文密码</h2>
-          <button type="button" class="app-sheet-close" data-close="account-secret-modal" aria-label="关闭">×</button>
-        </header>
-        <p class="note-action-desc" id="account-secret-desc"></p>
-        <label class="field"><input id="account-secret-input" type="password" autocomplete="current-password" autocapitalize="off" spellcheck="false" /></label>
-        <div role="status" aria-live="polite"></div>
-        <div class="modal-actions app-sheet-btn-pair">
-          <button type="button" class="button quiet" data-close="account-secret-modal">取消</button>
-          <button type="button" class="button primary" data-secret-save>解锁并转为明文</button>
-        </div>
-      </section>
-    </div>
     <div class="modal-backdrop is-confirm-layer app-unified-confirm-backdrop" id="note-action-modal" hidden>
       <section class="modal note-action-modal app-unified-confirm-card" role="dialog" aria-modal="true" aria-labelledby="note-action-title">
         <header class="modal-header"><div><span class="eyebrow" id="note-action-eyebrow" hidden>小记操作</span><h2 id="note-action-title">确认操作</h2></div><button type="button" class="app-sheet-close" data-close="note-action-modal" aria-label="关闭">×</button></header>
@@ -813,6 +798,6 @@
     <div class="toast" id="toast" role="status"></div>
       </div>
     </div>
-    <script type="module" src="./app.js?v=plain-migrate-1"></script>
+    <script type="module" src="./app.js?v=plain-clean-1"></script>
   </body>
 </html>

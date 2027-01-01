@@ -4,8 +4,7 @@
  * 并保持 entry.content 同步为纯文本摘要，以兼容全局搜索、总览卡片与旧版记录。
  */
 
-import { decryptCardsForMigration } from "./account-secrets.js?v=plain-migrate-1";
-import { createSaveScheduler } from "./record-integrity.js?v=plain-migrate-1";
+import { createSaveScheduler } from "./record-integrity.js?v=plain-clean-1";
 import {
   ICON_THEME_COLORS,
   KB_COVERS,
@@ -28,7 +27,7 @@ import {
   createWebLinkInfoCard,
   renderCardBlockMarkup,
   openCardEditorPopover
-} from "./kb-cards.js?v=plain-migrate-1";
+} from "./kb-cards.js?v=plain-clean-1";
 import {
   ATOM_THEMES,
   ATOM_THEME_KEYS,
@@ -987,14 +986,6 @@ function isKnowledgeBaseEntry(entry) {
 
 function isKnowledgeDocEntry(entry) {
   return entry?.kind === "knowledge" && !isKnowledgeGroupEntry(entry) && !isKnowledgeBaseEntry(entry);
-}
-
-function hasEncryptedCard(block) {
-  return Boolean(block?.passwordBox || block?.columns?.some(card => card?.passwordBox));
-}
-
-function omitUnmigratedCiphertext(key, value) {
-  return key === "passwordBox" ? undefined : value;
 }
 
 function isKnowledgeTrashed(entry) {
@@ -2859,7 +2850,7 @@ function findEnclosingHeadingIdx(blocks, idx) {
 
 function cloneBlockDeep(block) {
   if (isAtomBlockType(block?.type)) return cloneAtomBlockDeep(block);
-  const copy = JSON.parse(JSON.stringify(block || {}, omitUnmigratedCiphertext));
+  const copy = JSON.parse(JSON.stringify(block || {}));
   normalizeToggle(copy);
   copy.id = crypto.randomUUID();
   if (copy.type === "cardRow" && Array.isArray(copy.columns)) {
@@ -2937,7 +2928,7 @@ function serializeBlockFragment(block, innerHtmlOverride = null) {
 }
 
 function serializeBlocksClipboardPayload(blocksSlice = []) {
-  const json = JSON.stringify(blocksSlice, omitUnmigratedCiphertext);
+  const json = JSON.stringify(blocksSlice);
   const html = `<div data-kb-clipboard="1" data-kb-blocks="${esc(json)}">${blocksSlice.map((b) => serializeBlockFragment(b, b.type === "toggle" ? b.html || "" : b.html || esc(b.text || ""))).join("")}</div>`;
   const text = blocksToMarkdown(blocksSlice);
   return { html, text, json };
@@ -4632,18 +4623,10 @@ function openBlockActionMenu(blockId, anchorEl) {
             const targetPage = findPage(item.dataset.kbBmove);
             if (!targetPage) return;
             pushUndoSnapshot(page);
-            // 移动未迁移的加密账号卡时保留原卡片 ID（密文与该 ID 绑定）；明文账号卡可正常移动并保留密码。
             const targetBlocks = ensureKnowledgeBlocks(targetPage);
-            const targetIds = new Set(targetBlocks.flatMap(b => [b.id, ...(b.columns || []).map(c => c.id)]));
-            const containsSecret = blocks.slice(start, end + 1).some(hasEncryptedCard);
-            if (containsSecret && blocks.slice(start, end + 1).some(b =>
-              targetIds.has(b.id) || b.columns?.some(c => targetIds.has(c.id)))) {
-              kbCtx.showToast("目标页面有相同卡片，未移动加密卡");
-              return;
-            }
             const moved = blocks.splice(start, count);
             if (!blocks.length) blocks.push(createBlock("paragraph"));
-            targetBlocks.push(...moved.map(b => hasEncryptedCard(b) ? b : cloneBlockDeep(b)));
+            targetBlocks.push(...moved.map(cloneBlockDeep));
             savePage(page, { immediate: true });
             savePage(targetPage, { immediate: true });
             rerenderBlocksOnly(page);
@@ -6030,13 +6013,6 @@ export function bindKnowledgeWorkspace() {
 
       if (sel && !sel.isCollapsed && hasRange) {
         const range = sel.getRangeAt(0);
-        const span = getSelectionBlockSpan(range, blocksRoot, blocks);
-        if (span && blocks.slice(span.lo, span.hi + 1).some(hasEncryptedCard)) {
-          event.preventDefault();
-          cutEventHandled = true;
-          kbCtx.showToast("选区含未迁移的历史加密账号卡，请先解锁转明文或用块菜单移动");
-          return;
-        }
         const payload = serializeKbSelection(range, blocksRoot, blocks);
         if (!payload) return;
         event.preventDefault();
@@ -6053,12 +6029,6 @@ export function bindKnowledgeWorkspace() {
         const idx = blocks.findIndex((b) => b.id === blockId);
         if (idx < 0) return;
         const [start, end] = getBlockSubtreeRange(blocks, idx);
-        if (blocks.slice(start, end + 1).some(hasEncryptedCard)) {
-          event.preventDefault();
-          cutEventHandled = true;
-          kbCtx.showToast("所选块含未迁移的历史加密账号卡，请先解锁转明文或用块菜单移动");
-          return;
-        }
         event.preventDefault();
         cutEventHandled = true;
         pushUndoSnapshot(page);
@@ -6328,11 +6298,6 @@ export function bindKnowledgeWorkspace() {
           if (!page) return;
           const blocks = ensureKnowledgeBlocks(page);
           if (rangeSnapshot) {
-            const span = getSelectionBlockSpan(rangeSnapshot, blocksRoot, blocks);
-            if (span && blocks.slice(span.lo, span.hi + 1).some(hasEncryptedCard)) {
-              kbCtx.showToast("选区含未迁移的历史加密账号卡，请先解锁转明文或用块菜单移动");
-              return;
-            }
             const payload = serializeKbSelection(rangeSnapshot, blocksRoot, blocks);
             if (payload) {
               saveInternalClipboard(payload);
@@ -8957,10 +8922,6 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
         OverlayStore.closePopover("action");
         pushUndoSnapshot(page);
         const nextStyle = item.dataset.kbCsPick;
-        if (nextStyle !== "account" && loc.card.passwordBox) {
-          kbCtx.showToast("此账号卡含未迁移的历史加密密码，请先点击「解锁转明文」");
-          return;
-        }
         if (nextStyle === "info") {
           if (!loc.card.titleHtml && loc.card.title) loc.card.titleHtml = esc(loc.card.title);
           if (!loc.card.bodyHtml && loc.card.summary) loc.card.bodyHtml = esc(loc.card.summary);
@@ -9062,66 +9023,6 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
       return false;
     }
   };
-  root.querySelectorAll("[data-migrate-encrypted-card]").forEach((btn) => btn.addEventListener("click", async (e) => {
-    e.stopPropagation();
-    const cardId = btn.dataset.migrateEncryptedCard;
-    const targetCard = findCardLocation(cardId, btn)?.card;
-    if (!targetCard?.passwordBox) return;
-    const allEncrypted = [];
-    const seenCards = new Set();
-    const collectFromDoc = (doc) => {
-      if (!Array.isArray(doc?.data?.blocks)) return;
-      const visit = (card) => {
-        if (card?.cardStyle === "account" && card.passwordBox && !seenCards.has(card)) {
-          seenCards.add(card);
-          allEncrypted.push({ doc, card });
-        }
-      };
-      for (const block of doc.data.blocks) {
-        if (block?.type === "card") visit(block);
-        if (block?.type === "cardRow" && Array.isArray(block.columns)) block.columns.forEach(visit);
-      }
-    };
-    collectFromDoc(page);
-    for (const doc of knowledgePages()) collectFromDoc(doc);
-    try {
-      const res = await decryptCardsForMigration(targetCard, allEncrypted);
-      if (!res) return;
-      const { migrated, skipped } = res;
-      if (!migrated.length) {
-        kbCtx.showToast("未发现可迁移的历史加密账号卡");
-        return;
-      }
-      const valid = migrated.filter(({ doc, card, box }) => (
-        doc === findPage(doc.id) && card.passwordBox === box
-      ));
-      if (!valid.length || valid.length !== migrated.length) {
-        kbCtx.showToast("页面已变化，请重新点击「解锁转明文」");
-        return;
-      }
-      const touchedDocs = new Set();
-      for (const { doc, card, plaintext } of valid) {
-        card.password = plaintext;
-        delete card.passwordBox;
-        touchedDocs.add(doc);
-      }
-      let allStored = true;
-      for (const doc of touchedDocs) {
-        kbState.undoStacks.delete(doc.id);
-        if (!savePage(doc, { immediate: true })) allStored = false;
-      }
-      kbCtx.render();
-      if (!allStored) {
-        kbCtx.showToast(`已在内存解密 ${valid.length} 张账号卡，但本机写入失败，请立即导出备份`);
-      } else if (skipped.length) {
-        kbCtx.showToast(`已将 ${valid.length} 张账号卡转为明文，另有 ${skipped.length} 张使用其他口令的加密卡待迁移`);
-      } else {
-        kbCtx.showToast(`已将全部 ${valid.length} 张账号卡转为明文并保存，之后直接可见`);
-      }
-    } catch (err) {
-      kbCtx.showToast(err.message || "未能解锁迁移，原加密数据未改动");
-    }
-  }));
   root.querySelectorAll("[data-kb-account-copy]").forEach((btn) => btn.addEventListener("click", async (e) => {
     e.stopPropagation();
     const key = btn.dataset.kbAccountCopy;

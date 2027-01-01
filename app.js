@@ -1,5 +1,4 @@
-import { readCompleteEntries, omitPasswords, backupPasswordCards } from "./record-integrity.js?v=plain-migrate-1";
-import { unlockForBackup, lockAccounts } from "./account-secrets.js?v=plain-migrate-1";
+import { readCompleteEntries, omitPasswords, backupPasswordCards } from "./record-integrity.js?v=plain-clean-1";
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from "./config.js";
 import { OverlayStore } from "./overlay-store.js?v=voice-asr-1";
 import {
@@ -19,7 +18,7 @@ import {
   migrateKnowledgeEntries,
   openCreateKnowledgeBaseModal,
   getKnowledgeRootId
-} from "./knowledge.js?v=plain-migrate-1";
+} from "./knowledge.js?v=plain-clean-1";
 import {
   previewMode, PREVIEW_MODES, setPreviewMode,
   extractPastedLinkData,
@@ -9820,31 +9819,14 @@ async function exportBackupFile({ kb, getPages } = {}) {
     });
     if (!ok || session?.user?.id !== owner) return;
   }
-  let values = null;
-  if (option?.checked) {
-    try {
-      values = await unlockForBackup(cards);
-    } catch {
-      showToast("无法解锁全部历史加密账号卡，已取消导出，请检查口令");
-      return;
-    }
-    if (!values || session?.user?.id !== owner) return;
-  }
+  const includePasswords = option?.checked === true;
   const backup = kb
     ? { exportedAt, kbId: kb.id, title: kb.title, scope, pages: records }
     : { exportedAt, scope, entries: records, noteTags, preCloudEntries: JSON.parse(localStorage.getItem(PRE_CLOUD_KEY) || "[]") };
-  // 用实际卡片对象限定范围，同 ID 的历史快照也不能带出密码。
-  const includePasswords = option?.checked === true;
-  const exportedCards = new WeakSet();
+  // 用实际卡片对象限定范围，回收站与登录前快照中的密码仍会被过滤。
   const json = JSON.stringify(backup, function (key, value) {
     if (key === "passwordBox") return undefined;
-    if (values?.has(value)) {
-      const copy = { ...value, password: values.get(value) };
-      delete copy.passwordBox;
-      exportedCards.add(copy);
-      return copy;
-    }
-    if (key === "password" && exportedCards.has(this)) return value;
+    if (includePasswords && key === "password" && cards.has(this)) return value;
     return omitPasswords(key, value);
   }, 2);
   const blob = new Blob([json], { type: "application/json" });
@@ -9899,7 +9881,7 @@ async function connectCloud() {
     const { data } = await cloud.auth.getSession();
     if (data.session) await activateSession(data.session);
     else await recoverInterruptedNoteDrafts();
-    cloud.auth.onAuthStateChange((_event, newSession) => { if (newSession) activateSession(newSession); else { lockAccounts(); session = null; authUi(); } });
+    cloud.auth.onAuthStateChange((_event, newSession) => { if (newSession) activateSession(newSession); else { session = null; authUi(); } });
   } catch (error) {
     showToast(`云端连接初始化失败：${error.message}`);
     await recoverInterruptedNoteDrafts();
@@ -10053,7 +10035,6 @@ async function handleAppResume(force = false) {
 }
 async function activateSession(newSession) {
   const alreadyActive = session?.user?.id === newSession?.user?.id;
-  if (!alreadyActive) lockAccounts();
   session = newSession;
   authUi();
   if (alreadyActive) {
@@ -10116,7 +10097,6 @@ document.querySelector("#signout-button").addEventListener("click", async () => 
   remoteWrites.clear();
   storageFailures.clear();
   localStorage.removeItem(PENDING_DELETE_KEY);
-  lockAccounts();
   session = null; entries = []; noteTagsPendingRemoteSync = false; noteTagsMutationSeq += 1; inlineNoteDraft = ""; inlineNoteTags = []; activeModalNoteState = null; todoListScope = "all"; pendingStoredTodoListScope = ""; todoView = "all"; todoTagFilterId = ""; pendingStoredTodoTagFilterId = ""; localStorage.removeItem(STORAGE_KEY); localStorage.removeItem(NOTE_DRAFT_KEY); localStorage.removeItem(NOTE_PENDING_SYNC_KEY); localStorage.removeItem(TODO_LIST_SCOPE_KEY); localStorage.removeItem(TODO_VIEW_KEY); localStorage.removeItem(TODO_TAG_FILTER_KEY); localStorage.setItem(MODE_KEY, "local"); render(); authUi(); closeModal("auth-modal"); showToast("已退出云端账号"); });
 document.querySelector("#password-change-button").addEventListener("click", () => { document.querySelector("#password-form").reset(); document.querySelector("#password-error").textContent = ""; showModal("password-modal"); });
 document.querySelector("#forgot-password").addEventListener("click", async () => {

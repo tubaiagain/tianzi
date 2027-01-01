@@ -258,7 +258,6 @@ function renderSingleCardMarkup(card, ctx = {}) {
     const tone = NOTE_CARD_TONES[card.noteTone] || NOTE_CARD_TONES.white;
     const accountVal = String(card.account || "");
     const passwordVal = String(card.password || "");
-    const hasEncryptedBox = Boolean(card.passwordBox);
     const summaryVal = String(card.summary || "");
     return `<div class="kb-card-unit kb-card-account${selClass}" data-kb-card-id="${esc(card.id)}" style="${sizeStyle}background:${tone.bg};border-color:${tone.border};color:${tone.ink}" contenteditable="false">
       ${renderCardTopbars(card, style, isReadMode, `<div class="kb-info-quickbar" contenteditable="false"><div class="kb-info-qb-tones">${renderToneDots(card, "white")}</div></div>`)}
@@ -275,19 +274,13 @@ function renderSingleCardMarkup(card, ctx = {}) {
             <button type="button" class="kb-account-copy-btn" data-kb-account-copy="account" data-kb-account-label="账号" data-kb-card-id="${esc(card.id)}">点击复制</button>
           </div>
         </div>
-        ${hasEncryptedBox ? `<div class="kb-account-row is-legacy-encrypted">
-          <span class="kb-account-label">密码</span>
-          <span class="kb-account-value is-legacy-hint">历史加密密码，解锁后转为直接可见明文</span>
-          <div class="kb-account-actions">
-            <button type="button" class="kb-account-copy-btn is-migrate-btn" data-migrate-encrypted-card="${esc(card.id)}">解锁转明文</button>
-          </div>
-        </div>` : `<div class="kb-account-row">
+        <div class="kb-account-row">
           <span class="kb-account-label">密码</span>
           <div class="kb-card-editable kb-account-value is-secret" contenteditable="${isReadMode ? "false" : "true"}" data-kb-card-editable="${esc(card.id)}" data-field="password" data-placeholder="点击输入密码">${esc(passwordVal)}</div>
           <div class="kb-account-actions">
             <button type="button" class="kb-account-copy-btn" data-kb-account-copy="password" data-kb-account-label="密码" data-kb-card-id="${esc(card.id)}">点击复制</button>
           </div>
-        </div>`}
+        </div>
         ${card.hideSummary ? "" : `<div class="kb-account-row">
           <span class="kb-account-label">简介</span>
           <div class="kb-card-editable kb-account-value" contenteditable="${isReadMode ? "false" : "true"}" data-kb-card-editable="${esc(card.id)}" data-field="summary" data-placeholder="点击输入简介">${esc(summaryVal)}</div>
@@ -368,9 +361,7 @@ export function openCardEditorPopover(card, { allEntries = [], onSave, anchorEl 
         <label class="kb-ce-field"><span>标题</span><input type="text" value="${esc(draft.title || "")}" data-kb-ce-title /></label>
         ${style === "account" ? `
           <label class="kb-ce-field"><span>账号</span><input type="text" value="${esc(draft.account || "")}" data-kb-ce-account placeholder="输入账号 / 用户名 / 邮箱" autocomplete="off" /></label>
-          ${draft.passwordBox
-            ? `<small class="kb-ce-legacy-tip">此卡仍为历史加密密码，请先在卡片密码行点击「解锁转明文」迁移后再直接编辑。</small>`
-            : `<label class="kb-ce-field"><span>密码</span><input type="text" value="${esc(draft.password || "")}" data-kb-ce-password placeholder="输入密码（直接明文展示）" autocomplete="off" /></label>`}
+          <label class="kb-ce-field"><span>密码</span><input type="text" value="${esc(draft.password || "")}" data-kb-ce-password placeholder="输入密码（直接明文展示）" autocomplete="off" /></label>
         ` : ""}
         <label class="kb-ce-field"><span>${style === "account" ? "简介" : "简介 / 正文"}</span><textarea rows="2" data-kb-ce-summary placeholder="${style === "account" ? "输入账号用途、备注或简介" : ""}">${esc(draft.summary || "")}</textarea></label>
         <div class="kb-ce-row">
