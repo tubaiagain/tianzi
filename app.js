@@ -1,6 +1,6 @@
 import { readCompleteEntries, omitPasswords, backupPasswordCards } from "./record-integrity.js?v=account-2fa-1";
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from "./config.js";
-import { OverlayStore } from "./overlay-store.js?v=voice-asr-1";
+import { OverlayStore } from "./overlay-store.js?v=sync-20270101-1";
 import {
   normalizeTagQuery,
   sortNoteTagsAZ,
@@ -8,7 +8,7 @@ import {
   highlightMatchedTagHtml,
   getContentTagRecommendations,
   formatRelativeTagTime
-} from "./note-tag-search.js";
+} from "./note-tag-search.js?v=sync-20270101-1";
 import {
   flushKnowledgeSaves, cancelKnowledgeSaves, hasScheduledKnowledgeSave,
   setKnowledgeContext,
@@ -26,7 +26,7 @@ import {
   migrateKnowledgeEntries,
   openCreateKnowledgeBaseModal,
   getKnowledgeRootId
-} from "./knowledge.js?v=account-2fa-1";
+} from "./knowledge.js?v=sync-20270101-1";
 import {
   previewMode, PREVIEW_MODES, setPreviewMode,
   extractPastedLinkData,
@@ -53,8 +53,8 @@ import {
   VOICE_CLOUD_PROVIDERS
 } from "./voice-capture.js?v=voice-a1a-1";
 
-const APP_WEB_VERSION = "2027.01.01.18";
-const APP_WEB_UPDATED_AT = "2027-01-01 21:35";
+const APP_WEB_VERSION = "2027.01.01.19";
+const APP_WEB_UPDATED_AT = "2027-01-01 23:18";
 const DEFAULT_VIEW_KEY = "tianzi.default-view.v1";
 const NAV_ORDER_KEY = "tianzi.nav-order.v1";
 const MOBILE_BOTTOM_NAV_KEY = "tianzi.mobile-bottom-nav.v2";

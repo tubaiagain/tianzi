@@ -67,7 +67,15 @@
     - `styles.css`：将 `180px` 实色底裙（`0 180px 0 0 #fbfaf6/#fff`）常驻基础样式（靠外层 `overflow: hidden` 裁切），移除 `.is-ime-pending` 与进退场 `opacity` 过渡，`.is-ime-driven` 全程锁定 `opacity: 1!important; transition: none!important; padding-bottom: 14px` 与 `backface-visibility: hidden`。
     - `MainActivity.kt`：握手 `enableNativeImeBridge()` 后 `rootContainer` 恒定仅留 `systemBars` 内边距；`onPrepare` 快照 `preAnimImeVisible` 防方向误判；`onStart` 透传 `animation.durationMillis`；`onProgress` 每 VSYNC 直接 `evaluateJavascript(..., null)` 推原始 `imeBottom` + `elapsedMs` + `durationMillis` 并跳过开键盘 `imeBottom=0` 首帧。
     - `app.js`：`tianzi.mobile-ime-metrics.v1` 缓存键盘高度/`sysBottom`/`wakeDelayMs`/`browserMode` 预置 `--tz-ime-max-inset`，点击瞬间实色开启 `pre-open` GPU 入场；`handleNativeImeProgress` 零 DOM 写入且优先消费原始 `arg1`、跳过 APK v1.1 的 Frame-0 `imeBottom=0` 并在 `pre-open` 自愈 `openingFlag === 0`；统一由 120Hz `stepMobileImeRaf` 以凹型渐近前瞻 `rem * (1 - exp(-v * leadDt / rem))` + 临界阻尼单调追踪驱动 `translate3d`、`settling-open` 平滑移交与 `(1 - closeRatio)^2 * sheetHeight` 退场；手机浏览器（`!nativeBridge`）复用同一 `rAF` 曲线对齐 `visualViewport`；`openTodoDialog()` 同步调用 `refreshMobileSheetImeMetrics("todo-modal")`；所有高度无关 `resize` 加 `window.innerWidth` 守卫，卡片折叠测量用 `updateNoteCardsCollapseBatch()` 批处理。
-- **跨模块转换防错**：`parseNoteForTodo()` 仅对显式列表/清单 `[data-todo="1"]` 拆子待办，普通多行保留入备注（提供可选开关）；`convertNoteToKnowledge()` 补齐 `recordEntryMutation`/`markPendingSync` 与中文双字重合推荐；超 4,000 字或保存/上传失败时强制保留原小记。
+- **跨模块转换防错**：`parseNoteForTodo()` 仅对显式列表/清单 `[data-todo="1"]` 拆子待办，普通多行保留入备注（提供可选开关）；`convertNoteToKnowledge()` 补齐 `recordEntryMutation`/`markPendingSync` 与中文双字重合推荐，新建文档时同步写入 `note.data.linkedDocIds` 与 `doc.data.fromNoteId`；超 4,000 字或保存/上传失败时强制保留原小记。
+- **【复盘】小记标签栏盲盒折叠、失焦误建废标签与双遮罩闪烁**：
+  - *现象*：① 移动端旧版标签栏固定截断 + `⋯` 溢出菜单，选中低频标签后只显示 `⋯ 1` 看不到已选名称；② 旧版 `.note-tag-add-input` 绑定 `blur` 自动新建，输入半截词或点外部取消会误建废标签；③ 移动端在 `#entry-modal` 上叠加带遮罩的二级 Bottom Sheet 会产生双层暗遮罩并触发安卓软键盘闪烁。
+  - *根因*：① 标签顺序固定未提升低频已选标签且禁止横滑；② `blur` 无法区分“确认新建”与“点击候选浮层/取消输入”；③ `mobileImeState` 同一时刻仅跟踪单一活动 Sheet，叠加 L3 遮罩弹窗会打断软键盘同步。
+  - *防错*：① 改为左侧平滑横滑 + 右侧单输入槽 `[ ＋ 搜/建 ]`，已选/新选标签由 `promotedLeft` 置左并滚回 `scrollLeft = 0`，行内直接点选保留原位不跳动；② 彻底移除 `blur` 盲建，仅显式点击列表项/新建行或非 IME 组合态 `Enter` 提交并剥离前导 `#`；③ 轻量搜索浮窗挂入 `OverlayStore` 无遮罩弹窗内 Portal（`ownerModalId: "entry-modal"`），「全部标签」抽屉在 `#entry-modal .modal` 内复用同一遮罩原地切换，并在 `handleAppBack()` 与 `Escape` 捕获阶段优先退回小记正文。
+- **【复盘】移动端 C4 聚焦卡片滚动跳位与无键盘待办抽屉延迟显示**：
+  - *现象*：① 长小记开启 C4 聚焦后，用固定像素位移自动收起会中断阅读，滚出顶部时顺带折叠正文会导致滚动条跳位；② 移动端单击已有待办打开无键盘抽屉时，旧版 `prepareMobileSheetImeOpen` 默认按弹键盘处理导致白等或无谓入场。
+  - *根因*：① 滚动退出未基于视口相交判定且未区分主动收起与被动离开；② `showModal`/`prepareMobileSheetImeOpen` 缺少“是否预期拉起键盘”区分。
+  - *防错*：① 视口退出统一按 `cardRect.bottom <= visibleTop || cardRect.top >= visibleBottom` 判定，离开时传 `{ collapseAutoExpanded: false }` 仅恢复 `0px` 高度差的常态顶栏；② 为 `showModal` 与 `prepareMobileSheetImeOpen` 增加 `{ expectKeyboard }` 参数，仅预期弹键盘时才进入实色 `pre-open` / `opening` 动效，无键盘直接进入 `open` 态（后续点输入框仍无缝接管 1:1 软键盘联动）。
 
 ---
 

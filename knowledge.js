@@ -18,7 +18,7 @@ import {
   compressFileToCoverImage,
   searchOnlineCovers
 } from "./kb-pickers.js?v=knowledge-notion-46";
-import { OverlayStore } from "./overlay-store.js?v=voice-asr-1";
+import { OverlayStore } from "./overlay-store.js?v=sync-20270101-1";
 import {
   CARD_STYLES,
   NOTE_CARD_TONES,
