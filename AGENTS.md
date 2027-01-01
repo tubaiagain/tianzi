@@ -17,7 +17,7 @@ Check `git branch --show-current`, `git status --short`, and active worktrees (`
 
 1. **Never touch `main`**: Operate only on `<BRANCH>`.
 2. **Scope lock**: Edit only task files. Note shared-infra touches (`overlay-store.js`, `record-integrity.js`, `supabase/schema.sql`, `index.html` shell, core sync in `app.js`) so they merge first.
-3. **Avoid merge hotspots**: Do **NOT** edit `README.md`, `开发者须知/*`, `?v=`, `APP_WEB_VERSION`, or `version.json`. Outside `快速模式`, write `<WT_DIR>/docs/pending/<branch-slug>.md` (replace `/` with `-`: `所属模块`、`改动摘要`、`Bug 复盘草稿`【Bug 必填现象/根因/防错】、`合并与发布注意事项`), explicitly stage & push `-u origin <BRANCH>`.
+3. **Avoid merge hotspots**: Do **NOT** edit `README.md`, `开发者须知/*`, `?v=`, `APP_WEB_VERSION`, or `version.json`. Worktrees default to `快速模式` (deferring handoff/commit/push until `同步` or `批量合并`). Only when user explicitly opts out of `快速模式`, write `<WT_DIR>/docs/pending/<branch-slug>.md` (replace `/` with `-`: `所属模块`、`改动摘要`、`Bug 复盘草稿`【Bug 必填现象/根因/防错】、`合并与发布注意事项`), explicitly stage & push `-u origin <BRANCH>`.
 4. **Preview & closing**: Serve `<WT_DIR>` on `.wt-port` (`8001–8099`, never `8000`). Report `<WT_DIR>`, `<BRANCH>`, preview URL, and remind user to run `合并上线` / `合并 <BRANCH>` or `批量合并` in `main`.
 
 ### 3. Serial & Batch Merge SOP (`合并上线` / `合并 <branch>` / `批量合并` / `同步当前所有 worktree`)
@@ -47,7 +47,7 @@ Triggered in a main-repo `main` conversation (in Mode A separate windows, instru
 
 ## Rapid & interactive preview mode (`快速模式` / `预览模式` / `快速预览模式` / `快速预演模式`)
 
-- **Trigger & persistence**: Default is normal mode. Any phrasing like `快速模式` / `快速迭代模式` / `预览模式` / `快速预览模式` / `快速预演模式` / `预演模式` activates this unified mode and persists until `同步` (or `批量合并` in `main`).
+- **Trigger & persistence**: On `main`, default is normal mode; any phrasing like `快速模式` / `快速迭代模式` / `预览模式` / `快速预览模式` / `快速预演模式` / `预演模式` activates it. In any **Worktree / Isolation Mode (Mode A & Mode B)**, `快速模式` is **ON by default** unless the user explicitly opts out (e.g. `不用快速模式` / `关闭快速模式` / `正常模式`). Once active, it persists until `同步` (or `批量合并` in `main`).
 - **On enter**: Determine `<target-dir>` & `<port>` (`main` → root on `8000`; isolated worktree → `<WT_DIR>` on `.wt-port` or unused `8001–8099`). Ensure `python -m http.server <port> -d "<target-dir>"` is running as a daemon.
 - **Stage 1 — Interactive Scheme Preview (UI / UX / multi-direction requirements)**:
   - For new UI/interaction needs or open design directions (skip straight to Stage 2 only for clear bug fixes or single-option tweaks): propose 2–4 distinct schemes aligned with user ideas, build a standalone interactive HTML sandbox at `<target-dir>/.preview/<slug>.html` (`.preview/` is gitignored—never pollute app files before selection), and open `http://127.0.0.1:<port>/.preview/<slug>.html` via the `browser` subagent.
