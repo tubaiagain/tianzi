@@ -18,7 +18,7 @@ import {
   migrateKnowledgeEntries,
   openCreateKnowledgeBaseModal,
   getKnowledgeRootId
-} from "./knowledge.js?v=voice-asr-1";
+} from "./knowledge.js?v=ui-unify-1";
 import {
   extractPastedLinkData,
   needsLinkTitleHydration,
@@ -44,8 +44,8 @@ import {
   VOICE_CLOUD_PROVIDERS
 } from "./voice-capture.js?v=voice-live-8";
 
-const APP_WEB_VERSION = "2027.01.01.7";
-const APP_WEB_UPDATED_AT = "2027-01-01 03:50";
+const APP_WEB_VERSION = "2027.01.01.8";
+const APP_WEB_UPDATED_AT = "2027-01-01 12:15";
 const DEFAULT_VIEW_KEY = "tianzi.default-view.v1";
 const NAV_ORDER_KEY = "tianzi.nav-order.v1";
 const MOBILE_BOTTOM_NAV_KEY = "tianzi.mobile-bottom-nav.v2";
@@ -2522,6 +2522,8 @@ function renderTodoDesktopFields(fields) {
     <div class="field"><span>子任务</span><div class="todo-sheet-subtasks is-desktop" id="todo-sheet-subtasks"><div class="todo-sheet-subtasks-meta" id="todo-sheet-subtasks-meta"${renderTodoSheetSubtasksMetaHtml() ? "" : " hidden"}>${renderTodoSheetSubtasksMetaHtml()}</div><div class="todo-sheet-subtasks-list" id="todo-sheet-subtasks-list">${renderTodoSheetSubtasksHtml()}</div><div class="todo-sheet-subtask-add-row"><span class="todo-sheet-subtask-check is-ghost" aria-hidden="true"></span><input type="text" class="todo-sheet-subtask-add-input" data-todo-draft-subtask-new maxlength="160" placeholder="＋ 添加子任务（回车连续新增）" autocomplete="off" /></div></div></div>`;
   const tagInput = fields.querySelector("[data-todo-draft-tag-input]");
   if (tagInput) syncNoteTagInputWidth(tagInput);
+  enhanceNativeSelect(fields.querySelector('select[name="status"]'), { title: "任务状态" });
+  enhanceNativeSelect(fields.querySelector('select[name="priority"]'), { title: "优先级" });
 }
 function openTodoDialog(action = "task", id = "", options = {}) {
   todoDialogAction = "task";
@@ -4768,7 +4770,15 @@ async function handleNovelAction(action, id) {
     openNovelDialog(action, id); return;
   }
   if (action === "delete-reference") {
-    const ref = entries.find((entry) => entry.id === id); if (!ref || !window.confirm(`删除项目内容「${ref.title}」？`)) return;
+    const ref = entries.find((entry) => entry.id === id);
+    if (!ref) return;
+    const confirmed = await showConfirmDialog({
+      title: "删除项目内容",
+      desc: `确定删除「${ref.title}」吗？此操作无法撤销。`,
+      confirmText: "确认删除",
+      danger: true
+    });
+    if (!confirmed) return;
     entries = entries.filter((entry) => entry.id !== id); activeNovelReferenceId = ""; persistLocal(); if (cloud && session) await deleteRemote(id); render();
   }
 }
@@ -4792,6 +4802,8 @@ function openNovelDialog(action, id = "") {
   document.querySelector("#novel-dialog-fields").innerHTML = fields[action] || "";
   const dialog = document.querySelector("#novel-dialog");
   if (action === "delete-volume") document.querySelector("#novel-dialog-fields").innerHTML = `<p>删除「${esc(volume?.title || "未命名卷")}」后，其中章节将并入${findNovelBook(activeNovelBookId)?.volumes[0]?.id === id ? "下一卷" : "上一卷"}。</p>`;
+  const matSelect = dialog.querySelector('select[name="materialType"]');
+  if (matSelect) enhanceNativeSelect(matSelect, { title: "选择素材类型" });
   showModal("novel-dialog");
   requestAnimationFrame(() => dialog.querySelector("input,textarea")?.focus({ preventScroll: true }));
 }
@@ -5010,6 +5022,7 @@ function openEntry(entry = null, kind = "notes", options = {}) {
   form.elements.category.value = entry?.data?.category || "";
   form.elements.value.value = entry?.data?.value || "";
   form.elements.currency.value = entry?.data?.currency || "CNY";
+  enhanceNativeSelect(form.elements.currency, { title: "选择币种" });
   form.elements.progress.value = entry?.data?.progress || 0;
   document.querySelector("#progress-value").textContent = `${form.elements.progress.value}%`;
   document.querySelector("#modal-eyebrow").textContent = selectedKind === "notes" ? formatFullDate(entry?.createdAt || entry?.updatedAt || new Date()) : entry ? `编辑${names[selectedKind]}` : `新建${names[selectedKind]}`;
@@ -5425,7 +5438,13 @@ function renderTagManager() {
   });
   list.querySelectorAll("[data-delete-tag]").forEach((button) => button.addEventListener("click", async () => {
     const tag = button.dataset.deleteTag;
-    if (!window.confirm(`删除标签“${tag}”？因此变成无标签的小记会自动转为“${DRAFT_NOTE_TAG}”。`)) return;
+    const confirmed = await showConfirmDialog({
+      title: `删除标签「${tag}」`,
+      desc: `删除后，因此变成无标签的小记会自动归入「${DRAFT_NOTE_TAG}」。`,
+      confirmText: "确认删除",
+      danger: true
+    });
+    if (!confirmed) return;
     noteTags = noteTags.filter((item) => item !== tag);
     pinnedNoteTags = pinnedNoteTags.filter((item) => item !== tag);
     inlineNoteTags = inlineNoteTags.filter((item) => item !== tag);
@@ -6151,19 +6170,100 @@ function dismissEntryModal(reason = "exit") {
     }
   }
 }
+const appSheetDragBound = new WeakSet();
+function bindAppSheetDragDismiss(modalEl, modalId) {
+  if (!modalEl || appSheetDragBound.has(modalEl)) return;
+  const sheet = modalEl.querySelector(".app-sheet, .app-select-sheet");
+  const handle = modalEl.querySelector(".app-sheet-handle");
+  const head = modalEl.querySelector(".app-sheet-head");
+  const dragTargets = [handle, head].filter(Boolean);
+  if (!sheet || !dragTargets.length) return;
+  appSheetDragBound.add(modalEl);
+
+  let dragging = false;
+  let pointerId = null;
+  let startY = 0;
+  let startTime = 0;
+  let deltaY = 0;
+
+  const canSwipeClose = () => (
+    modalEl.classList.contains("app-select-sheet-backdrop")
+    || window.matchMedia("(max-width: 700px)").matches
+  );
+
+  const startDrag = (clientY, pId = null) => {
+    if (!canSwipeClose() || !OverlayStore.hasModal(modalId)) return;
+    dragging = true;
+    pointerId = pId;
+    startY = clientY;
+    startTime = performance.now();
+    deltaY = 0;
+    sheet.classList.add("is-dragging");
+  };
+
+  const moveDrag = (clientY, event) => {
+    if (!dragging) return;
+    const rawDy = clientY - startY;
+    deltaY = rawDy < 0 ? -Math.sqrt(Math.abs(rawDy)) * 2.2 : rawDy;
+    if (event?.cancelable) event.preventDefault();
+    sheet.style.transform = `translate3d(0, ${deltaY.toFixed(1)}px, 0)`;
+  };
+
+  const endDrag = () => {
+    if (!dragging) return;
+    dragging = false;
+    pointerId = null;
+    const elapsed = Math.max(1, performance.now() - startTime);
+    const velocity = Math.max(0, deltaY) / elapsed;
+    const shouldClose = deltaY > 80 || (velocity > 0.45 && deltaY > 28);
+    sheet.classList.remove("is-dragging");
+    sheet.style.transform = "";
+    if (shouldClose) {
+      OverlayStore.popModal(modalId, "swipe");
+    }
+  };
+
+  dragTargets.forEach((target) => {
+    target.addEventListener("pointerdown", (event) => {
+      if (event.button !== undefined && event.button !== 0) return;
+      if (event.target?.closest?.("button, input, a")) return;
+      startDrag(event.clientY, event.pointerId);
+      try { target.setPointerCapture(event.pointerId); } catch {}
+    });
+    target.addEventListener("pointermove", (event) => {
+      if (!dragging || (pointerId !== null && event.pointerId !== pointerId)) return;
+      moveDrag(event.clientY, event);
+    });
+    target.addEventListener("pointerup", () => endDrag());
+    target.addEventListener("pointercancel", () => endDrag());
+  });
+}
+
 function showModal(id) {
   const el = document.getElementById(id);
   if (!el) return;
   const level = OverlayStore.getModalLevel(id);
+  const isMobileViewport = window.matchMedia("(max-width: 700px)").matches;
   const isMobileNoteSheet = id === "entry-modal"
     && el.classList.contains("note-sheet-mode")
-    && window.matchMedia("(max-width: 700px)").matches;
+    && isMobileViewport;
   const isMobileTodoSheet = id === "todo-modal" && el.classList.contains("todo-sheet-mode");
+  const isAppSheetBackdrop = el.classList.contains("app-sheet-backdrop");
+  const isMobileAppSheet = isAppSheetBackdrop && isMobileViewport;
   const isSheet = isMobileNoteSheet
     || isMobileTodoSheet
-    || ((id === "tag-manager-modal" || id === "todo-tag-manager-modal") && window.matchMedia("(max-width: 700px)").matches);
+    || isMobileAppSheet
+    || ((id === "tag-manager-modal" || id === "todo-tag-manager-modal") && isMobileViewport);
   const type = level === "L4" ? "confirm" : (isSheet ? "sheet" : "dialog");
   const isNoteDeleteCard = id === "note-action-modal" && el.classList.contains("is-note-delete-card");
+  if (isAppSheetBackdrop) {
+    bindAppSheetDragDismiss(el, id);
+    const sheetPanel = el.querySelector(".app-sheet");
+    if (sheetPanel) {
+      sheetPanel.classList.remove("is-dragging");
+      sheetPanel.style.transform = "";
+    }
+  }
   if (isMobileNoteSheet || isMobileTodoSheet) {
     prepareMobileSheetImeOpen(id);
   }
@@ -6174,13 +6274,22 @@ function showModal(id) {
     el,
     backdrop: true,
     closeOnBackdrop: true,
-    backdropClass: isMobileTodoSheet ? "is-sheet-backdrop is-blur-sheet" : (isMobileNoteSheet ? "is-sheet-backdrop" : ""),
-    exitDurationMs: isNoteDeleteCard ? 150 : ((isMobileNoteSheet || isMobileTodoSheet) ? 220 : 0),
-    backdropExitMs: (isMobileNoteSheet || isMobileTodoSheet) ? 220 : 0,
+    backdropClass: isMobileTodoSheet
+      ? "is-sheet-backdrop is-blur-sheet"
+      : ((isMobileNoteSheet || isMobileAppSheet) ? "is-sheet-backdrop" : ""),
+    exitDurationMs: isNoteDeleteCard ? 150 : ((isMobileNoteSheet || isMobileTodoSheet || isMobileAppSheet) ? 220 : 0),
+    backdropExitMs: (isMobileNoteSheet || isMobileTodoSheet) ? 220 : (isMobileAppSheet ? 180 : 0),
     onExit: (isMobileNoteSheet || isMobileTodoSheet)
       ? (modalEl, finalize) => handleMobileSheetCustomExit(id, modalEl, finalize)
       : null,
     onClose: () => {
+      if (isAppSheetBackdrop) {
+        const sheetPanel = el.querySelector(".app-sheet");
+        if (sheetPanel) {
+          sheetPanel.classList.remove("is-dragging");
+          sheetPanel.style.transform = "";
+        }
+      }
       if (id === "app-confirm-modal") {
         const resolve = pendingAppConfirmResolve;
         pendingAppConfirmResolve = null;
@@ -6234,6 +6343,178 @@ function showConfirmDialog({ title = "确认继续吗？", desc = "", tags = [],
   return new Promise((resolve) => { pendingAppConfirmResolve = resolve; });
 }
 document.querySelector("#app-confirm-ok")?.addEventListener("click", () => settleAppConfirm(true));
+
+const APP_SELECT_CHECK_SVG = `<svg viewBox="0 0 18 18" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.8 9.4 7.3 13l6.9-7.5"/></svg>`;
+let activeSelectSheetState = null;
+let appSelectSheetCloseTimer = 0;
+let appSelectSheetBound = false;
+
+function openSelectSheet({ title = "请选择", subtitle = "", value = "", options = [], onSelect = null } = {}) {
+  const modal = document.getElementById("app-select-sheet-modal");
+  if (!modal) return;
+  const sheet = modal.querySelector("#app-select-sheet");
+  const titleEl = modal.querySelector("#app-select-sheet-title");
+  const subtitleEl = modal.querySelector("#app-select-sheet-subtitle");
+  const optionsEl = modal.querySelector("#app-select-sheet-options");
+  if (!optionsEl) return;
+
+  window.clearTimeout(appSelectSheetCloseTimer);
+  activeSelectSheetState = {
+    value: String(value ?? ""),
+    options: Array.isArray(options) ? options : [],
+    onSelect
+  };
+
+  if (titleEl) titleEl.textContent = title || "请选择";
+  if (subtitleEl) {
+    subtitleEl.textContent = subtitle || "";
+    subtitleEl.hidden = !subtitle;
+  }
+
+  const renderOptions = (selectedVal) => {
+    optionsEl.innerHTML = activeSelectSheetState.options.map((opt, idx) => {
+      const val = String(opt.value ?? "");
+      const isSelected = val === String(selectedVal ?? "");
+      const isDisabled = Boolean(opt.disabled);
+      const badgeHtml = opt.badge
+        ? `<span class="app-select-opt-badge ${opt.badgeKind === "rec" ? "is-rec" : "is-free"}">${esc(opt.badge)}</span>`
+        : "";
+      const iconHtml = opt.iconSvg
+        ? `<span class="app-select-opt-ico" aria-hidden="true">${opt.iconSvg}</span>`
+        : "";
+      const descHtml = opt.desc
+        ? `<div class="app-select-opt-desc">${esc(opt.desc)}</div>`
+        : "";
+      return `<button type="button" class="app-select-option${isSelected ? " is-selected" : ""}${isDisabled ? " is-disabled" : ""}" role="radio" aria-checked="${isSelected ? "true" : "false"}" data-app-select-idx="${idx}"${isDisabled ? " disabled aria-disabled=\"true\"" : ""}>
+        <span class="app-select-opt-left">
+          ${iconHtml}
+          <span class="app-select-opt-text">
+            <span class="app-select-opt-title"><span>${esc(opt.label ?? val)}</span>${badgeHtml}</span>
+            ${descHtml}
+          </span>
+        </span>
+        <span class="app-select-opt-check" aria-hidden="true">${isSelected ? APP_SELECT_CHECK_SVG : ""}</span>
+      </button>`;
+    }).join("");
+  };
+
+  renderOptions(activeSelectSheetState.value);
+
+  if (!appSelectSheetBound) {
+    appSelectSheetBound = true;
+    bindAppSheetDragDismiss(modal, "app-select-sheet-modal");
+    modal.addEventListener("click", (event) => {
+      const btn = event.target.closest("[data-app-select-idx]");
+      if (!btn || btn.disabled || !activeSelectSheetState) return;
+      const idx = Number(btn.dataset.appSelectIdx);
+      const opt = activeSelectSheetState.options[idx];
+      if (!opt || opt.disabled) return;
+      const nextVal = String(opt.value ?? "");
+      activeSelectSheetState.value = nextVal;
+      renderOptions(nextVal);
+      const cb = activeSelectSheetState.onSelect;
+      window.clearTimeout(appSelectSheetCloseTimer);
+      appSelectSheetCloseTimer = window.setTimeout(() => {
+        OverlayStore.popModal("app-select-sheet-modal", "select");
+        if (typeof cb === "function") cb(nextVal, opt);
+      }, 95);
+    });
+  }
+
+  if (sheet) {
+    sheet.classList.remove("is-dragging");
+    sheet.style.transform = "";
+  }
+
+  const topModal = OverlayStore.getTopModal();
+  const stackLevel = topModal && topModal.id !== "app-select-sheet-modal" && topModal.level === "L4" ? "L4" : "L3";
+  const inheritedBackdropClass = topModal && topModal.level === "L3" && topModal.id !== "app-select-sheet-modal"
+    ? (topModal.backdropClass || "")
+    : "";
+
+  OverlayStore.pushModal({
+    id: "app-select-sheet-modal",
+    type: "sheet",
+    level: stackLevel,
+    el: modal,
+    backdrop: false,
+    backdropClass: inheritedBackdropClass,
+    closeOnBackdrop: true,
+    exitDurationMs: 220,
+    onClose: () => {
+      window.clearTimeout(appSelectSheetCloseTimer);
+      if (sheet) {
+        sheet.classList.remove("is-dragging");
+        sheet.style.transform = "";
+      }
+    }
+  });
+}
+
+function enhanceNativeSelect(selectEl, { title = "", subtitle = "", compact = false, onOpen = null } = {}) {
+  if (!selectEl || selectEl.tagName !== "SELECT") return null;
+  let trigger = selectEl._tzSelectTrigger;
+  const syncTrigger = () => {
+    if (!trigger) return;
+    const selectedOpt = selectEl.selectedOptions?.[0]
+      || [...selectEl.options].find((o) => o.value === selectEl.value)
+      || selectEl.options[0];
+    const textEl = trigger.querySelector(".tz-select-trigger-text");
+    if (textEl) textEl.textContent = selectedOpt ? selectedOpt.textContent.trim() : "请选择";
+    trigger.disabled = Boolean(selectEl.disabled);
+  };
+  if (trigger && trigger.isConnected) {
+    syncTrigger();
+    return trigger;
+  }
+  selectEl.hidden = true;
+  selectEl.setAttribute("tabindex", "-1");
+  trigger = document.createElement("button");
+  trigger.type = "button";
+  trigger.className = compact ? "tz-select-trigger is-compact" : "tz-select-trigger";
+  trigger.setAttribute("aria-haspopup", "dialog");
+  const resolvedLabel = title
+    || selectEl.getAttribute("aria-label")
+    || selectEl.closest("label.field")?.querySelector("span")?.firstChild?.textContent?.trim()
+    || "请选择";
+  trigger.setAttribute("aria-label", resolvedLabel);
+  trigger.innerHTML = `<span class="tz-select-trigger-text"></span><span class="tz-select-trigger-caret" aria-hidden="true">▾</span>`;
+  selectEl.insertAdjacentElement("afterend", trigger);
+  selectEl._tzSelectTrigger = trigger;
+  selectEl._tzSyncTrigger = syncTrigger;
+
+  trigger.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (selectEl.disabled) return;
+    if (typeof onOpen === "function") onOpen(selectEl, trigger);
+    const options = [...selectEl.options].map((opt) => ({
+      value: opt.value,
+      label: opt.textContent.trim(),
+      disabled: opt.disabled
+    }));
+    openSelectSheet({
+      title: resolvedLabel,
+      subtitle,
+      value: selectEl.value,
+      options,
+      onSelect: (val) => {
+        if (selectEl.value !== val) {
+          selectEl.value = val;
+          syncTrigger();
+          selectEl.dispatchEvent(new Event("change", { bubbles: true }));
+        } else {
+          syncTrigger();
+        }
+      }
+    });
+  });
+
+  selectEl.addEventListener("change", syncTrigger);
+  syncTrigger();
+  return trigger;
+}
+
 function closeModal(id) {
   if (id === "app-confirm-modal") {
     settleAppConfirm(false);
@@ -6604,7 +6885,15 @@ form.addEventListener("submit", async (event) => {
 async function deleteEntryById(id, { skipConfirm = false, permanent = false } = {}) {
   const entry = entries.find((item) => item.id === id);
   if (!entry) return false;
-  if (!skipConfirm && !window.confirm(`删除「${entry.title || "这条小记"}」？此操作无法撤销。`)) return false;
+  if (!skipConfirm) {
+    const confirmed = await showConfirmDialog({
+      title: `删除「${entry.title || "这条记录"}」`,
+      desc: "删除后将从本机与云端移除，此操作无法撤销。",
+      confirmText: "确认删除",
+      danger: true
+    });
+    if (!confirmed) return false;
+  }
   activeModalNoteState = null;
   if (entry.kind === "notes" && !permanent && !entry.data?.trashedAt) {
     const now = new Date().toISOString();
@@ -8224,16 +8513,17 @@ function openNoteHistory(id) {
   const entry = entries.find((item) => item.id === id && item.kind === "notes");
   if (!entry) return;
   const history = noteHistorySnapshots(entry);
-  const actionLabels = { create: "首次建立", draft: "首次草稿", edit: "修改后", restore: "恢复版本" };
-  document.querySelector("#note-history-subtitle").textContent = `共 ${history.length} 个版本`;
-  document.querySelector("#note-history-title").textContent = "小记历史版本";
+  const actionLabels = { create: "首次建立", draft: "首次草稿", edit: "修改保存", restore: "恢复版本" };
+  document.querySelector("#note-history-subtitle").textContent = `· 共 ${history.length} 个版本`;
+  document.querySelector("#note-history-title").textContent = "历史版本";
   const list = document.querySelector("#note-history-list");
   list.innerHTML = [...history].map((item, idx) => ({ item, idx })).reverse().map(({ item, idx }) => {
     const isLatest = idx === history.length - 1;
-    const label = idx === 0 ? "首次建立" : (actionLabels[item.action] || "修改后");
+    const label = idx === 0 ? "首次建立" : (actionLabels[item.action] || "修改保存");
+    const pillText = isLatest ? "当前版本" : `第 ${idx + 1} 版 · ${label}`;
     const bodyHtml = sanitizeNoteHtml(item.content || "") || esc(notePlainText(item.content || "", true));
     const tagsHtml = (item.tags || []).map((tag) => `<i class="tag">${esc(tag)}</i>`).join("");
-    return `<article class="note-history-item"><div class="note-history-head"><span class="note-history-badge">第 ${idx + 1} 版 · ${label}${isLatest ? "（当前）" : ""}<small>${formatFullDate(item.savedAt)}</small></span>${isLatest ? "" : `<button type="button" class="note-history-restore" data-restore-note="${esc(entry.id)}" data-restore-index="${idx}">恢复此版本</button>`}</div><div class="note-history-body note-card-body">${bodyHtml}</div>${tagsHtml ? `<div class="note-history-tags">${tagsHtml}</div>` : ""}</article>`;
+    return `<article class="note-history-item"><div class="note-history-head"><span class="note-history-badge"><span class="note-history-ver-pill">${esc(pillText)}</span><small>${formatFullDate(item.savedAt)}</small></span>${isLatest ? "" : `<button type="button" class="note-history-restore" data-restore-note="${esc(entry.id)}" data-restore-index="${idx}">恢复</button>`}</div><div class="note-history-body note-card-body">${bodyHtml}</div>${tagsHtml ? `<div class="note-history-tags">${tagsHtml}</div>` : ""}</article>`;
   }).join("");
   list.querySelectorAll("[data-restore-note]").forEach((button) => {
     button.addEventListener("click", async () => {
@@ -8608,6 +8898,8 @@ function syncDefaultViewUI() {
     : rawDefault;
   const labelEl = document.querySelector("#mobile-bnav-default-view-text");
   if (labelEl) labelEl.textContent = names[value] || value;
+  const settingsDefaultLabelEl = document.querySelector("#settings-default-view-label");
+  if (settingsDefaultLabelEl) settingsDefaultLabelEl.textContent = names[value] || value;
   const selectEl = document.querySelector("#settings-default-view");
   if (selectEl) {
     [...selectEl.options].forEach((opt) => {
@@ -9474,16 +9766,23 @@ function authUi() {
   const signout = document.querySelector("#signout-button");
   const passwordChange = document.querySelector("#password-change-button");
   const forgotPassword = document.querySelector("#forgot-password");
+  const authSubtitle = document.querySelector("#auth-subtitle");
+  const signedCard = document.querySelector("#auth-signed-card");
+  const signedEmail = document.querySelector("#auth-signed-email");
   if (session) {
     label.textContent = session.user.email; subtitle.textContent = "云端同步已开启";
     document.querySelector("#privacy-copy").textContent = "你的内容已登录保护";
     setSyncLabel("已连接云端"); signout.hidden = false;
+    if (authSubtitle) authSubtitle.textContent = "已开启云端实时同步，各设备数据自动保持一致";
+    if (signedEmail) signedEmail.textContent = session.user.email || "已登录云端";
   } else {
     const cloudCached = configured() && localStorage.getItem(MODE_KEY) === "cloud";
     label.textContent = "本地空间"; subtitle.textContent = configured() ? "本机保存 · 云同步" : "本机保存 · 设置";
     document.querySelector("#privacy-copy").textContent = configured() ? "内容保存在当前设备" : "当前为本机保存模式";
     setSyncLabel(cloudCached ? "正在连接云端…" : "本机保存", cloudCached ? "busy" : "ok"); signout.hidden = true;
+    if (authSubtitle) authSubtitle.textContent = "使用你在 Supabase 后台创建的邮箱和密码登录";
   }
+  if (signedCard) signedCard.hidden = !session;
   document.querySelector("#auth-form").hidden = Boolean(session);
   passwordChange.hidden = !session;
   forgotPassword.hidden = Boolean(session);
@@ -9790,14 +10089,33 @@ function applyVoicePresetFieldMeta(presetKey) {
   }
 }
 
+const SETTINGS_VOICE_CLOUD_OPTIONS = [
+  { value: "auto", label: "自动选择", shortLabel: "自动选择", desc: "按云端已配置引擎优先级自动识别" },
+  { value: "aliyun", label: "阿里云百炼 · Qwen3-ASR-Flash", shortLabel: "阿里云 Qwen3", badge: "推荐", badgeKind: "rec", desc: "普通话与中英混说最准，支持热词纠偏" },
+  { value: "doubao", label: "火山引擎 · 豆包极速版", shortLabel: "豆包极速版", desc: "响应极快，支持口语润色与自动标点" },
+  { value: "siliconflow_tele", label: "硅基流动 · TeleSpeechASR", shortLabel: "TeleSpeech 免费", badge: "免费", badgeKind: "free", desc: "电信星辰中文语音模型，完全免费" },
+  { value: "siliconflow", label: "硅基流动 · SenseVoiceSmall", shortLabel: "SenseVoice 免费", badge: "免费", badgeKind: "free", desc: "轻量通用语音模型，完全免费" }
+];
+
+const SETTINGS_VOICE_PRESET_OPTIONS = [
+  { value: "aliyun", label: "阿里云百炼 Qwen3-ASR-Flash", shortLabel: "阿里云 Qwen3", badge: "推荐", badgeKind: "rec", desc: "DashScope 兼容接口 · 仅需填写 API Key" },
+  { value: "doubao", label: "火山引擎 · 豆包录音文件识别极速版", shortLabel: "豆包极速版", desc: "支持新版单 API Key 或旧版 AppID + Token" },
+  { value: "siliconflow_tele", label: "硅基流动 TeleSpeechASR", shortLabel: "TeleSpeech 免费", badge: "免费", badgeKind: "free", desc: "中文效果较稳 · 免费额度高" },
+  { value: "siliconflow", label: "硅基流动 SenseVoiceSmall", shortLabel: "SenseVoice 免费", badge: "免费", badgeKind: "free", desc: "轻量快速 · 免费额度高" },
+  { value: "groq", label: "Groq Whisper Large V3 Turbo", shortLabel: "Groq Whisper", desc: "高速国际节点 · 中英混说流畅" },
+  { value: "custom", label: "自定义 OpenAI 兼容接口", shortLabel: "自定义接口", desc: "自填接口地址、模型名称与 API Key" }
+];
+
 function syncSettingsVoiceUi() {
   const cfg = readVoiceAsrConfig();
   const modeEl = document.querySelector("#settings-voice-mode");
   const cloudBox = document.querySelector("#settings-voice-cloud-box");
   const cloudProviderEl = document.querySelector("#settings-voice-cloud-provider");
+  const cloudProviderLabel = document.querySelector("#settings-voice-cloud-provider-label");
   const cloudHotwordsEl = document.querySelector("#settings-voice-cloud-hotwords");
   const directBox = document.querySelector("#settings-voice-direct-box");
   const presetEl = document.querySelector("#settings-voice-preset");
+  const presetLabelEl = document.querySelector("#settings-voice-preset-label");
   const urlEl = document.querySelector("#settings-voice-url");
   const modelEl = document.querySelector("#settings-voice-model");
   const appIdEl = document.querySelector("#settings-voice-appid");
@@ -9805,11 +10123,24 @@ function syncSettingsVoiceUi() {
   const directHotwordsEl = document.querySelector("#settings-voice-direct-hotwords");
   const statusEl = document.querySelector("#settings-voice-status");
   if (modeEl) modeEl.value = cfg.mode;
+  document.querySelectorAll("#settings-voice-mode-seg [data-voice-mode-tab]").forEach((btn) => {
+    const active = btn.dataset.voiceModeTab === cfg.mode;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-selected", active ? "true" : "false");
+  });
   if (cloudBox) cloudBox.hidden = cfg.mode !== "cloud";
   if (cloudProviderEl) cloudProviderEl.value = cfg.cloudProvider || "auto";
+  if (cloudProviderLabel) {
+    const found = SETTINGS_VOICE_CLOUD_OPTIONS.find((item) => item.value === (cfg.cloudProvider || "auto"));
+    cloudProviderLabel.textContent = found?.shortLabel || VOICE_CLOUD_PROVIDERS[cfg.cloudProvider]?.label || "自动选择";
+  }
   if (cloudHotwordsEl) cloudHotwordsEl.value = cfg.hotwords || "";
   if (directBox) directBox.hidden = cfg.mode !== "direct";
   if (presetEl) presetEl.value = cfg.preset;
+  if (presetLabelEl) {
+    const foundPreset = SETTINGS_VOICE_PRESET_OPTIONS.find((item) => item.value === cfg.preset);
+    presetLabelEl.textContent = foundPreset?.shortLabel || VOICE_ASR_PRESETS[cfg.preset]?.label || "自定义接口";
+  }
   applyVoicePresetFieldMeta(cfg.preset);
   if (urlEl) urlEl.value = cfg.apiUrl;
   if (modelEl) modelEl.value = cfg.model;
@@ -9837,8 +10168,7 @@ function openSettingsModal() {
   versionInfoEl.textContent = androidInfo?.versionName
     ? `当前网页版本：${APP_WEB_VERSION} · 更新时间：${APP_WEB_UPDATED_AT} · 安卓外壳 v${androidInfo.versionName}`
     : `当前网页版本：${APP_WEB_VERSION} · 更新时间：${APP_WEB_UPDATED_AT}`;
-  const defaultViewSelect = document.querySelector("#settings-default-view");
-  defaultViewSelect.value = getDefaultInitialView();
+  syncDefaultViewUI();
   document.querySelector("#settings-sync-now").disabled = !(cloud && session);
   document.querySelector("#settings-update-box").hidden = true;
   syncSettingsVoiceUi();
@@ -9924,8 +10254,38 @@ async function applyLatestUpdate() {
 document.querySelector("#settings-button").addEventListener("click", openSettingsModal);
 document.querySelector("#check-update-button").addEventListener("click", () => { void checkAppUpdate(); });
 document.querySelector("#apply-update-button").addEventListener("click", () => { void applyLatestUpdate(); });
-document.querySelector("#settings-default-view").addEventListener("change", (event) => {
+document.querySelector("#settings-default-view")?.addEventListener("change", (event) => {
   setDefaultInitialView(event.target.value);
+});
+document.querySelector("#settings-default-view-btn")?.addEventListener("click", () => {
+  const activeViews = getActiveBottomNavViews();
+  const currentDefault = getDefaultInitialView();
+  openSelectSheet({
+    title: "启动默认页面",
+    subtitle: activeViews.length ? "仅可选择当前底部导航栏中已启用的模块" : "打开天资时优先进入的模块",
+    value: currentDefault,
+    options: MOBILE_BOTTOM_NAV_ALL_VIEWS.map((view) => {
+      const available = !activeViews.length || activeViews.includes(view);
+      return {
+        value: view,
+        label: names[view] || view,
+        iconSvg: MOBILE_NAV_SVG_ICONS[view] || "",
+        disabled: !available,
+        desc: available ? "" : "未在当前底部导航栏中"
+      };
+    }),
+    onSelect: (val) => setDefaultInitialView(val)
+  });
+});
+document.querySelector("#settings-voice-mode-seg")?.addEventListener("click", (event) => {
+  const tab = event.target.closest("[data-voice-mode-tab]");
+  if (!tab) return;
+  const mode = tab.dataset.voiceModeTab === "direct" ? "direct" : "cloud";
+  const cfg = readVoiceAsrConfig();
+  if (cfg.mode === mode) return;
+  saveVoiceAsrConfig({ ...cfg, mode });
+  syncSettingsVoiceUi();
+  showToast(mode === "cloud" ? "已切换为云端语音服务" : "已切换为本机直连模式");
 });
 document.querySelector("#settings-voice-mode")?.addEventListener("change", (event) => {
   const mode = event.target.value === "direct" ? "direct" : "cloud";
@@ -9933,6 +10293,22 @@ document.querySelector("#settings-voice-mode")?.addEventListener("change", (even
   saveVoiceAsrConfig({ ...cfg, mode });
   syncSettingsVoiceUi();
   if (mode === "cloud") showToast("已切换为云端语音服务");
+});
+document.querySelector("#settings-voice-cloud-provider-btn")?.addEventListener("click", () => {
+  const cfg = readVoiceAsrConfig();
+  openSelectSheet({
+    title: "云端识别引擎",
+    subtitle: "可在阿里云百炼与火山豆包之间随时一键切换",
+    value: cfg.cloudProvider || "auto",
+    options: SETTINGS_VOICE_CLOUD_OPTIONS,
+    onSelect: (cloudProvider) => {
+      const latest = readVoiceAsrConfig();
+      saveVoiceAsrConfig({ ...latest, cloudProvider });
+      syncSettingsVoiceUi();
+      const label = VOICE_CLOUD_PROVIDERS[cloudProvider]?.label || cloudProvider;
+      showToast(`已切换云端语音引擎：${label}`);
+    }
+  });
 });
 document.querySelector("#settings-voice-cloud-provider")?.addEventListener("change", (event) => {
   const cloudProvider = event.target.value;
@@ -9950,19 +10326,38 @@ document.querySelector("#settings-voice-cloud-hotwords")?.addEventListener("chan
   if (directHotwordsEl) directHotwordsEl.value = hotwords;
   showToast(hotwords ? "已保存常用语音热词" : "已清空语音热词");
 });
-document.querySelector("#settings-voice-preset")?.addEventListener("change", (event) => {
-  const preset = event.target.value;
+function applySelectedVoicePreset(preset) {
   const cfg = readVoiceAsrConfig();
   const profile = getVoicePresetProfile(cfg, preset);
+  const presetEl = document.querySelector("#settings-voice-preset");
+  const presetLabelEl = document.querySelector("#settings-voice-preset-label");
   const urlEl = document.querySelector("#settings-voice-url");
   const modelEl = document.querySelector("#settings-voice-model");
   const appIdEl = document.querySelector("#settings-voice-appid");
   const keyEl = document.querySelector("#settings-voice-key");
+  if (presetEl) presetEl.value = preset;
+  if (presetLabelEl) {
+    const foundPreset = SETTINGS_VOICE_PRESET_OPTIONS.find((item) => item.value === preset);
+    presetLabelEl.textContent = foundPreset?.shortLabel || VOICE_ASR_PRESETS[preset]?.label || "自定义接口";
+  }
   applyVoicePresetFieldMeta(preset);
   if (urlEl) urlEl.value = profile.apiUrl;
   if (modelEl) modelEl.value = profile.model;
   if (appIdEl) appIdEl.value = profile.appId;
   if (keyEl) keyEl.value = profile.apiKey;
+}
+document.querySelector("#settings-voice-preset-btn")?.addEventListener("click", () => {
+  const currentPreset = document.querySelector("#settings-voice-preset")?.value || readVoiceAsrConfig().preset || "aliyun";
+  openSelectSheet({
+    title: "选择服务预设",
+    subtitle: "各预设的接口地址与 API Key 独立保存，切换互不覆盖",
+    value: currentPreset,
+    options: SETTINGS_VOICE_PRESET_OPTIONS,
+    onSelect: (preset) => applySelectedVoicePreset(preset)
+  });
+});
+document.querySelector("#settings-voice-preset")?.addEventListener("change", (event) => {
+  applySelectedVoicePreset(event.target.value);
 });
 document.querySelector("#settings-voice-save")?.addEventListener("click", () => {
   const mode = document.querySelector("#settings-voice-mode")?.value === "direct" ? "direct" : "cloud";
@@ -9998,7 +10393,12 @@ document.querySelector("#settings-note-trash").addEventListener("click", () => {
 document.querySelector("#settings-export-backup").addEventListener("click", exportBackupFile);
 document.querySelector("#settings-clear-cache").addEventListener("click", async () => {
   if (cloud && session) {
-    if (!window.confirm("清理本地缓存后将立即从云端重新拉取数据，确定继续吗？")) return;
+    const confirmed = await showConfirmDialog({
+      title: "刷新本地缓存",
+      desc: "清理本地缓存后将立即从云端重新拉取数据，确定继续吗？",
+      confirmText: "确认刷新"
+    });
+    if (!confirmed) return;
     flushKnowledgeSaves();
     if (pendingRecordCount() || storageFailures.size) {
       showToast("本机仍有未保存或未同步内容，请先处理");
@@ -10008,7 +10408,13 @@ document.querySelector("#settings-clear-cache").addEventListener("click", async 
     showToast(ok && !storageFailures.size ? "本地缓存已刷新" : "未能完整刷新，已保留原缓存");
     return;
   }
-  if (!window.confirm("当前处于本机保存模式，清理缓存将移除本机记录。建议先导出 JSON 备份，确定清理吗？")) return;
+  const confirmedLocal = await showConfirmDialog({
+    title: "清理本地缓存",
+    desc: "当前处于本机保存模式，清理缓存将移除本机所有记录。建议先导出 JSON 备份，确定继续吗？",
+    confirmText: "确认清理",
+    danger: true
+  });
+  if (!confirmedLocal) return;
   localStorage.removeItem(STORAGE_KEY);
   localStorage.removeItem(NOTE_TAGS_KEY);
   localStorage.removeItem(NOTE_DRAFT_KEY);
@@ -10052,7 +10458,9 @@ setKnowledgeContext({
   closeModal,
   setView,
   getNoteSourceMeta,
-  openNoteSourcePreview
+  openNoteSourcePreview,
+  openSelectSheet,
+  enhanceNativeSelect
 });
 
 const edgeHotzone = document.querySelector("#app-edge-hotzone");

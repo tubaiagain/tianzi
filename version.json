@@ -1,7 +1,7 @@
 {
-  "webVersion": "2027.01.01.7",
-  "webUpdatedAt": "2027-01-01 03:50",
-  "webNotes": "修复安卓 WebView 下并行 MediaRecorder 与 Blob AudioWorklet 抢占麦克风流导致静音无字的问题，改为独占 WebAudio + 静音保活 + 850ms 独占降级，恢复按住停顿实时出字并补齐失败诊断提示。",
+  "webVersion": "2027.01.01.8",
+  "webUpdatedAt": "2027-01-01 12:15",
+  "webNotes": "全站统一「暖纸森绿 · 贴底卡片极简风」：收紧小记与待办卡片为利落 1px 暖灰描边+贴底微阴影；新增全局 Portal 底部选择抽屉彻底消灭安卓原生下拉与确认弹窗；设置、语音识别、历史版本、账号、知识库与小说弹窗全部升级为暖纸半屏抽屉。",
   "androidVersionCode": 2,
   "androidVersionName": "1.1",
   "androidApkUrl": "https://2633310.xyz/downloads/tianzi-latest.apk",

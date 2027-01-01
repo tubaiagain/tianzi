@@ -13,7 +13,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="./styles.css?v=voice-live-7" />
+    <link rel="stylesheet" href="./styles.css?v=ui-unify-1" />
   </head>
   <body>
     <div class="app-shell">
@@ -135,10 +135,17 @@
       </section>
     </div>
 
-    <div class="modal-backdrop novel-dialog-backdrop" id="novel-dialog" hidden>
-      <section class="modal novel-dialog" role="dialog" aria-modal="true" aria-labelledby="novel-dialog-title">
-        <header class="modal-header"><div><span class="eyebrow">小说创作</span><h2 id="novel-dialog-title">编辑</h2></div><button class="close-button" data-close="novel-dialog" aria-label="关闭">×</button></header>
-        <form id="novel-dialog-form"><div id="novel-dialog-fields" class="novel-dialog-fields"></div><div class="modal-actions"><button type="button" class="button quiet" data-close="novel-dialog">取消</button><button type="submit" class="button primary">确定</button></div></form>
+    <div class="modal-backdrop novel-dialog-backdrop app-sheet-backdrop" id="novel-dialog" hidden>
+      <section class="modal novel-dialog app-sheet" role="dialog" aria-modal="true" aria-labelledby="novel-dialog-title">
+        <div class="app-sheet-handle" aria-hidden="true"><span></span></div>
+        <header class="app-sheet-head">
+          <div class="app-sheet-title-wrap"><h2 id="novel-dialog-title">编辑</h2></div>
+          <button type="button" class="app-sheet-close" data-close="novel-dialog" aria-label="关闭">×</button>
+        </header>
+        <form id="novel-dialog-form" class="app-sheet-body">
+          <div id="novel-dialog-fields" class="novel-dialog-fields app-sheet-card app-sheet-form-card"></div>
+          <div class="modal-actions app-sheet-btn-pair"><button type="button" class="button quiet" data-close="novel-dialog">取消</button><button type="submit" class="button primary">确定</button></div>
+        </form>
       </section>
     </div>
 
@@ -262,39 +269,85 @@
       </section>
     </div>
 
-    <div class="modal-backdrop" id="auth-modal" hidden>
-      <section class="modal auth-modal" role="dialog" aria-modal="true" aria-labelledby="auth-title">
-        <header class="modal-header"><div><span class="eyebrow">你的私人空间</span><h2 id="auth-title">连接云端同步</h2></div><button class="close-button" data-close="auth-modal" aria-label="关闭">×</button></header>
-        <div id="auth-config-warning" class="notice" hidden>还没有配置云端服务。你可以先在本机使用；配置说明请查看项目 README。</div>
-        <form id="auth-form">
-          <label class="field"><span>邮箱</span><input type="email" name="email" autocomplete="username" required placeholder="you@example.com" /></label>
-          <label class="field"><span>密码</span><input type="password" name="password" autocomplete="current-password" required minlength="8" placeholder="至少 8 位" /></label>
-          <div class="auth-error" id="auth-error" role="alert"></div>
-          <div class="modal-actions"><button type="button" class="button quiet" data-close="auth-modal">稍后</button><button class="button primary" type="submit" id="auth-submit">登录并同步</button></div>
-          <p class="auth-footnote">首次使用？先在你的云端服务后台创建账号。私人空间不开放公开注册。</p>
-        </form>
-        <button type="button" class="text-link forgot-password" id="forgot-password">忘记密码 / 重新设置密码</button>
-        <p class="auth-error reset-status" id="reset-status" role="status" aria-live="polite"></p>
-        <button class="button quiet password-change-button" id="password-change-button" hidden>设置 / 修改登录密码</button>
-        <button class="signout-link" id="signout-button" hidden>退出登录</button>
+    <div class="modal-backdrop app-sheet-backdrop auth-sheet-backdrop" id="auth-modal" hidden>
+      <section class="modal auth-modal app-sheet" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+        <div class="app-sheet-handle" aria-hidden="true"><span></span></div>
+        <header class="app-sheet-head">
+          <div class="app-sheet-title-wrap">
+            <h2 id="auth-title">连接云端同步</h2>
+            <p class="app-sheet-subtitle" id="auth-subtitle">登录后在电脑网页与手机端自动实时同步</p>
+          </div>
+          <button type="button" class="app-sheet-close" data-close="auth-modal" aria-label="关闭">×</button>
+        </header>
+        <div class="app-sheet-body">
+          <div id="auth-config-warning" class="notice" hidden>还没有配置云端服务。你可以先在本机使用；配置说明请查看项目 README。</div>
+          <form id="auth-form" class="app-sheet-form-stack">
+            <div class="app-sheet-card app-sheet-form-card">
+              <label class="field"><span>邮箱</span><input type="email" name="email" autocomplete="username" required placeholder="you@example.com" /></label>
+              <label class="field"><span>密码</span><input type="password" name="password" autocomplete="current-password" required minlength="8" placeholder="请输入至少 8 位密码" /></label>
+            </div>
+            <div class="auth-error" id="auth-error" role="alert"></div>
+            <div class="modal-actions app-sheet-btn-pair"><button type="button" class="button quiet" data-close="auth-modal">稍后</button><button class="button primary" type="submit" id="auth-submit">登录并同步</button></div>
+            <button type="button" class="text-link forgot-password" id="forgot-password">忘记密码 / 重新设置密码</button>
+            <p class="auth-error reset-status" id="reset-status" role="status" aria-live="polite"></p>
+            <p class="auth-footnote">私人空间不开放公开注册 · 首次使用请在云端后台创建账号</p>
+          </form>
+          <div class="app-sheet-card auth-signed-card" id="auth-signed-card" hidden>
+            <div class="app-sheet-row is-static">
+              <div class="app-sheet-row-main">
+                <strong id="auth-signed-email">已登录云端</strong>
+                <small>记录已开启多设备实时云同步</small>
+              </div>
+              <span class="app-sheet-status-pill">已连接</span>
+            </div>
+            <button type="button" class="app-sheet-row password-change-button" id="password-change-button" hidden>
+              <span class="app-sheet-row-title">设置 / 修改登录密码</span>
+              <span class="app-sheet-row-right"><span class="app-sheet-chev" aria-hidden="true">›</span></span>
+            </button>
+            <button type="button" class="app-sheet-row is-danger signout-link" id="signout-button" hidden>
+              <span class="app-sheet-row-title">退出云端账号</span>
+              <span class="app-sheet-row-right"><span class="app-sheet-chev" aria-hidden="true">›</span></span>
+            </button>
+          </div>
+        </div>
       </section>
     </div>
-    <div class="modal-backdrop" id="password-modal" hidden>
-      <section class="modal auth-modal" role="dialog" aria-modal="true" aria-labelledby="password-title">
-        <header class="modal-header"><div><span class="eyebrow">账号安全</span><h2 id="password-title">设置登录密码</h2></div><button class="close-button" data-close="password-modal" aria-label="关闭">×</button></header>
-        <form id="password-form">
-          <label class="field"><span>新密码</span><input type="password" name="password" autocomplete="new-password" required minlength="8" placeholder="至少 8 位" /></label>
-          <label class="field"><span>确认新密码</span><input type="password" name="confirm" autocomplete="new-password" required minlength="8" placeholder="再输入一次" /></label>
-          <div class="auth-error" id="password-error" role="alert"></div>
-          <div class="modal-actions"><button type="button" class="button quiet" data-close="password-modal">取消</button><button class="button primary" type="submit" id="password-submit">保存密码</button></div>
-        </form>
-        <p class="auth-footnote">密码由 Supabase 账号管理。请勿把密码发给我。</p>
+    <div class="modal-backdrop app-sheet-backdrop auth-sheet-backdrop" id="password-modal" hidden>
+      <section class="modal auth-modal app-sheet" role="dialog" aria-modal="true" aria-labelledby="password-title">
+        <div class="app-sheet-handle" aria-hidden="true"><span></span></div>
+        <header class="app-sheet-head">
+          <div class="app-sheet-title-wrap">
+            <h2 id="password-title">设置登录密码</h2>
+            <p class="app-sheet-subtitle">密码由 Supabase 账号安全托管</p>
+          </div>
+          <button type="button" class="app-sheet-close" data-close="password-modal" aria-label="关闭">×</button>
+        </header>
+        <div class="app-sheet-body">
+          <form id="password-form" class="app-sheet-form-stack">
+            <div class="app-sheet-card app-sheet-form-card">
+              <label class="field"><span>新密码</span><input type="password" name="password" autocomplete="new-password" required minlength="8" placeholder="请输入至少 8 位新密码" /></label>
+              <label class="field"><span>确认新密码</span><input type="password" name="confirm" autocomplete="new-password" required minlength="8" placeholder="请再输入一次新密码" /></label>
+            </div>
+            <div class="auth-error" id="password-error" role="alert"></div>
+            <div class="modal-actions app-sheet-btn-pair"><button type="button" class="button quiet" data-close="password-modal">取消</button><button class="button primary" type="submit" id="password-submit">保存密码</button></div>
+          </form>
+        </div>
       </section>
     </div>
-    <div class="modal-backdrop" id="note-history-modal" hidden>
-      <section class="modal note-history-modal" role="dialog" aria-modal="true" aria-labelledby="note-history-title">
-        <header class="modal-header"><div><span class="eyebrow" id="note-history-subtitle">版本记录</span><h2 id="note-history-title">小记历史版本</h2></div><button class="close-button" data-close="note-history-modal" aria-label="关闭">×</button></header>
-        <div class="note-history-list" id="note-history-list"></div>
+    <div class="modal-backdrop app-sheet-backdrop note-history-backdrop" id="note-history-modal" hidden>
+      <section class="modal note-history-modal app-sheet is-tall-sheet" role="dialog" aria-modal="true" aria-labelledby="note-history-title">
+        <div class="app-sheet-handle" aria-hidden="true"><span></span></div>
+        <header class="app-sheet-head">
+          <div class="app-sheet-title-wrap">
+            <div class="app-sheet-title-inline">
+              <h2 id="note-history-title">历史版本</h2>
+              <span class="app-sheet-count" id="note-history-subtitle">共 0 个版本</span>
+            </div>
+            <p class="app-sheet-subtitle">保留首次建立与最近修改快照，点右侧按钮即可恢复</p>
+          </div>
+          <button type="button" class="app-sheet-close" data-close="note-history-modal" aria-label="关闭">×</button>
+        </header>
+        <div class="note-history-list app-sheet-body" id="note-history-list"></div>
       </section>
     </div>
     <div class="modal-backdrop note-trash-backdrop" id="note-trash-modal" hidden>
@@ -402,14 +455,23 @@
         </div>
       </section>
     </div>
-    <div class="modal-backdrop" id="settings-modal" hidden>
-      <section class="modal settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
-        <header class="modal-header"><div><span class="eyebrow">偏好与维护</span><h2 id="settings-title">设置</h2></div><button class="close-button" data-close="settings-modal" aria-label="关闭">×</button></header>
-        <div class="settings-sections">
-          <section class="settings-section">
-            <div class="settings-row">
-              <div><strong>版本与更新</strong><small id="settings-version-info">当前网页版本：2027.01.01.7 · 更新时间：2027-01-01 03:50</small></div>
-              <button type="button" class="button primary" id="check-update-button">检查更新</button>
+    <div class="modal-backdrop app-sheet-backdrop settings-sheet-backdrop" id="settings-modal" hidden>
+      <section class="modal settings-modal app-sheet is-tall-sheet" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+        <div class="app-sheet-handle" aria-hidden="true"><span></span></div>
+        <header class="app-sheet-head">
+          <div class="app-sheet-title-wrap">
+            <h2 id="settings-title">设置</h2>
+          </div>
+          <button type="button" class="app-sheet-close" data-close="settings-modal" aria-label="关闭">×</button>
+        </header>
+        <div class="settings-sections app-sheet-body">
+          <section class="app-sheet-card">
+            <div class="app-sheet-row is-static">
+              <div class="app-sheet-row-main">
+                <strong>版本与更新</strong>
+                <small id="settings-version-info">当前网页版本：2027.01.01.8 · 更新时间：2027-01-01 12:15</small>
+              </div>
+              <button type="button" class="app-sheet-pill-btn" id="check-update-button">检查更新</button>
             </div>
             <div class="settings-update-box" id="settings-update-box" hidden>
               <p id="settings-update-message"></p>
@@ -419,150 +481,216 @@
               </div>
             </div>
           </section>
-          <section class="settings-section">
-            <div class="settings-row">
-              <div><strong>启动默认页面</strong><small>打开天资时优先显示的模块</small></div>
-              <select class="select-filter" id="settings-default-view" aria-label="启动默认页面">
-                <option value="daily">日常</option>
-                <option value="todos">待办</option>
-                <option value="notes">小记</option>
-                <option value="knowledge">知识库</option>
-                <option value="home">总览</option>
-                <option value="skills">技能点</option>
-                <option value="assets">财产管理</option>
-                <option value="novels">小说创作</option>
-              </select>
-            </div>
+
+          <section class="app-sheet-card">
+            <button type="button" class="app-sheet-row" id="settings-default-view-btn" aria-haspopup="dialog">
+              <span class="app-sheet-row-main">
+                <strong>启动默认页面</strong>
+                <small>打开天资时优先进入的模块</small>
+              </span>
+              <span class="app-sheet-row-right">
+                <span class="app-sheet-row-val" id="settings-default-view-label">小记</span>
+                <span class="app-sheet-chev" aria-hidden="true">›</span>
+              </span>
+            </button>
+            <select class="select-filter" id="settings-default-view" aria-label="启动默认页面" hidden>
+              <option value="daily">日常</option>
+              <option value="todos">待办</option>
+              <option value="notes">小记</option>
+              <option value="knowledge">知识库</option>
+              <option value="home">总览</option>
+              <option value="skills">技能点</option>
+              <option value="assets">财产管理</option>
+              <option value="novels">小说创作</option>
+            </select>
           </section>
-          <section class="settings-section">
-            <div class="settings-row">
-              <div><strong>语音识别（长按 ＋ 录入）</strong><small id="settings-voice-status">在小记、待办页长按新增按钮可语音转文字</small></div>
-              <select class="select-filter" id="settings-voice-mode" aria-label="语音识别通道">
-                <option value="cloud">云端服务（推荐）</option>
-                <option value="direct">本机直连（自填 Key）</option>
+
+          <div class="app-sheet-group-label">语音识别（长按 ＋ 录入）</div>
+          <section class="app-sheet-card settings-voice-card">
+            <div class="app-sheet-seg-wrap">
+              <div class="app-sheet-seg" id="settings-voice-mode-seg" role="tablist" aria-label="语音识别通道">
+                <button type="button" role="tab" class="app-sheet-seg-btn is-active" data-voice-mode-tab="cloud" aria-selected="true">云端服务（推荐）</button>
+                <button type="button" role="tab" class="app-sheet-seg-btn" data-voice-mode-tab="direct" aria-selected="false">本机直连</button>
+              </div>
+              <p class="settings-voice-status-line" id="settings-voice-status">在小记、待办页长按新增按钮可语音转文字</p>
+            </div>
+            <select class="select-filter" id="settings-voice-mode" aria-label="语音识别通道" hidden>
+              <option value="cloud">云端服务（推荐）</option>
+              <option value="direct">本机直连（自填 Key）</option>
+            </select>
+
+            <div class="settings-voice-panel" id="settings-voice-cloud-box">
+              <button type="button" class="app-sheet-row" id="settings-voice-cloud-provider-btn" aria-haspopup="dialog">
+                <span class="app-sheet-row-main">
+                  <strong>云端识别引擎</strong>
+                  <small>可在阿里云与豆包之间随时一键切换</small>
+                </span>
+                <span class="app-sheet-row-right">
+                  <span class="app-sheet-row-val is-accent" id="settings-voice-cloud-provider-label">自动选择</span>
+                  <span class="app-sheet-chev" aria-hidden="true">›</span>
+                </span>
+              </button>
+              <select id="settings-voice-cloud-provider" hidden>
+                <option value="auto">自动选择（按云端已配置优先）</option>
+                <option value="aliyun">阿里云百炼 · Qwen3-ASR-Flash（推荐）</option>
+                <option value="doubao">火山引擎 · 豆包极速版</option>
+                <option value="siliconflow">硅基流动 · SenseVoiceSmall（免费）</option>
+                <option value="siliconflow_tele">硅基流动 · TeleSpeechASR（免费中文）</option>
               </select>
+              <div class="app-sheet-field-group">
+                <label class="field"><span>常用词 / 热词 <small>逗号分隔 · 阿里云与豆包均支持纠偏</small></span>
+                  <input id="settings-voice-cloud-hotwords" type="text" placeholder="例如：天资, 小记, 知识库, 硅基流动" autocomplete="off" />
+                </label>
+              </div>
             </div>
-            <div class="settings-voice-direct-box" id="settings-voice-cloud-box">
-              <label class="field"><span>云端识别引擎 <small>可随时在阿里云与豆包之间自由切换</small></span>
-                <select id="settings-voice-cloud-provider">
-                  <option value="auto">自动选择（按云端已配置优先）</option>
-                  <option value="aliyun">阿里云百炼 · Qwen3-ASR-Flash（推荐）</option>
-                  <option value="doubao">火山引擎 · 豆包极速版</option>
-                  <option value="siliconflow">硅基流动 · SenseVoiceSmall（免费）</option>
-                  <option value="siliconflow_tele">硅基流动 · TeleSpeechASR（免费中文）</option>
-                </select>
-              </label>
-              <label class="field"><span>常用词 / 热词 <small>选填，逗号分隔；阿里云与豆包均支持识别纠偏</small></span>
-                <input id="settings-voice-cloud-hotwords" type="text" placeholder="例如：天资, 小记, 知识库, 硅基流动" autocomplete="off" />
-              </label>
-            </div>
-            <div class="settings-voice-direct-box" id="settings-voice-direct-box" hidden>
-              <label class="field"><span>识别服务预设 <small>各预设密钥独立保存，切换互不覆盖</small></span>
-                <select id="settings-voice-preset">
-                  <option value="aliyun">阿里云百炼 Qwen3-ASR-Flash（推荐）</option>
-                  <option value="doubao">火山引擎 · 豆包录音文件识别极速版</option>
-                  <option value="siliconflow">硅基流动 SenseVoiceSmall（免费）</option>
-                  <option value="siliconflow_tele">硅基流动 TeleSpeechASR（免费中文）</option>
-                  <option value="groq">Groq Whisper Large V3 Turbo</option>
-                  <option value="custom">自定义 OpenAI 兼容接口</option>
-                </select>
-              </label>
-              <label class="field"><span>接口地址</span><input id="settings-voice-url" type="url" placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions" autocomplete="off" /></label>
-              <label class="field"><span id="settings-voice-model-label">模型名称</span><input id="settings-voice-model" type="text" placeholder="qwen3-asr-flash" autocomplete="off" /></label>
-              <label class="field" id="settings-voice-appid-field" hidden><span>App ID <small>使用旧版 AppID + Access Token 时填写；新版单 Key 留空</small></span><input id="settings-voice-appid" type="text" placeholder="豆包语音控制台 APP ID（新版单 Key 可留空）" autocomplete="off" /></label>
-              <label class="field"><span><span id="settings-voice-key-label">API Key</span> <small>仅存当前设备本机，不上传云端、不进入备份</small></span><input id="settings-voice-key" type="password" placeholder="粘贴你的 API Key" autocomplete="off" /></label>
-              <label class="field"><span>常用词 / 热词 <small>选填，逗号分隔；阿里云与豆包均支持识别纠偏</small></span><input id="settings-voice-direct-hotwords" type="text" placeholder="例如：天资, 小记, 知识库, 硅基流动" autocomplete="off" /></label>
-              <small class="settings-voice-note" id="settings-voice-direct-note" hidden></small>
-              <div class="settings-voice-actions">
-                <button type="button" class="button primary" id="settings-voice-save">保存语音设置</button>
+
+            <div class="settings-voice-panel" id="settings-voice-direct-box" hidden>
+              <button type="button" class="app-sheet-row" id="settings-voice-preset-btn" aria-haspopup="dialog">
+                <span class="app-sheet-row-main">
+                  <strong>服务预设</strong>
+                  <small>各预设密钥独立保存，切换互不覆盖</small>
+                </span>
+                <span class="app-sheet-row-right">
+                  <span class="app-sheet-row-val is-accent" id="settings-voice-preset-label">阿里云 Qwen3</span>
+                  <span class="app-sheet-chev" aria-hidden="true">›</span>
+                </span>
+              </button>
+              <select id="settings-voice-preset" hidden>
+                <option value="aliyun">阿里云百炼 Qwen3-ASR-Flash（推荐）</option>
+                <option value="doubao">火山引擎 · 豆包录音文件识别极速版</option>
+                <option value="siliconflow">硅基流动 SenseVoiceSmall（免费）</option>
+                <option value="siliconflow_tele">硅基流动 TeleSpeechASR（免费中文）</option>
+                <option value="groq">Groq Whisper Large V3 Turbo</option>
+                <option value="custom">自定义 OpenAI 兼容接口</option>
+              </select>
+              <div class="app-sheet-field-group">
+                <label class="field"><span>接口地址</span><input id="settings-voice-url" type="url" placeholder="https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions" autocomplete="off" /></label>
+                <label class="field"><span id="settings-voice-model-label">模型名称</span><input id="settings-voice-model" type="text" placeholder="qwen3-asr-flash" autocomplete="off" /></label>
+                <label class="field" id="settings-voice-appid-field" hidden><span>App ID <small>旧版 AppID + Access Token 时填写；新版留空</small></span><input id="settings-voice-appid" type="text" placeholder="豆包语音控制台 APP ID（新版单 Key 可留空）" autocomplete="off" /></label>
+                <label class="field"><span><span id="settings-voice-key-label">API Key</span> <small>仅存当前设备本机，不上传云端</small></span><input id="settings-voice-key" type="password" placeholder="粘贴你的 API Key" autocomplete="off" /></label>
+                <label class="field"><span>常用词 / 热词 <small>选填，逗号分隔</small></span><input id="settings-voice-direct-hotwords" type="text" placeholder="例如：天资, 小记, 知识库, 硅基流动" autocomplete="off" /></label>
+                <small class="settings-voice-note" id="settings-voice-direct-note" hidden></small>
+                <div class="settings-voice-actions">
+                  <button type="button" class="button primary app-sheet-full-btn" id="settings-voice-save">保存语音设置</button>
+                </div>
               </div>
             </div>
           </section>
-          <section class="settings-section">
-            <div class="settings-row">
-              <div><strong>小记标签与备份</strong><small>管理标签、导出本地 JSON 备份或立即同步云端</small></div>
-            </div>
-            <div class="settings-actions-grid">
-              <button type="button" class="button quiet" id="settings-sync-now">立即同步云端</button>
-              <button type="button" class="button quiet" id="settings-manage-tags">管理小记标签</button>
-              <button type="button" class="button quiet" id="settings-note-trash">小记回收箱</button>
-              <button type="button" class="button quiet" id="settings-export-backup">导出 JSON 备份</button>
-              <button type="button" class="button quiet danger-text" id="settings-clear-cache">清理本地缓存</button>
-            </div>
+
+          <div class="app-sheet-group-label">数据与维护</div>
+          <section class="app-sheet-card settings-maint-card">
+            <button type="button" class="app-sheet-row" id="settings-sync-now">
+              <span class="app-sheet-row-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></span>
+              <span class="app-sheet-row-title">立即同步云端</span>
+              <span class="app-sheet-row-right"><span class="app-sheet-chev" aria-hidden="true">›</span></span>
+            </button>
+            <button type="button" class="app-sheet-row" id="settings-manage-tags">
+              <span class="app-sheet-row-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82Z"/><circle cx="7" cy="7" r="1.2" fill="currentColor" stroke="none"/></svg></span>
+              <span class="app-sheet-row-title">管理小记标签</span>
+              <span class="app-sheet-row-right"><span class="app-sheet-chev" aria-hidden="true">›</span></span>
+            </button>
+            <button type="button" class="app-sheet-row" id="settings-note-trash">
+              <span class="app-sheet-row-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg></span>
+              <span class="app-sheet-row-title">小记回收箱</span>
+              <span class="app-sheet-row-right"><span class="app-sheet-chev" aria-hidden="true">›</span></span>
+            </button>
+            <button type="button" class="app-sheet-row" id="settings-export-backup">
+              <span class="app-sheet-row-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg></span>
+              <span class="app-sheet-row-title">导出 JSON 备份</span>
+              <span class="app-sheet-row-right"><span class="app-sheet-chev" aria-hidden="true">›</span></span>
+            </button>
+            <button type="button" class="app-sheet-row is-danger" id="settings-clear-cache">
+              <span class="app-sheet-row-ico" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M19 6l-1 14H6L5 6m5 4v6m4-6v6"/></svg></span>
+              <span class="app-sheet-row-title">清理本地缓存</span>
+              <span class="app-sheet-row-right"><span class="app-sheet-chev" aria-hidden="true">›</span></span>
+            </button>
           </section>
         </div>
       </section>
     </div>
-    <div class="modal-backdrop" id="kb-create-modal" hidden>
-      <section class="modal kb-create-dialog" role="dialog" aria-modal="true" aria-labelledby="kb-create-title">
-        <header class="modal-header">
-          <div><span class="eyebrow">知识库</span><h2 id="kb-create-title">新建知识库</h2></div>
-          <button type="button" class="close-button" data-close="kb-create-modal" aria-label="关闭">×</button>
+    <div class="modal-backdrop app-sheet-backdrop" id="kb-create-modal" hidden>
+      <section class="modal kb-create-dialog app-sheet" role="dialog" aria-modal="true" aria-labelledby="kb-create-title">
+        <div class="app-sheet-handle" aria-hidden="true"><span></span></div>
+        <header class="app-sheet-head">
+          <div class="app-sheet-title-wrap"><h2 id="kb-create-title">新建知识库</h2></div>
+          <button type="button" class="app-sheet-close" data-close="kb-create-modal" aria-label="关闭">×</button>
         </header>
-        <form id="kb-create-form" class="kb-create-form" novalidate>
-          <div class="kb-create-top-row">
-            <div class="field kb-create-icon-field">
-              <span>图标</span>
-              <button type="button" class="kb-create-icon-btn" id="kb-create-icon-btn" title="选择图标">
-                <span id="kb-create-icon-preview">📚</span>
-              </button>
+        <form id="kb-create-form" class="kb-create-form app-sheet-body" novalidate>
+          <div class="app-sheet-card app-sheet-form-card">
+            <div class="kb-create-top-row">
+              <div class="field kb-create-icon-field">
+                <span>图标</span>
+                <button type="button" class="kb-create-icon-btn" id="kb-create-icon-btn" title="选择图标">
+                  <span id="kb-create-icon-preview">📚</span>
+                </button>
+              </div>
+              <label class="field kb-create-name-field">
+                <span>知识库名称 <small>必填</small></span>
+                <input id="kb-create-name" type="text" maxlength="80" placeholder="例如：产品设计、读书笔记、项目资料" autocomplete="off" required />
+              </label>
             </div>
-            <label class="field kb-create-name-field">
-              <span>知识库名称 <small>必填</small></span>
-              <input id="kb-create-name" type="text" maxlength="80" placeholder="例如：产品设计、读书笔记、项目资料" autocomplete="off" required />
+            <p class="auth-error kb-create-error" id="kb-create-error" role="alert"></p>
+            <div class="kb-create-group-block">
+              <button type="button" class="app-sheet-row kb-create-group-trigger" id="kb-create-group-btn" aria-haspopup="dialog">
+                <span class="app-sheet-row-title">所属分组</span>
+                <span class="app-sheet-row-right">
+                  <span class="app-sheet-row-val" id="kb-create-group-label">不分组</span>
+                  <span class="app-sheet-chev" aria-hidden="true">›</span>
+                </span>
+              </button>
+              <select id="kb-create-group" hidden>
+                <option value="">不分组</option>
+              </select>
+              <div class="kb-create-group-quick">
+                <input id="kb-create-new-group-input" type="text" maxlength="40" placeholder="或输入新分组名称，快速新建…" autocomplete="off" />
+                <button type="button" class="app-sheet-pill-btn" id="kb-create-new-group-btn">新建分组</button>
+              </div>
+            </div>
+            <label class="field">
+              <span>简介 <small>选填</small></span>
+              <textarea id="kb-create-desc" rows="2" maxlength="200" placeholder="一句话说明这个知识库的用途"></textarea>
             </label>
           </div>
-          <p class="auth-error kb-create-error" id="kb-create-error" role="alert"></p>
-          <div class="field">
-            <span>所属分组</span>
-            <select id="kb-create-group">
-              <option value="">不分组</option>
-            </select>
-            <div class="kb-create-group-quick">
-              <input id="kb-create-new-group-input" type="text" maxlength="40" placeholder="或输入新分组名称，快速新建…" autocomplete="off" />
-              <button type="button" class="button quiet" id="kb-create-new-group-btn">新建分组</button>
-            </div>
-          </div>
-          <label class="field">
-            <span>简介 <small>选填</small></span>
-            <textarea id="kb-create-desc" rows="2" maxlength="200" placeholder="一句话说明这个知识库的用途"></textarea>
-          </label>
-          <div class="modal-actions">
+          <div class="modal-actions app-sheet-btn-pair">
             <button type="button" class="button quiet" data-close="kb-create-modal">取消</button>
             <button type="submit" class="button primary" id="kb-create-submit">创建知识库</button>
           </div>
         </form>
       </section>
     </div>
-    <div class="modal-backdrop" id="kb-group-modal" hidden>
-      <section class="modal kb-group-modal" role="dialog" aria-modal="true" aria-labelledby="kb-group-modal-title">
-        <header class="modal-header">
-          <div><span class="eyebrow">知识库分组</span><h2 id="kb-group-modal-title">新建分组</h2></div>
-          <button class="close-button" data-close="kb-group-modal" aria-label="关闭">×</button>
+    <div class="modal-backdrop app-sheet-backdrop" id="kb-group-modal" hidden>
+      <section class="modal kb-group-modal app-sheet" role="dialog" aria-modal="true" aria-labelledby="kb-group-modal-title">
+        <div class="app-sheet-handle" aria-hidden="true"><span></span></div>
+        <header class="app-sheet-head">
+          <div class="app-sheet-title-wrap"><h2 id="kb-group-modal-title">新建分组</h2></div>
+          <button type="button" class="app-sheet-close" data-close="kb-group-modal" aria-label="关闭">×</button>
         </header>
-        <form id="kb-group-form">
-          <label class="field">
-            <span>分组名称 <small>必填</small></span>
-            <input id="kb-group-name-input" type="text" maxlength="40" placeholder="例如：工作与项目、个人成长、生活记录" autocomplete="off" required />
-          </label>
+        <form id="kb-group-form" class="app-sheet-body">
+          <div class="app-sheet-card app-sheet-form-card">
+            <label class="field">
+              <span>分组名称 <small>必填</small></span>
+              <input id="kb-group-name-input" type="text" maxlength="40" placeholder="例如：工作与项目、个人成长、生活记录" autocomplete="off" required />
+            </label>
+          </div>
           <p class="auth-error" id="kb-group-error" role="alert"></p>
-          <div class="modal-actions">
+          <div class="modal-actions app-sheet-btn-pair">
             <button type="button" class="button quiet" data-close="kb-group-modal">取消</button>
             <button type="submit" class="button primary">创建分组</button>
           </div>
         </form>
       </section>
     </div>
-    <div class="modal-backdrop" id="kb-trash-modal" hidden>
-      <section class="modal kb-trash-modal" role="dialog" aria-modal="true" aria-labelledby="kb-trash-title">
-        <header class="modal-header kb-trash-header">
-          <div class="kb-trash-header-text">
+    <div class="modal-backdrop app-sheet-backdrop kb-trash-sheet-backdrop" id="kb-trash-modal" hidden>
+      <section class="modal kb-trash-modal app-sheet is-tall-sheet" role="dialog" aria-modal="true" aria-labelledby="kb-trash-title">
+        <div class="app-sheet-handle" aria-hidden="true"><span></span></div>
+        <header class="app-sheet-head kb-trash-header">
+          <div class="app-sheet-title-wrap kb-trash-header-text">
             <h2 id="kb-trash-title">回收站</h2>
-            <p class="kb-trash-subtitle" id="kb-trash-subtitle">删除的内容将保留 30 天，到期后自动彻底清理</p>
+            <p class="app-sheet-subtitle kb-trash-subtitle" id="kb-trash-subtitle">删除的内容将保留 30 天，到期后自动彻底清理</p>
           </div>
           <div class="note-trash-head-actions">
             <button type="button" class="kb-trash-empty-link" id="kb-trash-empty-btn" hidden></button>
-            <button type="button" class="close-button" data-close="kb-trash-modal" aria-label="关闭">×</button>
+            <button type="button" class="app-sheet-close" data-close="kb-trash-modal" aria-label="关闭">×</button>
           </div>
         </header>
         <div class="kb-trash-toolbar">
@@ -593,14 +721,29 @@
         <div class="kb-cmd-list" id="kb-cmd-list"></div>
       </section>
     </div>
+    <div class="modal-backdrop app-select-sheet-backdrop" id="app-select-sheet-modal" hidden>
+      <section class="modal app-select-sheet" id="app-select-sheet" role="dialog" aria-modal="true" aria-labelledby="app-select-sheet-title">
+        <div class="app-sheet-handle" id="app-select-sheet-handle" aria-hidden="true"><span></span></div>
+        <header class="app-sheet-head" id="app-select-sheet-head">
+          <div class="app-sheet-title-wrap">
+            <h2 id="app-select-sheet-title">请选择</h2>
+            <p class="app-sheet-subtitle" id="app-select-sheet-subtitle" hidden></p>
+          </div>
+          <button type="button" class="app-sheet-close" data-close="app-select-sheet-modal" aria-label="关闭">×</button>
+        </header>
+        <div class="app-sheet-body">
+          <div class="app-sheet-card app-select-card" id="app-select-sheet-options" role="radiogroup"></div>
+        </div>
+      </section>
+    </div>
       </div>
       <div id="overlay-modal-popover-root" class="overlay-layer overlay-layer-modal-popover">
         <div class="kb-picker-popover" id="kb-create-icon-popover" hidden></div>
       </div>
       <div id="overlay-confirm-root" class="overlay-layer overlay-layer-confirm">
-    <div class="modal-backdrop is-confirm-layer" id="note-action-modal" hidden>
-      <section class="modal note-action-modal" role="dialog" aria-modal="true" aria-labelledby="note-action-title">
-        <header class="modal-header"><div><span class="eyebrow" id="note-action-eyebrow">小记操作</span><h2 id="note-action-title">确认操作</h2></div><button class="close-button" data-close="note-action-modal" aria-label="关闭">×</button></header>
+    <div class="modal-backdrop is-confirm-layer app-unified-confirm-backdrop" id="note-action-modal" hidden>
+      <section class="modal note-action-modal app-unified-confirm-card" role="dialog" aria-modal="true" aria-labelledby="note-action-title">
+        <header class="modal-header"><div><span class="eyebrow" id="note-action-eyebrow" hidden>小记操作</span><h2 id="note-action-title">确认操作</h2></div><button type="button" class="app-sheet-close" data-close="note-action-modal" aria-label="关闭">×</button></header>
         <p class="note-action-desc" id="note-action-desc"></p>
         <div class="note-action-dup-banner" id="note-action-dup-banner" hidden></div>
         <div class="note-action-options" id="note-action-options" hidden></div>
@@ -608,33 +751,33 @@
           <label class="note-action-check"><input type="checkbox" id="note-action-delete-original" /><span>转换后同时删除原小记</span></label>
           <button type="button" class="note-action-default-btn" id="note-action-default-toggle">默认：保留原小记</button>
         </div>
-        <div class="modal-actions"><button type="button" class="button quiet" data-close="note-action-modal">取消</button><button type="button" class="button primary" id="note-action-confirm">确定</button></div>
+        <div class="modal-actions app-sheet-btn-pair"><button type="button" class="button quiet" data-close="note-action-modal">取消</button><button type="button" class="button primary" id="note-action-confirm">确定</button></div>
       </section>
     </div>
-    <div class="modal-backdrop is-confirm-layer kb-trash-submodal-backdrop" id="kb-trash-action-modal" hidden>
-      <section class="modal kb-trash-action-modal" role="dialog" aria-modal="true" aria-labelledby="kb-trash-action-title">
+    <div class="modal-backdrop is-confirm-layer kb-trash-submodal-backdrop app-unified-confirm-backdrop" id="kb-trash-action-modal" hidden>
+      <section class="modal kb-trash-action-modal app-unified-confirm-card" role="dialog" aria-modal="true" aria-labelledby="kb-trash-action-title">
         <header class="modal-header">
           <div>
-            <span class="eyebrow" id="kb-trash-action-eyebrow">回收站操作</span>
+            <span class="eyebrow" id="kb-trash-action-eyebrow" hidden>回收站操作</span>
             <h2 id="kb-trash-action-title">确认操作</h2>
           </div>
-          <button type="button" class="close-button" data-close="kb-trash-action-modal" aria-label="关闭">×</button>
+          <button type="button" class="app-sheet-close" data-close="kb-trash-action-modal" aria-label="关闭">×</button>
         </header>
         <div class="kb-trash-action-body" id="kb-trash-action-body"></div>
-        <div class="modal-actions" id="kb-trash-action-footer"></div>
+        <div class="modal-actions app-sheet-btn-pair" id="kb-trash-action-footer"></div>
       </section>
     </div>
-    <div class="modal-backdrop is-confirm-layer app-confirm-backdrop" id="app-confirm-modal" hidden>
-      <section class="modal app-confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="app-confirm-title" aria-describedby="app-confirm-desc">
+    <div class="modal-backdrop is-confirm-layer app-confirm-backdrop app-unified-confirm-backdrop" id="app-confirm-modal" hidden>
+      <section class="modal app-confirm-modal app-unified-confirm-card" role="alertdialog" aria-modal="true" aria-labelledby="app-confirm-title" aria-describedby="app-confirm-desc">
         <header class="modal-header">
           <div>
             <h2 id="app-confirm-title">确认继续吗？</h2>
           </div>
-          <button type="button" class="close-button" data-close="app-confirm-modal" aria-label="关闭">×</button>
+          <button type="button" class="app-sheet-close" data-close="app-confirm-modal" aria-label="关闭">×</button>
         </header>
         <p class="note-action-desc" id="app-confirm-desc"></p>
         <div class="app-confirm-tags" id="app-confirm-tags" hidden></div>
-        <div class="modal-actions">
+        <div class="modal-actions app-sheet-btn-pair">
           <button type="button" class="button quiet" id="app-confirm-cancel" data-close="app-confirm-modal">取消</button>
           <button type="button" class="button primary" id="app-confirm-ok">确定</button>
         </div>
@@ -645,6 +788,6 @@
     <div class="toast" id="toast" role="status"></div>
       </div>
     </div>
-    <script type="module" src="./app.js?v=voice-live-8"></script>
+    <script type="module" src="./app.js?v=ui-unify-1"></script>
   </body>
 </html>

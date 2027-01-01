@@ -2551,10 +2551,10 @@ body.kb-lobby-dragging *{cursor:grabbing!important}
     min-width:0;
     max-width:100%;
     padding:13px 14px 13px 16px;
-    border:1px solid rgba(36,42,39,.045);
-    border-radius:16px;
+    border:1px solid #e4e5dc;
+    border-radius:15px;
     background:#fff;
-    box-shadow:0 2px 10px rgba(28,38,30,.04)
+    box-shadow:0 1px 2px rgba(28,38,30,.035)
   }
   body.notes-view .note-card-head{
     display:flex;
@@ -3146,10 +3146,10 @@ body.kb-lobby-dragging *{cursor:grabbing!important}
     transform:translate3d(0,calc(-1 * var(--tz-ime-inset,0px)),0);
     box-shadow:0 -8px 28px rgba(20,30,24,.10),0 64px 0 0 #fbfaf7
   }
-  html.tz-ime-open .modal-backdrop:not(.note-sheet-mode):not(.todo-sheet-mode):not(.tag-manager-backdrop):not(.note-date-sheet-backdrop):not(.custom-slot-sheet-backdrop):not(.note-trash-backdrop){
+  html.tz-ime-open .modal-backdrop:not(.note-sheet-mode):not(.todo-sheet-mode):not(.tag-manager-backdrop):not(.note-date-sheet-backdrop):not(.custom-slot-sheet-backdrop):not(.note-trash-backdrop):not(.app-sheet-backdrop):not(.app-select-sheet-backdrop){
     padding-bottom:calc(20px + var(--tz-ime-settled,0px))
   }
-  html.tz-ime-open .modal-backdrop:not(.note-sheet-mode):not(.todo-sheet-mode):not(.tag-manager-backdrop):not(.note-date-sheet-backdrop):not(.custom-slot-sheet-backdrop):not(.note-trash-backdrop) .modal{
+  html.tz-ime-open .modal-backdrop:not(.note-sheet-mode):not(.todo-sheet-mode):not(.tag-manager-backdrop):not(.note-date-sheet-backdrop):not(.custom-slot-sheet-backdrop):not(.note-trash-backdrop):not(.app-sheet-backdrop):not(.app-select-sheet-backdrop) .modal{
     max-height:calc(100dvh - var(--tz-ime-settled,0px) - 32px)
   }
   html.tz-ime-native.tz-ime-open body:not(.mobile-sheet-open) .main-area:has(#kb-workspace){
@@ -4874,10 +4874,10 @@ body.note-hide-time .note-card-time-desktop{
   align-items:flex-start;
   gap:12px;
   padding:15px 14px 15px 16px;
-  border:1px solid rgba(36,42,39,.045);
-  border-radius:16px;
+  border:1px solid #e4e5dc;
+  border-radius:15px;
   background:#fff;
-  box-shadow:0 2px 10px rgba(28,38,30,.04);
+  box-shadow:0 1px 2px rgba(28,38,30,.035);
   cursor:pointer;
   transition:background .15s ease,border-color .15s ease,box-shadow .15s ease;
   user-select:none;
@@ -4886,7 +4886,7 @@ body.note-hide-time .note-card-time-desktop{
 }
 .todo-section .todo-task:hover{
   border-color:#d5dcd1;
-  box-shadow:0 4px 14px rgba(28,38,30,.055)
+  box-shadow:0 2px 5px rgba(28,38,30,.045)
 }
 .todo-section .todo-task.is-selected{
   background:#f4f8f5;
@@ -6258,9 +6258,9 @@ html.tz-ime-active #todo-modal.todo-sheet-mode .todo-dialog{
   animation:tz-card-jump-pulse 650ms ease-out
 }
 @keyframes tz-card-jump-pulse{
-  0%{box-shadow:0 0 0 0 rgba(73,108,87,.35),0 2px 10px rgba(28,38,30,.04);border-color:#5a8468}
-  55%{box-shadow:0 0 0 6px rgba(73,108,87,.14),0 4px 16px rgba(28,38,30,.08);border-color:#496c57}
-  100%{box-shadow:0 2px 10px rgba(28,38,30,.04);border-color:rgba(36,42,39,.045)}
+  0%{box-shadow:0 0 0 0 rgba(73,108,87,.35),0 1px 2px rgba(28,38,30,.035);border-color:#5a8468}
+  55%{box-shadow:0 0 0 5px rgba(73,108,87,.14),0 2px 6px rgba(28,38,30,.06);border-color:#496c57}
+  100%{box-shadow:0 1px 2px rgba(28,38,30,.035);border-color:#e4e5dc}
 }
 
 /* Knowledge Base Lobby Unfiled Inbox Card */
@@ -7078,44 +7078,968 @@ html.tz-ime-active #todo-modal.todo-sheet-mode .todo-dialog{
   gap:6px
 }
 @media(max-width:700px){
-  .modal-backdrop:not(.note-sheet-mode):not(.todo-sheet-mode):not(.tag-manager-backdrop):not(.note-date-sheet-backdrop):not(.custom-slot-sheet-backdrop):not(.note-trash-backdrop):not(.kb-cmd-backdrop):not(.voice-capture-backdrop){
+  .modal-backdrop:not(.note-sheet-mode):not(.todo-sheet-mode):not(.tag-manager-backdrop):not(.note-date-sheet-backdrop):not(.custom-slot-sheet-backdrop):not(.note-trash-backdrop):not(.kb-cmd-backdrop):not(.voice-capture-backdrop):not(.app-sheet-backdrop):not(.app-select-sheet-backdrop):not(.app-unified-confirm-backdrop){
     padding:14px
   }
-  .modal-backdrop:not(.note-sheet-mode):not(.todo-sheet-mode):not(.tag-manager-backdrop):not(.note-date-sheet-backdrop):not(.custom-slot-sheet-backdrop):not(.note-trash-backdrop):not(.kb-cmd-backdrop):not(.voice-capture-backdrop):not(.is-note-delete-card):not(.note-trash-preview-backdrop) .modal{
+  .modal-backdrop:not(.note-sheet-mode):not(.todo-sheet-mode):not(.tag-manager-backdrop):not(.note-date-sheet-backdrop):not(.custom-slot-sheet-backdrop):not(.note-trash-backdrop):not(.kb-cmd-backdrop):not(.voice-capture-backdrop):not(.is-note-delete-card):not(.note-trash-preview-backdrop):not(.app-sheet-backdrop):not(.app-select-sheet-backdrop):not(.app-unified-confirm-backdrop) .modal{
     padding:18px 16px
   }
   .form-grid,
   .todo-form-inline{
     grid-template-columns:minmax(0,1fr)
   }
-  .settings-section{
-    padding:12px 13px
+}
+
+/* ==========================================================================
+   Unified Warm Paper & Forest Sage Sheet UI (P0 + P1 + P2 Full Alignment)
+   Benchmarked against Trash Sheet, Tag Manager Sheet, and Topbar Menu
+   ========================================================================== */
+.app-sheet-backdrop{
+  align-items:center;
+  justify-items:center;
+  padding:20px
+}
+.app-sheet{
+  width:min(480px,100%);
+  max-height:min(86dvh,760px);
+  margin:0;
+  padding:0;
+  display:flex;
+  flex-direction:column;
+  overflow:hidden;
+  background:#f5f4f0;
+  border:1px solid #e6e6de;
+  border-radius:22px;
+  box-shadow:0 22px 58px rgba(24,34,28,.18)
+}
+.kb-trash-modal.app-sheet{
+  width:min(740px,100%)
+}
+.app-sheet-handle{
+  display:none;
+  flex:none;
+  justify-content:center;
+  padding:10px 0 6px;
+  touch-action:none;
+  cursor:grab
+}
+.app-sheet-handle span{
+  width:36px;
+  height:4px;
+  border-radius:999px;
+  background:#d5d6cf
+}
+.app-sheet-head{
+  flex:none;
+  display:flex;
+  align-items:flex-start;
+  justify-content:space-between;
+  gap:12px;
+  padding:18px 18px 12px 20px
+}
+.app-sheet-title-wrap{
+  flex:1;
+  min-width:0
+}
+.app-sheet-title-inline{
+  display:flex;
+  align-items:baseline;
+  flex-wrap:wrap;
+  gap:8px
+}
+.app-sheet-head h2{
+  margin:0;
+  font:700 18.5px/1.25 "Noto Sans SC",sans-serif;
+  color:#1f2421;
+  letter-spacing:-.01em
+}
+.app-sheet-count{
+  font:400 13px/1.2 "Noto Sans SC",sans-serif;
+  color:#8c9188;
+  font-variant-numeric:tabular-nums
+}
+.app-sheet-subtitle{
+  margin:4px 0 0;
+  font:400 12px/1.4 "Noto Sans SC",sans-serif;
+  color:#8b9088
+}
+.app-sheet-subtitle[hidden]{
+  display:none
+}
+.app-sheet-close{
+  flex:none;
+  width:30px;
+  height:30px;
+  border:0;
+  border-radius:50%;
+  background:#eaebe4;
+  color:#5c635c;
+  font-size:19px;
+  font-weight:400;
+  line-height:1;
+  display:grid;
+  place-items:center;
+  padding:0;
+  cursor:pointer;
+  transition:background-color 140ms ease,color 140ms ease,transform 120ms ease
+}
+.app-sheet-close:hover{
+  background:#dfe2d8;
+  color:#1f2421
+}
+.app-sheet-close:active{
+  transform:scale(.94)
+}
+.app-sheet-body{
+  flex:1;
+  min-height:0;
+  min-width:0;
+  overflow-y:auto;
+  overflow-x:hidden;
+  -webkit-overflow-scrolling:touch;
+  overscroll-behavior:contain;
+  scrollbar-width:none;
+  -ms-overflow-style:none;
+  padding:2px 16px 20px;
+  display:flex;
+  flex-direction:column;
+  gap:12px
+}
+.app-sheet-body::-webkit-scrollbar{
+  display:none
+}
+.app-sheet-body>*,
+.app-sheet-form-stack>*,
+.note-history-backdrop .note-history-list>*{
+  flex:none
+}
+.app-sheet-group-label{
+  font:600 12px/1.3 "Noto Sans SC",sans-serif;
+  color:#8c9188;
+  padding:4px 4px 0;
+  margin-bottom:-4px
+}
+.app-sheet-card{
+  background:#fff;
+  border:1px solid #e4e5dc;
+  border-radius:14px;
+  box-shadow:0 1px 2px rgba(28,38,30,.035);
+  overflow:hidden;
+  min-width:0;
+  max-width:100%
+}
+.app-sheet-card[hidden]{
+  display:none
+}
+.app-sheet-form-stack{
+  display:flex;
+  flex-direction:column;
+  gap:12px;
+  min-width:0
+}
+.app-sheet-form-stack[hidden]{
+  display:none
+}
+.app-sheet-form-card{
+  padding:14px 15px;
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  gap:12px
+}
+.app-sheet-row{
+  position:relative;
+  width:100%;
+  border:0;
+  background:transparent;
+  padding:13px 15px;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:12px;
+  text-align:left;
+  color:#1f2421;
+  font:500 14px/1.35 "Noto Sans SC",sans-serif;
+  cursor:pointer;
+  transition:background-color 140ms ease;
+  min-width:0
+}
+.app-sheet-row[hidden]{
+  display:none
+}
+.app-sheet-row.is-static{
+  cursor:default
+}
+.app-sheet-row:not(.is-static):hover{
+  background:#fafaf7
+}
+.app-sheet-row:not(.is-static):active{
+  background:#f1f3ee
+}
+.app-sheet-row+.app-sheet-row::before,
+.app-sheet-card>.settings-voice-panel>.app-sheet-row::before{
+  content:"";
+  position:absolute;
+  left:15px;
+  right:15px;
+  top:0;
+  height:1px;
+  background:#efefea;
+  pointer-events:none
+}
+.app-sheet-row-ico{
+  flex:none;
+  width:18px;
+  height:18px;
+  display:grid;
+  place-items:center;
+  color:#3d5a4b
+}
+.app-sheet-row.is-danger .app-sheet-row-ico,
+.app-sheet-row.is-danger .app-sheet-row-title{
+  color:#a84434
+}
+.app-sheet-row-main{
+  flex:1;
+  min-width:0;
+  display:block
+}
+.app-sheet-row-main strong{
+  display:block;
+  font:600 14px/1.35 "Noto Sans SC",sans-serif;
+  color:#1f2421
+}
+.app-sheet-row-main small{
+  display:block;
+  margin-top:2px;
+  font:400 11.5px/1.45 "Noto Sans SC",sans-serif;
+  color:#8b9088;
+  overflow-wrap:anywhere
+}
+.app-sheet-row-title{
+  flex:1;
+  min-width:0;
+  font:500 14px/1.35 "Noto Sans SC",sans-serif;
+  color:#1f2421
+}
+.app-sheet-row-right{
+  flex:none;
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  max-width:52%;
+  font:400 13px/1.25 "Noto Sans SC",sans-serif;
+  color:#7c837a
+}
+.app-sheet-row-val{
+  min-width:0;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap
+}
+.app-sheet-row-val.is-accent{
+  color:#284638;
+  font-weight:600
+}
+.app-sheet-chev{
+  flex:none;
+  color:#b5bab2;
+  font-size:17px;
+  line-height:1
+}
+.app-sheet-row:disabled{
+  opacity:.48;
+  cursor:not-allowed
+}
+.app-sheet-pill-btn{
+  flex:none;
+  border:0;
+  border-radius:999px;
+  padding:7px 13px;
+  background:#edf3ee;
+  color:#284638;
+  font:600 12.5px/1.2 "Noto Sans SC",sans-serif;
+  cursor:pointer;
+  white-space:nowrap;
+  transition:background-color 140ms ease,transform 120ms ease
+}
+.app-sheet-pill-btn:hover{
+  background:#e1ebe3
+}
+.app-sheet-pill-btn:active{
+  transform:scale(.96)
+}
+.app-sheet-status-pill{
+  flex:none;
+  border-radius:999px;
+  padding:4px 10px;
+  background:#edf3ee;
+  color:#284638;
+  font:600 11.5px/1.2 "Noto Sans SC",sans-serif
+}
+.app-sheet-card .settings-update-box{
+  margin:0 15px 14px;
+  border-radius:11px;
+  background:#f6f7f2;
+  border:1px solid #e6e7df
+}
+.app-sheet-seg-wrap{
+  padding:13px 14px 10px;
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  gap:8px
+}
+.app-sheet-seg{
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:3px;
+  padding:3px;
+  border-radius:11px;
+  background:#f0f0ea
+}
+.app-sheet-seg-btn{
+  height:34px;
+  border:0;
+  border-radius:8.5px;
+  background:transparent;
+  color:#727971;
+  font:500 13px/1 "Noto Sans SC",sans-serif;
+  cursor:pointer;
+  transition:background-color 160ms ease,color 160ms ease,box-shadow 160ms ease;
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  padding:0 8px
+}
+.app-sheet-seg-btn.is-active{
+  background:#fff;
+  color:#284638;
+  font-weight:600;
+  box-shadow:0 1px 2px rgba(24,34,28,.08)
+}
+.settings-voice-status-line{
+  margin:0;
+  padding:0 2px;
+  font:400 11.5px/1.45 "Noto Sans SC",sans-serif;
+  color:#858b83;
+  overflow-wrap:anywhere
+}
+.settings-voice-panel[hidden]{
+  display:none
+}
+.app-sheet-field-group{
+  padding:12px 15px 15px;
+  border-top:1px solid #efefea;
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  gap:11px
+}
+.app-sheet-field-group .field,
+.app-sheet-form-card .field{
+  gap:6px;
+  margin:0
+}
+.app-sheet-field-group .field[hidden],
+.app-sheet-form-card .field[hidden]{
+  display:none
+}
+.app-sheet-field-group .field>span,
+.app-sheet-form-card .field>span{
+  display:flex;
+  flex-wrap:wrap;
+  align-items:baseline;
+  gap:2px 6px;
+  font:500 12.5px/1.35 "Noto Sans SC",sans-serif;
+  color:#586058
+}
+.app-sheet-field-group .field small,
+.app-sheet-form-card .field small{
+  margin-left:0;
+  font-size:11px;
+  color:#92978f;
+  font-weight:400;
+  line-height:1.35
+}
+.app-sheet-field-group input,
+.app-sheet-form-card input,
+.app-sheet-form-card textarea{
+  width:100%;
+  min-width:0;
+  min-height:42px;
+  padding:9px 12px;
+  border:1px solid #dfdfd7;
+  border-radius:11px;
+  background:#fafaf7;
+  color:#1f2421;
+  font:400 14px/1.45 "Noto Sans SC",sans-serif;
+  transition:border-color 140ms ease,background-color 140ms ease,box-shadow 140ms ease
+}
+.app-sheet-form-card textarea{
+  min-height:84px;
+  resize:vertical
+}
+.app-sheet-field-group input:focus,
+.app-sheet-form-card input:focus,
+.app-sheet-form-card textarea:focus{
+  outline:0;
+  background:#fff;
+  border-color:#8fa692;
+  box-shadow:0 0 0 3px rgba(73,108,87,.1)
+}
+.app-sheet-full-btn{
+  width:100%;
+  height:44px;
+  border:0;
+  border-radius:12px;
+  background:#284638;
+  color:#fff;
+  font:600 14.5px/1 "Noto Sans SC",sans-serif;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  cursor:pointer;
+  transition:background-color 140ms ease,transform 120ms ease
+}
+.app-sheet-full-btn:hover{
+  background:#213a2e
+}
+.app-sheet-full-btn:active{
+  transform:scale(.98)
+}
+.app-sheet-btn-pair{
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:10px;
+  margin:2px 0 0;
+  padding:0;
+  border:0
+}
+.app-sheet-btn-pair .button{
+  width:100%;
+  height:44px;
+  margin:0;
+  padding:0 12px;
+  border:0;
+  border-radius:12px;
+  font:600 14.5px/1 "Noto Sans SC",sans-serif;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  box-shadow:none;
+  transition:background-color 140ms ease,transform 120ms ease
+}
+.app-sheet-btn-pair .button.quiet{
+  background:#e9eae3;
+  color:#2b322d
+}
+.app-sheet-btn-pair .button.quiet:hover{
+  background:#dfe1d9
+}
+.app-sheet-btn-pair .button.primary{
+  background:#284638;
+  color:#fff
+}
+.app-sheet-btn-pair .button.primary:hover{
+  background:#20382d
+}
+.app-sheet-btn-pair .button.danger{
+  background:#a84434;
+  color:#fff
+}
+.app-sheet-btn-pair .button.danger:hover{
+  background:#92392b
+}
+.app-sheet-btn-pair .button:active{
+  transform:scale(.97)
+}
+
+/* Auth / Password sheet refinements */
+.auth-sheet-backdrop .forgot-password{
+  display:block;
+  width:100%;
+  text-align:center;
+  margin:2px 0 0;
+  padding:6px 0;
+  font-size:13px;
+  color:#3d5a4b
+}
+.auth-sheet-backdrop .auth-footnote{
+  margin:0;
+  text-align:center;
+  font-size:11.5px;
+  line-height:1.5;
+  color:#8f948c
+}
+.auth-sheet-backdrop .auth-error{
+  margin:0;
+  min-height:0
+}
+.auth-sheet-backdrop .auth-error:empty{
+  display:none
+}
+.auth-signed-card .password-change-button,
+.auth-signed-card .signout-link{
+  margin:0;
+  width:100%;
+  border-radius:0;
+  border:0;
+  background:transparent;
+  text-align:left
+}
+
+/* Note History Sheet (matching Recycle Bin cards) */
+.note-history-backdrop .note-history-list{
+  max-height:none;
+  padding:2px 16px 20px;
+  display:flex;
+  flex-direction:column;
+  gap:11px
+}
+.note-history-backdrop .note-history-item{
+  padding:14px 15px;
+  border:1px solid #e4e5dc;
+  border-radius:14px;
+  background:#fff;
+  box-shadow:0 1px 2px rgba(28,38,30,.035);
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  gap:8px
+}
+.note-history-backdrop .note-history-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  margin:0
+}
+.note-history-backdrop .note-history-badge{
+  display:inline-flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:6px;
+  font:500 12px/1.3 "Noto Sans SC",sans-serif;
+  color:#6c736b;
+  white-space:normal
+}
+.note-history-ver-pill{
+  padding:2px 8px;
+  border-radius:999px;
+  background:#edf3ee;
+  color:#284638;
+  font:600 11px/1.25 "Noto Sans SC",sans-serif
+}
+.note-history-backdrop .note-history-restore{
+  flex:none;
+  border:0;
+  border-radius:999px;
+  background:#edf3ee;
+  color:#284638;
+  padding:6px 13px;
+  font:600 12.5px/1.2 "Noto Sans SC",sans-serif;
+  cursor:pointer;
+  transition:background-color 140ms ease,transform 120ms ease
+}
+.note-history-backdrop .note-history-restore:hover{
+  background:#e0ece2
+}
+.note-history-backdrop .note-history-restore:active{
+  transform:scale(.96)
+}
+.note-history-backdrop .note-history-body{
+  padding:0;
+  border:0;
+  background:transparent;
+  font:400 14px/1.65 "Noto Sans SC",sans-serif;
+  color:#3c443d;
+  display:-webkit-box;
+  -webkit-line-clamp:5;
+  -webkit-box-orient:vertical;
+  overflow:hidden
+}
+.note-history-backdrop .note-history-tags{
+  margin-top:0
+}
+
+/* KB Create / Group / Trash Sheet refinements */
+.kb-create-group-block{
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  gap:10px;
+  padding-top:4px;
+  border-top:1px solid #efefea
+}
+.kb-create-group-trigger{
+  padding:10px 2px
+}
+.kb-create-group-trigger::before{
+  display:none!important
+}
+.kb-create-group-quick{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  min-width:0
+}
+.kb-create-group-quick input{
+  flex:1;
+  min-width:0;
+  min-height:38px!important;
+  font-size:13px!important
+}
+.kb-create-icon-btn{
+  border-radius:12px!important;
+  border:1px solid #dfdfd7!important;
+  background:#fafaf7!important
+}
+.kb-trash-sheet-backdrop .kb-trash-header{
+  padding:14px 18px 10px 20px;
+  margin:0;
+  border:0
+}
+.kb-trash-sheet-backdrop .kb-trash-toolbar{
+  padding:0 16px 10px;
+  flex:none
+}
+.kb-trash-sheet-backdrop .kb-trash-list{
+  padding:4px 16px 20px;
+  scrollbar-width:none
+}
+.kb-trash-sheet-backdrop .kb-trash-list::-webkit-scrollbar{
+  display:none
+}
+.kb-trash-sheet-backdrop .kb-trash-doc-card,
+.kb-trash-sheet-backdrop .kb-trash-kb-card{
+  border:1px solid #e4e5dc;
+  border-radius:14px;
+  background:#fff;
+  box-shadow:0 1px 2px rgba(28,38,30,.035)
+}
+
+/* Global Custom Select Bottom Sheet (eliminates all Android native select dialogs) */
+.app-select-sheet-backdrop,
+.app-select-sheet-backdrop.is-stacked-backdrop,
+.app-select-sheet-backdrop.is-confirm-layer{
+  align-items:end;
+  justify-items:stretch;
+  padding:0;
+  background:rgba(0,0,0,0);
+  backdrop-filter:none;
+  -webkit-backdrop-filter:none;
+  transition:background-color 200ms ease-in
+}
+.app-select-sheet-backdrop.is-open,
+.app-select-sheet-backdrop.is-stacked-backdrop.is-open,
+.app-select-sheet-backdrop.is-confirm-layer.is-open{
+  background:rgba(24,31,26,.36);
+  transition:background-color 240ms ease-out
+}
+.app-select-sheet-backdrop.is-closing,
+.app-select-sheet-backdrop.is-stacked-backdrop.is-closing,
+.app-select-sheet-backdrop.is-confirm-layer.is-closing{
+  background:rgba(0,0,0,0);
+  pointer-events:none;
+  transition:background-color 200ms ease-in
+}
+.app-select-sheet{
+  width:100%;
+  max-width:480px;
+  max-height:min(76dvh,640px);
+  margin:0 auto;
+  padding:0 0 calc(10px + env(safe-area-inset-bottom));
+  display:flex;
+  flex-direction:column;
+  overflow:hidden;
+  border:0;
+  border-radius:24px 24px 0 0;
+  background:#f5f4f0;
+  box-shadow:0 -12px 36px rgba(20,30,24,.18);
+  transform:translate3d(0,100%,0);
+  transition:transform 220ms ease-in;
+  will-change:transform
+}
+.app-select-sheet-backdrop.is-open .app-select-sheet{
+  transform:translate3d(0,0,0);
+  transition:transform 280ms cubic-bezier(.22,1,.36,1)
+}
+.app-select-sheet-backdrop.is-closing .app-select-sheet{
+  transform:translate3d(0,100%,0);
+  transition:transform 210ms ease-in
+}
+.app-select-sheet.is-dragging{
+  transition:none!important
+}
+.app-select-sheet .app-sheet-handle{
+  display:flex
+}
+.app-select-sheet .app-sheet-head{
+  padding:4px 18px 12px 20px
+}
+.app-select-option{
+  position:relative;
+  width:100%;
+  border:0;
+  background:transparent;
+  padding:13px 15px;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:12px;
+  text-align:left;
+  cursor:pointer;
+  transition:background-color 140ms ease;
+  min-width:0
+}
+.app-select-option+.app-select-option::before{
+  content:"";
+  position:absolute;
+  left:15px;
+  right:15px;
+  top:0;
+  height:1px;
+  background:#efefea;
+  pointer-events:none
+}
+.app-select-option:hover{
+  background:#fafaf7
+}
+.app-select-option.is-selected{
+  background:#edf3ee
+}
+.app-select-option.is-disabled{
+  opacity:.46;
+  cursor:not-allowed
+}
+.app-select-opt-left{
+  flex:1;
+  min-width:0;
+  display:flex;
+  align-items:center;
+  gap:10px
+}
+.app-select-opt-ico{
+  flex:none;
+  width:19px;
+  height:19px;
+  display:grid;
+  place-items:center;
+  color:#5b635b
+}
+.app-select-option.is-selected .app-select-opt-ico{
+  color:#284638
+}
+.app-select-opt-text{
+  flex:1;
+  min-width:0
+}
+.app-select-opt-title{
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:6px;
+  font:500 14.5px/1.35 "Noto Sans SC",sans-serif;
+  color:#1f2421
+}
+.app-select-option.is-selected .app-select-opt-title{
+  color:#284638;
+  font-weight:600
+}
+.app-select-opt-badge{
+  padding:1.5px 6.5px;
+  border-radius:999px;
+  font:600 10.5px/1.25 "Noto Sans SC",sans-serif
+}
+.app-select-opt-badge.is-rec{
+  background:#284638;
+  color:#fff
+}
+.app-select-opt-badge.is-free{
+  background:#f0f1ec;
+  color:#6c736b
+}
+.app-select-opt-desc{
+  margin-top:2px;
+  font:400 11.5px/1.4 "Noto Sans SC",sans-serif;
+  color:#848b83
+}
+.app-select-opt-check{
+  flex:none;
+  width:20px;
+  height:20px;
+  display:grid;
+  place-items:center;
+  color:#284638
+}
+
+/* Inline custom select trigger replacing all remaining native <select> elements */
+.tz-select-trigger{
+  width:100%;
+  min-width:0;
+  min-height:40px;
+  padding:8px 12px;
+  border:1px solid #dfdfd7;
+  border-radius:11px;
+  background:#fafaf7;
+  color:#1f2421;
+  font:400 13.5px/1.3 "Noto Sans SC",sans-serif;
+  display:inline-flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  text-align:left;
+  cursor:pointer;
+  transition:border-color 140ms ease,background-color 140ms ease
+}
+.tz-select-trigger:hover{
+  background:#fff;
+  border-color:#c9cec5
+}
+.tz-select-trigger.is-compact{
+  width:auto;
+  min-height:32px;
+  padding:5px 10px;
+  border-radius:9px;
+  background:#fff;
+  font-size:12px
+}
+.tz-select-trigger-text{
+  min-width:0;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap
+}
+.tz-select-trigger-caret{
+  flex:none;
+  color:#989e96;
+  font-size:14px;
+  line-height:1
+}
+
+/* Unified L4 Confirm & Action Cards (matching refined delete confirmation card) */
+.app-unified-confirm-backdrop:not(.is-note-delete-card){
+  padding:20px
+}
+.app-unified-confirm-card{
+  width:min(410px,100%);
+  background:#faf9f6;
+  border:1px solid rgba(36,42,39,.07);
+  border-radius:20px;
+  padding:22px 20px 20px;
+  box-shadow:0 20px 52px rgba(24,34,28,.2)
+}
+.app-unified-confirm-card .modal-header{
+  margin:0 0 10px;
+  align-items:center
+}
+.app-unified-confirm-card .modal-header .eyebrow{
+  display:none
+}
+.app-unified-confirm-card .modal-header h2{
+  margin:0;
+  font:700 18px/1.3 "Noto Sans SC",sans-serif;
+  color:#1f2421
+}
+.app-unified-confirm-card .note-action-desc{
+  margin:0 0 14px;
+  font:400 13.5px/1.65 "Noto Sans SC",sans-serif;
+  color:#545d55
+}
+.app-unified-confirm-card .note-action-check-row{
+  padding:11px 13px;
+  border-radius:12px;
+  background:#fff;
+  border:1px solid #e4e5dc;
+  margin-bottom:14px
+}
+.app-unified-confirm-card .modal-actions{
+  margin-top:12px
+}
+
+/* Preview cards crisp alignment */
+.note-trash-preview-card,
+.note-source-preview-card{
+  background:#faf9f6;
+  border:1px solid rgba(36,42,39,.07);
+  border-radius:20px
+}
+.note-trash-preview-card .note-trash-close-btn{
+  width:30px;
+  height:30px;
+  background:#eaebe4;
+  color:#5c635c;
+  font-size:19px
+}
+
+/* Mobile full-width Bottom Sheet presentation for ALL .app-sheet modals */
+@media(max-width:700px){
+  .app-sheet-backdrop{
+    align-items:end;
+    justify-items:stretch;
+    padding:0
   }
-  .settings-row{
-    align-items:flex-start
+  .app-sheet{
+    width:100%;
+    max-width:none;
+    max-height:min(88dvh,calc(100dvh - 44px));
+    border:0;
+    border-radius:24px 24px 0 0;
+    box-shadow:0 -10px 34px rgba(20,30,24,.16);
+    transform:translate3d(0,100%,0);
+    transition:transform 220ms ease-in;
+    will-change:transform
   }
-  .settings-row>div{
-    flex:1 1 100%
+  .app-sheet.is-tall-sheet{
+    height:86dvh
   }
-  .settings-row>.select-filter{
-    width:100%
+  .app-sheet-backdrop.is-open .app-sheet{
+    transform:translate3d(0,0,0);
+    transition:transform 290ms cubic-bezier(.22,1,.36,1)
   }
-  .settings-voice-direct-box{
-    padding:11px 10px
+  .app-sheet-backdrop.is-closing .app-sheet{
+    transform:translate3d(0,100%,0);
+    transition:transform 210ms ease-in
   }
-  .settings-voice-direct-box input,
-  .settings-voice-direct-box select{
+  .app-sheet.is-dragging{
+    transition:none!important
+  }
+  .app-sheet-handle{
+    display:flex
+  }
+  .app-sheet-head{
+    padding:4px 18px 12px 20px
+  }
+  .app-sheet-body{
+    padding:2px 16px calc(22px + env(safe-area-inset-bottom))
+  }
+  html.tz-ime-open .app-sheet-backdrop .app-sheet{
+    max-height:calc(100dvh - var(--tz-ime-settled,0px) - 12px);
+    height:auto
+  }
+  html.tz-ime-open .app-sheet-backdrop .app-sheet-body{
+    padding-bottom:calc(18px + var(--tz-ime-settled,0px))
+  }
+  .app-sheet-field-group input,
+  .app-sheet-form-card input,
+  .app-sheet-form-card textarea{
     font-size:15px
   }
-  .settings-actions-grid{
-    grid-template-columns:repeat(2,minmax(0,1fr))
+  .app-unified-confirm-backdrop:not(.is-note-delete-card){
+    padding:18px
   }
-  .settings-actions-grid .button{
-    min-width:0;
-    padding:9px 8px;
-    font-size:12px;
-    white-space:nowrap;
-    overflow:hidden;
-    text-overflow:ellipsis
+  .app-unified-confirm-card{
+    padding:22px 18px 18px
+  }
+  .kb-create-top-row{
+    grid-template-columns:56px minmax(0,1fr)!important
+  }
+}
+
+@media(prefers-reduced-motion:reduce){
+  .app-sheet,
+  .app-sheet-backdrop.is-open .app-sheet,
+  .app-sheet-backdrop.is-closing .app-sheet,
+  .app-select-sheet,
+  .app-select-sheet-backdrop.is-open .app-select-sheet,
+  .app-select-sheet-backdrop.is-closing .app-select-sheet{
+    transform:none!important;
+    transition:opacity 150ms ease-out!important
   }
 }

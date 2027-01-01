@@ -2196,10 +2196,13 @@ const kbCreateDraft = {
 
 function renderKbCreateGroupOptions(selectedGroupId = "") {
   const select = document.querySelector("#kb-create-group");
+  const labelEl = document.querySelector("#kb-create-group-label");
   if (!select) return;
   const groups = knowledgeGroups();
   select.innerHTML = `<option value="">不分组</option>${groups.map((g) => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join("")}`;
-  select.value = groups.some((g) => g.id === selectedGroupId) ? selectedGroupId : "";
+  const matched = groups.find((g) => g.id === selectedGroupId) || null;
+  select.value = matched ? matched.id : "";
+  if (labelEl) labelEl.textContent = matched ? matched.name : "不分组";
 }
 
 function renderKbCreateIconPreview() {
@@ -2217,11 +2220,29 @@ function bindCreateKnowledgeBaseModal() {
   const iconBtn = document.querySelector("#kb-create-icon-btn");
   const iconPop = document.querySelector("#kb-create-icon-popover");
   const groupSelect = document.querySelector("#kb-create-group");
+  const groupBtn = document.querySelector("#kb-create-group-btn");
   const newGroupInput = document.querySelector("#kb-create-new-group-input");
   const newGroupBtn = document.querySelector("#kb-create-new-group-btn");
   const descInput = document.querySelector("#kb-create-desc");
   if (!modal || !form || !nameInput) return;
   kbCreateDraft.bound = true;
+
+  groupBtn?.addEventListener("click", () => {
+    const groups = knowledgeGroups();
+    const currentVal = groupSelect?.value || "";
+    kbCtx.openSelectSheet?.({
+      title: "选择所属分组",
+      subtitle: "可在知识库大厅中按分组归类管理",
+      value: currentVal,
+      options: [
+        { value: "", label: "不分组", desc: "直接显示在知识库列表默认区" },
+        ...groups.map((g) => ({ value: g.id, label: g.name }))
+      ],
+      onSelect: (val) => {
+        renderKbCreateGroupOptions(val);
+      }
+    });
+  });
 
   const handleQuickCreateGroup = () => {
     const groupName = (newGroupInput?.value || "").trim();
@@ -3781,6 +3802,7 @@ function openRescueDocDialog(docId) {
     `,
     onMount: (modal) => {
       modal.querySelectorAll("[data-close]").forEach((btn) => btn.addEventListener("click", () => kbCtx.closeModal(btn.dataset.close)));
+      kbCtx.enhanceNativeSelect?.(modal.querySelector("#kb-trash-rescue-select"), { title: "选择目标知识库" });
       modal.querySelector("#kb-trash-rescue-confirm")?.addEventListener("click", () => {
         const selectEl = modal.querySelector("#kb-trash-rescue-select");
         const targetKbId = selectEl?.value || "";
@@ -3851,13 +3873,16 @@ function openRestoreDeletedKbDocDialog(doc, orig) {
         });
       };
       modal.querySelectorAll('input[name="kb-trash-restore-mode"]').forEach((r) => r.addEventListener("change", syncCards));
-      modal.querySelector("#kb-trash-other-kb-select")?.addEventListener("focus", () => {
+      const otherKbSel = modal.querySelector("#kb-trash-other-kb-select");
+      const activateOtherMode = () => {
         const otherRadio = modal.querySelector('input[name="kb-trash-restore-mode"][value="other"]');
         if (otherRadio && !otherRadio.disabled) {
           otherRadio.checked = true;
           syncCards();
         }
-      });
+      };
+      otherKbSel?.addEventListener("focus", activateOtherMode);
+      kbCtx.enhanceNativeSelect?.(otherKbSel, { title: "选择目标知识库", onOpen: activateOtherMode });
       modal.querySelector("#kb-trash-restore-all-with-kb")?.addEventListener("change", () => {
         const kbRadio = modal.querySelector('input[name="kb-trash-restore-mode"][value="restore-kb"]');
         if (kbRadio) {
@@ -6452,12 +6477,16 @@ export function bindKnowledgeWorkspace() {
     });
   });
 
-  workspace.querySelector("#kb-sort-select")?.addEventListener("change", (e) => {
-    const mode = ["updated", "name", "custom"].includes(e.target.value) ? e.target.value : "updated";
-    kbState.sortMode = mode;
-    try { localStorage.setItem(KB_SORT_MODE_KEY, mode); } catch {}
-    kbCtx.render();
-  });
+  const kbSortSel = workspace.querySelector("#kb-sort-select");
+  if (kbSortSel) {
+    kbSortSel.addEventListener("change", (e) => {
+      const mode = ["updated", "name", "custom"].includes(e.target.value) ? e.target.value : "updated";
+      kbState.sortMode = mode;
+      try { localStorage.setItem(KB_SORT_MODE_KEY, mode); } catch {}
+      kbCtx.render();
+    });
+    kbCtx.enhanceNativeSelect?.(kbSortSel, { title: "知识库排序方式", compact: true });
+  }
 
   workspace.querySelectorAll("[data-kb-view-mode]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -9162,12 +9191,15 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
     savePage(page);
     rerenderBlocksOnly(page);
   }));
-  root.querySelectorAll("[data-kb-code-lang]").forEach((sel) => sel.addEventListener("change", () => {
-    const block = blocks.find((b) => b.id === sel.dataset.kbCodeLang);
-    if (!block) return;
-    block.lang = sel.value;
-    savePage(page);
-  }));
+  root.querySelectorAll("[data-kb-code-lang]").forEach((sel) => {
+    sel.addEventListener("change", () => {
+      const block = blocks.find((b) => b.id === sel.dataset.kbCodeLang);
+      if (!block) return;
+      block.lang = sel.value;
+      savePage(page);
+    });
+    kbCtx.enhanceNativeSelect?.(sel, { title: "选择代码语言", compact: true });
+  });
   root.querySelectorAll("[data-kb-code-input]").forEach((ta) => ta.addEventListener("input", () => {
     const block = blocks.find((b) => b.id === ta.dataset.kbCodeInput);
     if (!block) return;
