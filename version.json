@@ -1,7 +1,7 @@
 {
-  "webVersion": "2027.01.01.16",
-  "webUpdatedAt": "2027-01-01 17:05",
-  "webNotes": "修复移动端新建/编辑小记与待办弹起软键盘时的抽屉晚起步、追赶跳帧、轻微透明闪烁与帧间微抖动：升级为统一 120Hz rAF GPU 状态机、常驻 180px 实色底裙与本地键盘高度缓存，直接兼容现有安卓 APK v1.1 与手机浏览器。",
+  "webVersion": "2027.01.01.17",
+  "webUpdatedAt": "2027-01-01 18:36",
+  "webNotes": "移动端语音录入升级为极简暖纸悬浮卡片（方案 A1-a）：无框直出实时文字与呼吸光标、隐藏滚动条自动跟随、按住松手直接落地小记/待办并附 3.6 秒 Toast 快捷编辑、上滑锁定原位变形为「再编辑 / 一键发送」双胶囊，并并行预建连豆包流式 WebSocket 缩短首字等待。",
   "androidVersionCode": 3,
   "androidVersionName": "1.2",
   "androidApkUrl": "https://2633310.xyz/downloads/tianzi-latest.apk",
