@@ -32,6 +32,7 @@ const PORTAL_MODAL_IDS = [
   "note-trash-modal",
   "note-trash-preview-modal",
   "note-source-preview-modal",
+  "note-kb-link-modal",
   "voice-capture-modal",
   "settings-modal",
   "kb-create-modal",
