@@ -1,13 +1,12 @@
-// Unified centered live-streaming voice modal with in-place slide-up lock (Scheme C).
-// - Holding `+`: opens centered L3 `#voice-capture-modal` displaying live streaming transcript text,
-//   7-bar waveform, concise "正在聆听" status, and symmetric red "左滑取消" / green "上滑锁定" pills.
-// - Slide UP (`上滑锁定`): stays right inside the exact same centered `#voice-capture-modal` card with
-//   unlimited continuous live dictation + clean action bar (`取消` / `暂停·继续` / `完成`) + Screen WakeLock.
-// - Release directly or tap `完成`: finishes trailing phrase inside the centered card and opens
-//   pre-filled New Note (`#entry-modal`) or New Todo (`#todo-modal`) for a quick glance & save.
-// - Slide LEFT (`左滑取消`) or tap `取消`: cancels cleanly without creating any draft.
-// - Uses native `touchstart` preventDefault() ownership + gesture-unlocked AudioContext so Android WebView
-//   never hijacks long-press into premature cancel or auto-lock.
+// Minimal elevated live-streaming voice card with same-position pill morph (Scheme A1-a).
+// - Holding `+`: opens elevated L3 `#voice-capture-modal` displaying borderless warm-paper live transcript
+//   (auto-expanding, hidden scrollbar, auto-following latest text), sleek single-row waveform/timer, and
+//   compact floating `左滑取消` / `上滑锁定` pills seated directly beneath the card.
+// - Release directly: finishes trailing phrase and sends straight to Notes / Todos (Toast offers 3.6s `编辑`).
+// - Slide UP (`上滑锁定`): keeps exact same card height & position while morphing the lower pills in place
+//   into compact `再编辑` and `一键发小记` / `一键建待办` pills + inline `×` cancel & `⏸/▶` pause controls.
+// - Slide LEFT (`左滑取消`) or tap `×`: cancels cleanly without creating any draft.
+// - Parallelizes WebSocket stream pre-connect with microphone acquisition to reduce cold-start latency.
 
 import { OverlayStore } from "./overlay-store.js?v=voice-asr-1";
 
@@ -646,9 +645,8 @@ function triggerHaptic(kind = "longPress") {
   } catch { /* ignore */ }
 }
 
-const VOICE_LOCK_SVG = `<svg viewBox="0 0 18 18" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="8" width="11" height="7.5" rx="2"/><path d="M6 8V5.6a3 3 0 0 1 6 0V8"/></svg>`;
-const VOICE_PAUSE_SVG = `<svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true"><rect x="3.5" y="3" width="3" height="10" rx="1"/><rect x="9.5" y="3" width="3" height="10" rx="1"/></svg>`;
-const VOICE_MIC_SVG = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="2" width="5" height="8" rx="2.5"/><path d="M3 8a5 5 0 0 0 10 0M8 13v1.8"/></svg>`;
+const VOICE_PAUSE_SVG = `<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true"><rect x="4" y="3.2" width="2.8" height="9.6" rx="1"/><rect x="9.2" y="3.2" width="2.8" height="9.6" rx="1"/></svg>`;
+const VOICE_PLAY_SVG = `<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true"><path d="M5 3.6 12.6 8 5 12.4V3.6Z"/></svg>`;
 
 export function createVoiceCaptureController({
   getView,
@@ -671,7 +669,9 @@ export function createVoiceCaptureController({
   let suppressNextClickUntil = 0;
   // idle | preparing | holding | canceling | locked | finishing
   let phase = "idle";
+  let finishingMode = "send"; // "send" | "edit"
   let isPaused = false;
+  let lastRenderedTranscriptLen = 0;
   let activeSessionToken = 0;
   let hintTimer = 0;
 
@@ -750,19 +750,23 @@ export function createVoiceCaptureController({
   let liveStreamRotating = false;
   let liveStreamFinishWaiters = [];
 
-  // Centered modal DOM helpers
+  // Elevated minimal voice modal DOM helpers (Scheme A1-a)
   const centerModalEl = () => document.getElementById("voice-capture-modal");
-  const centerCardEl = () => document.getElementById("voice-capture-card");
-  const centerBadgeTextEl = () => document.getElementById("voice-capture-badge-text");
+  const centerStageEl = () => document.getElementById("voice-capture-stage");
   const centerTimerEl = () => document.getElementById("voice-capture-timer");
+  const centerLockedTimerEl = () => document.getElementById("voice-capture-locked-timer");
   const centerTranscriptBoxEl = () => document.getElementById("voice-capture-transcript");
   const centerTranscriptPlaceholderEl = () => document.getElementById("voice-capture-transcript-placeholder");
   const centerTranscriptTextEl = () => document.getElementById("voice-capture-transcript-text");
-  const centerLiveTagEl = () => document.getElementById("voice-capture-live-tag");
-  const centerTitleEl = () => document.getElementById("voice-capture-title");
+  const centerCaretEl = () => document.getElementById("voice-capture-caret");
+  const centerHintEl = () => document.getElementById("voice-capture-hint");
+  const centerHoldBarEl = () => document.getElementById("voice-capture-hold-bar");
+  const centerLockedBarEl = () => document.getElementById("voice-capture-locked-bar");
   const centerGesturesEl = () => document.getElementById("voice-capture-gestures");
+  const centerCueCancelTextEl = () => document.getElementById("voice-capture-cue-cancel-text");
   const centerLockedActionsEl = () => document.getElementById("voice-capture-locked-actions");
   const centerLockedPauseBtnEl = () => document.getElementById("voice-capture-locked-pause");
+  const centerLockedSendLabelEl = () => document.getElementById("voice-capture-locked-send-label");
   const centerActionsEl = () => document.getElementById("voice-capture-actions");
 
   function primeAudioContextInGesture() {
@@ -848,16 +852,21 @@ export function createVoiceCaptureController({
   }
 
   function setCenterGestureProgress(upRatio = 0, leftRatio = 0) {
-    const card = centerCardEl();
-    if (!card) return;
-    card.style.setProperty("--voice-up-progress", String(Math.max(0, Math.min(1, upRatio)).toFixed(3)));
-    card.style.setProperty("--voice-left-progress", String(Math.max(0, Math.min(1, leftRatio)).toFixed(3)));
+    const stage = centerStageEl();
+    if (!stage) return;
+    stage.style.setProperty("--voice-up-progress", String(Math.max(0, Math.min(1, upRatio)).toFixed(3)));
+    stage.style.setProperty("--voice-left-progress", String(Math.max(0, Math.min(1, leftRatio)).toFixed(3)));
+  }
+
+  function syncTranscriptScrollFade(box) {
+    if (!box) return;
+    box.classList.toggle("is-scrolled-top", box.scrollTop > 4);
   }
 
   function updateModalUi() {
     const modal = centerModalEl();
-    const card = centerCardEl();
-    if (!card) return;
+    const stage = centerStageEl();
+    if (!stage) return;
     const isTodo = activeTargetView === "todos";
     const isFinishing = phase === "finishing";
     const isCanceling = phase === "canceling";
@@ -865,64 +874,81 @@ export function createVoiceCaptureController({
     const isHoldingState = phase === "preparing" || phase === "holding" || isCanceling;
 
     modal?.classList.toggle("is-locked-backdrop", isLocked);
-    card.classList.toggle("is-canceling", isCanceling);
-    card.classList.toggle("is-locked", isLocked);
-    card.classList.toggle("is-paused", isLocked && isPaused);
-    card.classList.toggle("is-transcribing", isFinishing);
+    stage.classList.toggle("is-canceling", isCanceling);
+    stage.classList.toggle("is-locked", isLocked);
+    stage.classList.toggle("is-paused", isLocked && isPaused);
+    stage.classList.toggle("is-transcribing", isFinishing);
 
-    const badgeText = centerBadgeTextEl();
-    if (badgeText) badgeText.textContent = isTodo ? "待办 · 实时语音" : "小记 · 实时语音";
-
+    const elapsedStr = formatElapsed(activeSpeakingMsTotal);
     const timer = centerTimerEl();
-    if (timer) timer.textContent = formatElapsed(activeSpeakingMsTotal);
+    if (timer) timer.textContent = elapsedStr;
+    const lockedTimer = centerLockedTimerEl();
+    if (lockedTimer) lockedTimer.textContent = elapsedStr;
 
     const textEl = centerTranscriptTextEl();
     const phEl = centerTranscriptPlaceholderEl();
-    const liveTag = centerLiveTagEl();
+    const caretEl = centerCaretEl();
     const box = centerTranscriptBoxEl();
     const hasText = Boolean(sessionTranscript.trim());
+    const textChanged = sessionTranscript.length !== lastRenderedTranscriptLen;
     if (textEl) textEl.textContent = sessionTranscript;
     if (phEl) {
       phEl.hidden = hasText;
-      if (phase === "preparing") {
+      if (isCanceling) {
+        phEl.textContent = "松开手将取消本次录音";
+      } else if (phase === "preparing") {
         phEl.textContent = "准备中…";
       } else if (isLocked && isPaused) {
-        phEl.textContent = "已暂停，点继续恢复说话…";
+        phEl.textContent = "已暂停，点右侧继续说话…";
       } else {
         phEl.textContent = "请开始说话…";
       }
     }
-    if (liveTag) {
-      const streamingLive = liveStreamActive && !isPaused && !isCanceling && (phase === "holding" || phase === "locked");
-      liveTag.textContent = streamingLive ? "逐字实时" : "识别中";
-      liveTag.hidden = !((inFlightCount > 0 || streamingLive) && !isCanceling);
+    if (caretEl) {
+      const showCaret = hasText && !isPaused && !isCanceling && !isFinishing && (phase === "holding" || isLocked);
+      caretEl.hidden = !showCaret;
     }
     if (box) {
       box.classList.toggle("has-text", hasText);
-      box.scrollTop = box.scrollHeight;
+      if (textChanged || !isLocked) {
+        box.scrollTop = box.scrollHeight;
+      }
+      syncTranscriptScrollFade(box);
+    }
+    lastRenderedTranscriptLen = sessionTranscript.length;
+
+    const holdBar = centerHoldBarEl();
+    const lockedBar = centerLockedBarEl();
+    if (holdBar) holdBar.hidden = isLocked;
+    if (lockedBar) lockedBar.hidden = !isLocked;
+
+    const hint = centerHintEl();
+    if (hint) {
+      if (isCanceling) {
+        hint.textContent = "松开取消";
+      } else if (isFinishing) {
+        hint.textContent = finishingMode === "edit" ? "正在打开…" : "正在发送…";
+      } else if (phase === "preparing") {
+        hint.textContent = "准备中…";
+      } else {
+        hint.textContent = "松开发送";
+      }
     }
 
-    const title = centerTitleEl();
-    if (title) {
-      if (isCanceling) {
-        title.textContent = "松开取消";
-      } else if (isFinishing) {
-        title.textContent = "正在识别…";
-      } else if (isLocked) {
-        title.innerHTML = isPaused
-          ? `${VOICE_LOCK_SVG}<span>已暂停</span>`
-          : `${VOICE_LOCK_SVG}<span>正在聆听</span>`;
-      } else {
-        title.textContent = "正在聆听";
-      }
+    const cancelCueText = centerCueCancelTextEl();
+    if (cancelCueText) {
+      cancelCueText.textContent = isCanceling ? "松开取消" : "左滑取消";
+    }
+
+    const sendLabel = centerLockedSendLabelEl();
+    if (sendLabel) {
+      sendLabel.textContent = isTodo ? "一键建待办" : "一键发小记";
     }
 
     const pauseBtn = centerLockedPauseBtnEl();
     if (pauseBtn) {
       pauseBtn.classList.toggle("is-resuming", isLocked && isPaused);
-      pauseBtn.innerHTML = isPaused
-        ? `${VOICE_MIC_SVG}<span>继续</span>`
-        : `${VOICE_PAUSE_SVG}<span>暂停</span>`;
+      pauseBtn.innerHTML = isPaused ? VOICE_PLAY_SVG : VOICE_PAUSE_SVG;
       pauseBtn.setAttribute("aria-label", isPaused ? "继续聆听" : "暂停聆听");
     }
 
@@ -1122,6 +1148,9 @@ export function createVoiceCaptureController({
       }
       // Clear stream error so HTTP Doubao Flash fallback can succeed cleanly
       if (reasonError) lastAsrError = "";
+    } else if (phase === "preparing") {
+      // Pre-connect handshake failed before mic audio arrived; let PCM pipeline fall back cleanly to HTTP
+      if (reasonError) lastAsrError = "";
     } else if (reasonError) {
       lastAsrError = reasonError;
     }
@@ -1205,7 +1234,7 @@ export function createVoiceCaptureController({
       }
       if (type === "error") {
         const errText = String(msg.error || "豆包流式识别失败");
-        if (!liveStreamReceivedText && (phase === "holding" || phase === "canceling" || phase === "locked")) {
+        if (!liveStreamReceivedText && (phase === "preparing" || phase === "holding" || phase === "canceling" || phase === "locked")) {
           fallbackLiveStreamToHttp(errText);
         } else {
           lastAsrError = errText;
@@ -1226,7 +1255,7 @@ export function createVoiceCaptureController({
 
     ws.onerror = () => {
       if (myToken !== activeSessionToken || ws !== liveStreamWs) return;
-      if (!liveStreamReceivedText && (phase === "holding" || phase === "canceling" || phase === "locked")) {
+      if (!liveStreamReceivedText && (phase === "preparing" || phase === "holding" || phase === "canceling" || phase === "locked")) {
         fallbackLiveStreamToHttp("流式连接失败");
       }
     };
@@ -1242,7 +1271,7 @@ export function createVoiceCaptureController({
       liveStreamReady = false;
       resolveLiveStreamWaiters();
       if (myToken === activeSessionToken && liveStreamActive && !isPaused && !liveStreamRotating) {
-        if (!liveStreamReceivedText && (phase === "holding" || phase === "canceling" || phase === "locked")) {
+        if (!liveStreamReceivedText && (phase === "preparing" || phase === "holding" || phase === "canceling" || phase === "locked")) {
           fallbackLiveStreamToHttp("流式连接已断开");
         } else if (phase === "locked" && liveStreamReceivedText) {
           const nextAvail = checkAsrAvailability();
@@ -1350,11 +1379,13 @@ export function createVoiceCaptureController({
     stopAudioHardware();
     setCenterGestureProgress(0, 0);
     const modal = centerModalEl();
-    const card = centerCardEl();
+    const stage = centerStageEl();
     modal?.classList.remove("is-locked-backdrop");
-    card?.classList.remove("is-canceling", "is-locked", "is-paused", "is-transcribing");
+    stage?.classList.remove("is-canceling", "is-locked", "is-paused", "is-transcribing");
     if (closeCenter) closeCenterOverlay("reset");
     phase = "idle";
+    finishingMode = "send";
+    lastRenderedTranscriptLen = 0;
     activeTargetView = "";
     segmentSeq = 0;
     nextCommitSeq = 1;
@@ -1372,7 +1403,7 @@ export function createVoiceCaptureController({
   function startWaveformLoop() {
     const tick = () => {
       if (phase === "idle" || phase === "finishing") return;
-      const bars = [...document.querySelectorAll("#voice-capture-wave span")];
+      const bars = [...document.querySelectorAll("#voice-capture-stage .voice-capture-wave span")];
       if (bars.length) {
         let level = 0.08;
         if (!isPaused) {
@@ -1398,8 +1429,8 @@ export function createVoiceCaptureController({
         const weights = [0.48, 0.76, 0.94, 1.0, 0.92, 0.72, 0.46];
         const nowPhase = performance.now() * 0.0085;
         bars.forEach((bar, idx) => {
-          const ripple = isPaused ? 0.12 : (0.76 + 0.24 * Math.sin(nowPhase + idx * 0.95));
-          const h = Math.round(6 + level * weights[idx % weights.length] * ripple * 18);
+          const ripple = isPaused ? 0.1 : (0.76 + 0.24 * Math.sin(nowPhase + (idx % 7) * 0.95));
+          const h = Math.round(4 + level * weights[idx % weights.length] * ripple * 14);
           bar.style.height = `${h}px`;
         });
       }
@@ -2051,7 +2082,9 @@ export function createVoiceCaptureController({
     const myToken = ++activeSessionToken;
     activeTargetView = targetView;
     phase = "preparing";
+    finishingMode = "send";
     isPaused = false;
+    lastRenderedTranscriptLen = 0;
     segmentSeq = 0;
     nextCommitSeq = 1;
     inFlightCount = 0;
@@ -2096,6 +2129,11 @@ export function createVoiceCaptureController({
       });
     }
 
+    // Parallelize WebSocket handshake with microphone acquisition to cut cold-start latency
+    if (shouldUseLiveStream(avail)) {
+      openLiveStreamSocket(myToken, avail);
+    }
+
     let stream;
     try {
       stream = await requestMicrophoneStream();
@@ -2113,8 +2151,8 @@ export function createVoiceCaptureController({
     }
 
     startAudioPipeline(stream, myToken);
-    if (usingPcmPipeline && shouldUseLiveStream(avail)) {
-      openLiveStreamSocket(myToken, avail);
+    if (!usingPcmPipeline && liveStreamActive) {
+      resetLiveStreamState({ cancel: true });
     }
 
     recordStartedAt = Date.now();
@@ -2143,10 +2181,12 @@ export function createVoiceCaptureController({
     if (wasActive && !silent) showToast("已取消语音输入");
   }
 
-  async function finishSession({ fromHoldRelease = false } = {}) {
+  async function finishSession({ fromHoldRelease = false, mode = "send" } = {}) {
     if (phase !== "preparing" && phase !== "holding" && phase !== "locked") return;
     const myToken = activeSessionToken;
     const targetView = activeTargetView;
+    const finishActionMode = mode === "edit" ? "edit" : "send";
+    finishingMode = finishActionMode;
     const elapsedMs = recordStartedAt ? (Date.now() - recordStartedAt) : 0;
 
     releaseActivePointerCapture();
@@ -2225,7 +2265,7 @@ export function createVoiceCaptureController({
     resetAllState({ abortAsr: false, closeCenter: true });
 
     if (finalText) {
-      onTranscript?.(targetView, finalText);
+      onTranscript?.(targetView, finalText, { mode: finishActionMode });
     } else if (errMsg) {
       showToast(errMsg);
     } else if (!hadAnySegments) {
@@ -2337,7 +2377,7 @@ export function createVoiceCaptureController({
         enterLockedInCenterModal();
         return;
       }
-      void finishSession({ fromHoldRelease: true });
+      void finishSession({ fromHoldRelease: true, mode: "send" });
     } else {
       activeButtonEl = null;
       setButtonPressedUi(false);
@@ -2369,7 +2409,7 @@ export function createVoiceCaptureController({
         enterLockedInCenterModal();
         return;
       }
-      void finishSession({ fromHoldRelease: true });
+      void finishSession({ fromHoldRelease: true, mode: "send" });
     } else {
       releaseActivePointerCapture();
       activePointerId = null;
@@ -2397,6 +2437,9 @@ export function createVoiceCaptureController({
     }
   });
 
+  document.getElementById("voice-capture-transcript")?.addEventListener("scroll", (event) => {
+    syncTranscriptScrollFade(event.currentTarget);
+  }, { passive: true });
   document.getElementById("voice-capture-cancel-btn")?.addEventListener("click", () => {
     cancelSession();
   });
@@ -2406,8 +2449,11 @@ export function createVoiceCaptureController({
   document.getElementById("voice-capture-locked-pause")?.addEventListener("click", () => {
     togglePauseLocked();
   });
-  document.getElementById("voice-capture-locked-done")?.addEventListener("click", () => {
-    void finishSession({ fromHoldRelease: false });
+  document.getElementById("voice-capture-locked-edit")?.addEventListener("click", () => {
+    void finishSession({ fromHoldRelease: false, mode: "edit" });
+  });
+  document.getElementById("voice-capture-locked-send")?.addEventListener("click", () => {
+    void finishSession({ fromHoldRelease: false, mode: "send" });
   });
 
   window.__tzNativeMicPermission = (granted) => {
@@ -2499,7 +2545,7 @@ export function createVoiceCaptureController({
     if (!anchor || anchor.offsetParent === null) return;
     const tip = document.getElementById("voice-lp-hint-pill");
     if (!tip) return;
-    tip.textContent = "长按可实时语音输入 · 上滑锁定";
+    tip.textContent = "长按说话松手直发 · 上滑锁定";
     tip.hidden = false;
     requestAnimationFrame(() => tip.classList.add("is-visible"));
     try { localStorage.setItem(VOICE_HINT_SEEN_KEY, "1"); } catch { /* ignore */ }
