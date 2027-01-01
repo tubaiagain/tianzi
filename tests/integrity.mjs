@@ -496,5 +496,58 @@ try {
   await page.locator("#app-confirm-cancel").waitFor({state:"hidden"});
   assert.equal(await page.locator("#modal-note-content").isVisible(),true);
   console.log("PASS mobile capture, confirmation dismisses above note sheet");
+
+  // 验证顶栏全局搜索防浏览器密码自动填充回归：
+  // 1) 全站不得在 #auth-form / #password-form 之外出现任何 type="password"
+  // 2) #global-search 必须隔离在独立 <form role="search"> 中、初始只读防自动填充，静默注入会被立即清空
+  // 3) 桌面端点击/按键、移动端点击搜索图标均可立即解锁输入，Enter 不触发刷新，清空失焦后重新上锁
+  await page.setViewportSize({width:1360,height:850});
+  await page.reload();
+  const autofillGuard = await page.evaluate(() => {
+    const strayPasswords = [...document.querySelectorAll('input[type="password"]')]
+      .filter((el) => !el.closest("#auth-form, #password-form"))
+      .map((el) => el.id || el.name || el.outerHTML.slice(0, 60));
+    const search = document.querySelector("#global-search");
+    const form = search?.closest("form");
+    const initial = {
+      strayPasswords,
+      formId: form?.id || "",
+      formRole: form?.getAttribute("role") || "",
+      readOnlyOnLoad: Boolean(search?.readOnly),
+      valueOnLoad: search?.value ?? null
+    };
+    // 模拟浏览器在未聚焦/未交互时静默写入邮箱并触发 input
+    search.value = "owner@example.com";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    const afterSilentInput = {
+      value: search.value,
+      readOnly: search.readOnly
+    };
+    return { initial, afterSilentInput };
+  });
+  assert.deepEqual(autofillGuard.initial, {
+    strayPasswords: [],
+    formId: "global-search-form",
+    formRole: "search",
+    readOnlyOnLoad: true,
+    valueOnLoad: ""
+  });
+  assert.deepEqual(autofillGuard.afterSilentInput, { value: "", readOnly: true });
+  await page.click("#global-search");
+  assert.equal(await page.evaluate(() => document.querySelector("#global-search").readOnly), false);
+  await page.keyboard.type("base");
+  await page.keyboard.press("Enter");
+  assert.equal(await page.inputValue("#global-search"), "base");
+  await page.keyboard.press("Escape");
+  assert.equal(await page.inputValue("#global-search"), "");
+  await page.evaluate(() => document.querySelector("#global-search").blur());
+  assert.equal(await page.evaluate(() => document.querySelector("#global-search").readOnly), true);
+  await page.setViewportSize({width:390,height:844});
+  await page.click("#mobile-search-toggle");
+  assert.equal(await page.evaluate(() => {
+    const el = document.querySelector("#global-search");
+    return document.activeElement === el && !el.readOnly;
+  }), true);
+  console.log("PASS global search form isolation, stray-password ban & autofill guard");
   assert.deepEqual(errors, []);
 } finally { await browser.close(); }

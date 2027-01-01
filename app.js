@@ -45,8 +45,8 @@ import {
   VOICE_CLOUD_PROVIDERS
 } from "./voice-capture.js?v=doubao-stream-1";
 
-const APP_WEB_VERSION = "2027.01.01.11";
-const APP_WEB_UPDATED_AT = "2027-01-01 13:10";
+const APP_WEB_VERSION = "2027.01.01.14";
+const APP_WEB_UPDATED_AT = "2027-01-01 14:30";
 const DEFAULT_VIEW_KEY = "tianzi.default-view.v1";
 const NAV_ORDER_KEY = "tianzi.nav-order.v1";
 const MOBILE_BOTTOM_NAV_KEY = "tianzi.mobile-bottom-nav.v2";
@@ -7892,6 +7892,7 @@ function jumpToNoteById(noteId) {
     searchQuery = "";
     const globalSearchInput = document.querySelector("#global-search");
     if (globalSearchInput) globalSearchInput.value = "";
+    rearmGlobalSearchGuard();
   }
   if (activeNoteTagFilter && !(note.tags || []).includes(activeNoteTagFilter)) {
     activeNoteTagFilter = "";
@@ -7917,6 +7918,7 @@ function jumpToTodoById(todoId) {
     searchQuery = "";
     const globalSearchInput = document.querySelector("#global-search");
     if (globalSearchInput) globalSearchInput.value = "";
+    rearmGlobalSearchGuard();
   }
   const isCompleted = task.data?.status === "completed";
   if ((isCompleted && todoStatusFilter === "pending") || (!isCompleted && todoStatusFilter === "completed")) {
@@ -9544,16 +9546,56 @@ document.querySelectorAll(".nav-item").forEach((item) => item.addEventListener("
   if (suppressNextNavClick) { event.preventDefault(); return; }
   setView(item.dataset.view);
 }));
+const globalSearchForm = document.querySelector("#global-search-form");
 const globalSearchEl = document.querySelector("#global-search");
 let globalSearchUserInteracted = false;
+function unlockGlobalSearch({ focus = false } = {}) {
+  if (!globalSearchEl) return;
+  globalSearchUserInteracted = true;
+  if (globalSearchEl.readOnly) globalSearchEl.readOnly = false;
+  if (focus) globalSearchEl.focus();
+}
+function rearmGlobalSearchGuard() {
+  if (!globalSearchEl) return;
+  if (document.activeElement === globalSearchEl) return;
+  if (globalSearchEl.value || searchQuery) return;
+  globalSearchUserInteracted = false;
+  globalSearchEl.readOnly = true;
+}
 if (globalSearchEl) {
-  const markSearchInteracted = () => { globalSearchUserInteracted = true; };
-  globalSearchEl.addEventListener("pointerdown", markSearchInteracted);
-  globalSearchEl.addEventListener("mousedown", markSearchInteracted);
-  globalSearchEl.addEventListener("touchstart", markSearchInteracted, { passive: true });
-  globalSearchEl.addEventListener("focus", markSearchInteracted);
+  const scrubSilentAutofill = () => {
+    if (globalSearchUserInteracted || document.activeElement === globalSearchEl) return;
+    if (!globalSearchEl.readOnly) globalSearchEl.readOnly = true;
+    if (globalSearchEl.value) {
+      globalSearchEl.value = "";
+      if (searchQuery) {
+        searchQuery = "";
+        render();
+      }
+    }
+  };
+  globalSearchForm?.addEventListener("submit", (event) => {
+    event.preventDefault();
+  });
+  const handleSearchPress = () => { unlockGlobalSearch(); };
+  globalSearchForm?.addEventListener("pointerdown", handleSearchPress);
+  globalSearchForm?.addEventListener("mousedown", handleSearchPress);
+  globalSearchForm?.addEventListener("touchstart", handleSearchPress, { passive: true });
+  globalSearchForm?.addEventListener("click", (event) => {
+    if (event.target !== globalSearchEl) unlockGlobalSearch({ focus: true });
+  });
+  globalSearchEl.addEventListener("pointerdown", handleSearchPress);
+  globalSearchEl.addEventListener("mousedown", handleSearchPress);
+  globalSearchEl.addEventListener("touchstart", handleSearchPress, { passive: true });
+  globalSearchEl.addEventListener("focus", handleSearchPress);
+  globalSearchEl.addEventListener("blur", () => {
+    if (!globalSearchEl.value) {
+      globalSearchUserInteracted = false;
+      globalSearchEl.readOnly = true;
+    }
+  });
   globalSearchEl.addEventListener("keydown", (event) => {
-    globalSearchUserInteracted = true;
+    unlockGlobalSearch();
     if (event.key === "Escape") {
       event.target.value = "";
       searchQuery = "";
@@ -9563,6 +9605,7 @@ if (globalSearchEl) {
   globalSearchEl.addEventListener("input", (event) => {
     if (!globalSearchUserInteracted && document.activeElement !== globalSearchEl) {
       globalSearchEl.value = "";
+      globalSearchEl.readOnly = true;
       if (searchQuery) {
         searchQuery = "";
         render();
@@ -9572,20 +9615,23 @@ if (globalSearchEl) {
     searchQuery = event.target.value.trim();
     render();
   });
-  const scrubSilentAutofill = () => {
-    if (globalSearchUserInteracted || document.activeElement === globalSearchEl) return;
-    if (globalSearchEl.value) {
+  globalSearchEl.addEventListener("animationstart", (event) => {
+    if (event.animationName !== "tz-autofill-detect") return;
+    if (!globalSearchUserInteracted && document.activeElement !== globalSearchEl) {
       globalSearchEl.value = "";
+      globalSearchEl.readOnly = true;
       if (searchQuery) {
         searchQuery = "";
         render();
       }
     }
-  };
+  });
   scrubSilentAutofill();
   window.setTimeout(scrubSilentAutofill, 120);
   window.setTimeout(scrubSilentAutofill, 600);
   window.setTimeout(scrubSilentAutofill, 1500);
+  window.setTimeout(scrubSilentAutofill, 3500);
+  window.addEventListener("pageshow", scrubSilentAutofill);
 }
 content?.addEventListener("click", (event) => {
   const clearBtn = event.target?.closest?.("[data-clear-search]");
@@ -9593,6 +9639,7 @@ content?.addEventListener("click", (event) => {
   event.preventDefault();
   searchQuery = "";
   if (globalSearchEl) globalSearchEl.value = "";
+  rearmGlobalSearchGuard();
   render();
 });
 document.addEventListener("selectionchange", () => {
@@ -9705,7 +9752,7 @@ document.querySelector("#mobile-search-toggle")?.addEventListener("click", (even
   const topbar = document.querySelector(".topbar");
   const opening = !topbar.classList.contains("search-open");
   topbar.classList.toggle("search-open", opening);
-  if (opening) document.querySelector("#global-search")?.focus();
+  if (opening) unlockGlobalSearch({ focus: true });
 });
 
 document.querySelector("#mobile-topbar-menu-btn")?.addEventListener("click", (event) => {
@@ -9732,7 +9779,7 @@ document.addEventListener("keydown", (event) => {
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
     event.preventDefault();
     if (currentView === "knowledge") openCommandPalette();
-    else document.querySelector("#global-search").focus();
+    else unlockGlobalSearch({ focus: true });
     return;
   }
   if (event.key === "Escape" && !event.defaultPrevented && !OverlayStore.hasAnyOverlay()) {
@@ -10541,6 +10588,7 @@ setKnowledgeContext({
     searchQuery = "";
     const globalSearchInput = document.querySelector("#global-search");
     if (globalSearchInput) globalSearchInput.value = "";
+    rearmGlobalSearchGuard();
   },
   exportBackupFile,
   showConfirmDialog,

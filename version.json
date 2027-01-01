@@ -1,7 +1,7 @@
 {
-  "webVersion": "2027.01.01.13",
-  "webUpdatedAt": "2027-01-01 14:25",
-  "webNotes": "移除历史账号卡加密迁移过渡代码与口令弹窗，账号卡彻底轻量化为直接明文展示、行内/弹窗编辑与一键复制，全局及单库 JSON 导出继续默认不含密码并支持单次勾选包含明文密码。",
+  "webVersion": "2027.01.01.14",
+  "webUpdatedAt": "2027-01-01 14:30",
+  "webNotes": "彻底加固顶栏全局搜索框防浏览器密码自动填充串位：独立隔离 <form role=\"search\">、默认 readonly 交互即刻解锁、监听 :autofill 动画与 pageshow 清理，并新增散落密码框回归检测，避免刷新网页后邮箱误填入搜索栏。",
   "androidVersionCode": 2,
   "androidVersionName": "1.1",
   "androidApkUrl": "https://2633310.xyz/downloads/tianzi-latest.apk",
