@@ -486,9 +486,12 @@ body.kb-focus-mode .kb-main{height:100vh}
 .kb-card-account{padding:14px 16px;border:1px solid #e7e7e2;background:#fff;display:grid;gap:10px}
 #account-secret-modal .field{margin:10px 0}
 #account-secret-modal [role="status"]{font-size:13px;color:#a3422c}
-.kb-card-account .kb-account-row:has([data-encrypt-legacy]),.kb-card-account [data-secret-row]{flex-wrap:wrap}
-.kb-card-account [data-secret-value]{field-sizing:content;min-width:96px;min-height:20px;max-height:9em;padding:0;resize:none;border:0;box-shadow:none;background:transparent;cursor:text}
-.kb-card-account [data-secret-row] .kb-account-actions{margin-left:auto}
+.kb-card-account .kb-account-row.is-legacy-encrypted{flex-wrap:wrap}
+.kb-card-account .kb-account-row.is-legacy-encrypted .kb-account-actions{margin-left:auto}
+.kb-card-account .kb-account-value.is-legacy-hint{color:#7c786e}
+.kb-account-copy-btn.is-migrate-btn{background:#eef4ec;border-color:#bcd1ba;color:#264229;font-weight:600}
+.kb-account-copy-btn.is-migrate-btn:hover{background:#e2eee0;border-color:#9fc09c;color:#1e3620}
+.kb-ce-legacy-tip{font-size:12px;line-height:1.5;color:#7c786e}
 .kb-account-head{display:flex;align-items:center;gap:8px;min-width:0}
 .kb-account-icon{width:26px;height:26px;border-radius:7px;background:rgba(255,255,255,.72);border:1px solid rgba(0,0,0,.08);display:grid;place-items:center;font-size:14px;flex:none}
 .kb-account-title{font-size:14.5px;font-weight:700;color:inherit;line-height:1.4}

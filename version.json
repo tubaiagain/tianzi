@@ -1,7 +1,7 @@
 {
-  "webVersion": "2027.01.01.11",
-  "webUpdatedAt": "2027-01-01 13:10",
-  "webNotes": "恢复账号卡密码的加密保存、解锁直显、编辑与复制，旧卡可原地加密。全局及单库备份可选包含明文密码。小记和知识库支持智能获取网页预览、始终询问或关闭。",
+  "webVersion": "2027.01.01.12",
+  "webUpdatedAt": "2027-01-01 14:15",
+  "webNotes": "知识库账号卡改为直接明文存储与行内直编、一键复制，无需每次加密解锁；存量历史加密账号卡支持输入一次原口令批量无损转为明文并同步保存；全局及单库 JSON 导出继续默认不含密码、支持按需勾选包含明文密码。",
   "androidVersionCode": 2,
   "androidVersionName": "1.1",
   "androidApkUrl": "https://2633310.xyz/downloads/tianzi-latest.apk",

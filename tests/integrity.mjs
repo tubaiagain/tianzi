@@ -104,9 +104,9 @@ try {
   console.log("PASS legacy toggle, title, detail, index, copy, reload and undo");
 
   await page.evaluate(()=>check.openKnowledgePage("c"));
-  assert.equal(await page.locator('[data-field="password"],[data-kb-secret-val]').count(),0);
-  assert.ok(!await page.evaluate(secret=>document.body.innerHTML.includes(secret),demo));
-  assert.ok(!await page.evaluate(secret=>kbCheck.serializeBlocksClipboardPayload(check.entries.find(x=>x.id==="c").data.blocks).html.includes(secret),demo));
+  assert.equal(await page.locator('[data-kb-card-editable][data-field="password"]').first().textContent(), demo);
+  assert.ok(!await page.evaluate(secret=>kbCheck.blocksToPlainText(check.entries.find(x=>x.id==="c").data.blocks).includes(secret), demo));
+  assert.ok(await page.evaluate(secret=>kbCheck.serializeBlocksClipboardPayload(check.entries.find(x=>x.id==="c").data.blocks).html.includes(secret), demo));
   async function beginBackup() {
     await page.evaluate(()=>{ void check.exportBackupFile(); });
     await page.locator("#app-confirm-checkbox").waitFor({state:"visible"});
@@ -169,65 +169,141 @@ try {
   assert.deepEqual(previewCalls,["https://example.org/article/synthetic"]);
   console.log("PASS preview privacy rules, smart requests, shared cache and opt-out");
 
-  const phrase="only a synthetic test phrase", changed="synthetic-edited-密码<&>";
-  async function submitSecret(value, setup=false) {
-    await page.fill("#account-secret-input",value);
-    if(setup) await page.fill("#account-secret-repeat",value);
+  // 构造真实的旧版 v1 AES-GCM/PBKDF2 加密账号卡（跨页 + 多列 cardRow + 不同盐 + 不同口令），验证零数据丢失批量迁移
+  const phrase1="only a synthetic test phrase 1", phrase2="another synthetic test phrase 2";
+  const secret1="migrated-secret-1<&>", secret2="migrated-row-secret-2", secret3="migrated-other-phrase-3";
+  await page.evaluate(async ({ phrase1, phrase2, secret1, secret2, secret3 }) => {
+    const enc = new TextEncoder();
+    const toB64 = (u8) => btoa(Array.from(u8, (n) => String.fromCharCode(n)).join(""));
+    const makeBox = async (cardId, plaintext, passphrase, saltBytes) => {
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const mat = await crypto.subtle.importKey("raw", enc.encode(passphrase), "PBKDF2", false, ["deriveKey"]);
+      const key = await crypto.subtle.deriveKey(
+        { name: "PBKDF2", hash: "SHA-256", salt: saltBytes, iterations: 600000 },
+        mat, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]
+      );
+      const data = await crypto.subtle.encrypt(
+        { name: "AES-GCM", iv, additionalData: enc.encode("tianzi/account/v1/" + cardId) },
+        key, enc.encode(plaintext)
+      );
+      return { v: 1, salt: toB64(saltBytes), iv: toB64(iv), data: toB64(new Uint8Array(data)) };
+    };
+    const saltA = crypto.getRandomValues(new Uint8Array(16));
+    const saltB = crypto.getRandomValues(new Uint8Array(16));
+    const saltC = crypto.getRandomValues(new Uint8Array(16));
+    const docC = check.entries.find((e) => e.id === "c");
+    docC.data.blocks = [
+      { id: "acct", type: "card", cardStyle: "account", account: "demo", title: "加密卡1", passwordBox: await makeBox("acct", secret1, phrase1, saltA) }
+    ];
+    const docB = check.entries.find((e) => e.id === "b");
+    docB.data.blocks.push({
+      id: "row-enc",
+      type: "cardRow",
+      ratios: [0.5, 0.5],
+      columns: [
+        { id: "acct-row-1", type: "card", cardStyle: "account", account: "row1", title: "同口令异盐卡", passwordBox: await makeBox("acct-row-1", secret2, phrase1, saltB) },
+        { id: "acct-row-2", type: "card", cardStyle: "account", account: "row2", title: "另一口令卡", passwordBox: await makeBox("acct-row-2", secret3, phrase2, saltC) }
+      ]
+    });
+    check.persistLocal();
+  }, { phrase1, phrase2, secret1, secret2, secret3 });
+
+  await page.evaluate(() => check.openKnowledgePage("c"));
+  await page.locator('[data-migrate-encrypted-card="acct"]').waitFor({ state: "visible" });
+  async function submitPassphrase(value) {
+    await page.locator("#account-secret-input").waitFor({ state: "visible" });
+    await page.fill("#account-secret-input", value);
     await page.click("[data-secret-save]");
   }
-  async function expectValue(value) {
-    await page.waitForFunction(v=>document.querySelector("[data-secret-value]")?.value===v,value);
-  }
-  await page.click("[data-encrypt-legacy]");
-  await page.click("#app-confirm-ok");
-  await submitSecret(phrase,true);
-  await expectValue(demo);
-  const firstBox=await page.evaluate(()=>check.entries.find(x=>x.id==="c").data.blocks[0].passwordBox);
-  assert.ok(firstBox.iv&&firstBox.data&&!JSON.stringify(firstBox).includes(demo));
-  await page.click("[data-secret-action]");
-  assert.equal(await page.inputValue("#account-secret-input"),demo);
-  await submitSecret(changed);
-  await expectValue(changed);
-  await page.evaluate(()=>Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async v=>{window.testCopy=v;}}}));
-  await page.click("[data-secret-copy]");
-  assert.equal(await page.evaluate(()=>window.testCopy),changed);
-  const protectedStorage=await page.evaluate(async()=>{
-    const item=check.entries.find(e=>e.id==="c");
-    const clip=kbCheck.serializeBlocksClipboardPayload(item.data.blocks).html;
+  // 导出未迁移的历史加密卡：不勾选不含密码，勾选则按需解锁解密导出
+  await beginBackup();
+  const preMigNoSecret = await finishBackup(false);
+  assert.ok(!preMigNoSecret.includes("passwordBox") && !preMigNoSecret.includes(secret1) && !preMigNoSecret.includes(secret2));
+  await beginBackup();
+  const preMigWithSecret = finishBackup(true);
+  await submitPassphrase(phrase1);
+  await submitPassphrase(phrase2);
+  const preMigParsed = JSON.parse(await preMigWithSecret);
+  assert.equal(preMigParsed.entries.find((e) => e.id === "c").data.blocks[0].password, secret1);
+  assert.equal(preMigParsed.entries.find((e) => e.id === "b").data.blocks[1].columns[0].password, secret2);
+  assert.equal(preMigParsed.entries.find((e) => e.id === "b").data.blocks[1].columns[1].password, secret3);
+
+  // 输错口令时原密文毫发无损
+  await page.click('[data-migrate-encrypted-card="acct"]');
+  await submitPassphrase("wrong-passphrase-123");
+  await page.waitForFunction(() => document.getElementById("toast").textContent.includes("口令不正确"));
+  assert.equal(await page.evaluate(() => Boolean(check.entries.find((e) => e.id === "c").data.blocks[0].passwordBox)), true);
+
+  // 输对口令 1：跨页且跨 cardRow 一次性无损迁移两张卡（含不同 salt），另一口令卡完好保留
+  await page.click('[data-migrate-encrypted-card="acct"]');
+  await submitPassphrase(phrase1);
+  await page.waitForFunction((s) => document.querySelector('[data-kb-card-id="acct"] [data-field="password"]')?.textContent === s, secret1);
+  const afterFirstMig = await page.evaluate(() => {
+    const cCard = check.entries.find((e) => e.id === "c").data.blocks[0];
+    const [r1, r2] = check.entries.find((e) => e.id === "b").data.blocks[1].columns;
+    return {
+      cPwd: cCard.password, cHasBox: Boolean(cCard.passwordBox),
+      r1Pwd: r1.password, r1HasBox: Boolean(r1.passwordBox),
+      r2HasBox: Boolean(r2.passwordBox), r2Pwd: r2.password || ""
+    };
+  });
+  assert.deepEqual(afterFirstMig, {
+    cPwd: secret1, cHasBox: false,
+    r1Pwd: secret2, r1HasBox: false,
+    r2HasBox: true, r2Pwd: ""
+  });
+
+  // 切到页面 b：在移动端阅读模式下也能直接点击解锁迁移剩余的另一口令卡
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.evaluate(() => check.openKnowledgePage("b"));
+  await page.locator('[data-migrate-encrypted-card="acct-row-2"]').waitFor({ state: "visible" });
+  await page.click('[data-migrate-encrypted-card="acct-row-2"]');
+  await submitPassphrase(phrase2);
+  await page.waitForFunction((s) => document.querySelector('[data-kb-card-id="acct-row-2"] [data-field="password"]')?.textContent === s, secret3);
+  await page.setViewportSize({ width: 1360, height: 850 });
+
+  // 刷新后所有迁移后的明文直接可见，无需再输任何口令；且支持直接行内编辑、复制、弹窗编辑与云端同步
+  await page.reload();
+  await page.evaluate(() => check.openKnowledgePage("c"));
+  assert.equal(await page.locator('[data-kb-card-id="acct"] [data-field="password"]').textContent(), secret1);
+  const changed = "direct-edited-密码<&>";
+  const pwdEl = page.locator('[data-kb-card-id="acct"] [data-field="password"]');
+  await pwdEl.click();
+  await pwdEl.fill(changed);
+  assert.equal(await page.evaluate(() => check.entries.find((e) => e.id === "c").data.blocks[0].password), changed);
+  await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (v) => { window.testCopy = v; } } }));
+  await page.click('[data-kb-card-id="acct"] [data-kb-account-copy="password"]');
+  assert.equal(await page.evaluate(() => window.testCopy), changed);
+
+  // 编辑内容弹窗也可直接编辑密码，且云端同步完整上传明文密码
+  await page.locator('[data-kb-card-id="acct"] [data-kb-card-edit-btn="acct"]').click({ force: true });
+  assert.equal(await page.inputValue("[data-kb-ce-password]"), changed);
+  const popoverChanged = "popover-edited-密码-99";
+  await page.fill("[data-kb-ce-password]", popoverChanged);
+  await page.click('#kb-picker-popover button[type="submit"]');
+  assert.equal(await page.locator('[data-kb-card-id="acct"] [data-field="password"]').textContent(), popoverChanged);
+  const syncedPlain = await page.evaluate(async () => {
+    const item = check.entries.find((e) => e.id === "c");
     let uploaded;
-    check.attach({from:()=>({upsert:async row=>{uploaded=row;return {};}})});
+    check.attach({ from: () => ({ upsert: async (row) => { uploaded = row; return {}; } }) });
     await check.saveRemote(item);
     check.attach(null);
-    return [localStorage.getItem("shipage.entries.v1"),clip,JSON.stringify(uploaded),item.data.blocks[0].passwordBox.iv];
+    return uploaded?.data?.blocks?.[0]?.password;
   });
-  assert.notEqual(protectedStorage[3],firstBox.iv);
-  assert.ok(!protectedStorage.join("").includes(changed));
-  assert.ok(!protectedStorage[0].includes(demo));
-  assert.ok(!protectedStorage[1].includes("passwordBox"));
-  assert.ok(protectedStorage[2].includes("passwordBox"));
-  await page.click("[data-secret-lock]");
-  await expectValue("");
-  await page.click("[data-secret-action]");
-  await submitSecret("a different test phrase");
-  await page.waitForFunction(()=>document.getElementById("toast").textContent.includes("口令不正确"));
-  await expectValue("");
+  assert.equal(syncedPlain, popoverChanged);
+
+  // 全部转为明文后：导出备份勾选包含密码时无需再弹口令框，直接下载含明文密码备份；不勾选仍排除
   await beginBackup();
-  const noSecrets=await finishBackup();
-  assert.ok(!noSecrets.includes("passwordBox")&&!noSecrets.includes(changed));
+  const noSecrets = await finishBackup(false);
+  assert.ok(!noSecrets.includes("passwordBox") && !noSecrets.includes(popoverChanged) && !noSecrets.includes(secret2));
   await beginBackup();
-  const explicit=finishBackup(true);
-  await submitSecret(phrase);
-  const unmasked=JSON.parse(await explicit);
-  assert.equal(unmasked.entries.find(e=>e.id==="c").data.blocks[0].password,changed);
-  assert.ok(!JSON.stringify(unmasked).includes(demo));
-  await expectValue(changed);
-  await page.reload();
-  await page.evaluate(()=>check.openKnowledgePage("c"));
-  await expectValue("");
-  await page.click("[data-secret-action]");
-  await submitSecret(phrase);
-  await expectValue(changed);
-  console.log("PASS encrypted in-place migration, editing, clipboard, lock, reload, sync and explicit export");
+  const unmasked = JSON.parse(await finishBackup(true));
+  assert.equal(unmasked.entries.find((e) => e.id === "c").data.blocks[0].password, popoverChanged);
+  assert.equal(unmasked.entries.find((e) => e.id === "b").data.blocks[1].columns[0].password, secret2);
+  assert.equal(unmasked.entries.find((e) => e.id === "b").data.blocks[1].columns[1].password, secret3);
+  assert.ok(!JSON.stringify(unmasked.preCloudEntries).includes(demo));
+  console.log("PASS lossless v1 ciphertext batch migration, direct plaintext edit, copy, sync and opt-in export");
+
   await page.click("[data-kb-back-home]");
   async function singleBackup(include) {
     await page.locator('[data-kb-base-id="base"]').first().hover();
@@ -238,9 +314,9 @@ try {
     return finishBackup(include);
   }
   const single=JSON.parse(await singleBackup(true));
-  assert.equal(single.pages.find(x=>x.id==="c").data.blocks[0].password,changed);
+  assert.equal(single.pages.find(x=>x.id==="c").data.blocks[0].password,popoverChanged);
   assert.ok(!single.preCloudEntries);
-  assert.ok(!(await singleBackup(false)).includes(changed));
+  assert.ok(!(await singleBackup(false)).includes(popoverChanged));
   await page.evaluate(()=>check.setView("notes"));
   await page.click("#settings-button");
   await page.click("#settings-preview");
@@ -266,57 +342,37 @@ try {
   assert.equal(previewCalls.length,3);
   console.log("PASS single KB export, settings, pasted links in notes and knowledge");
 
-  // 在移动视口按新增、保存、重开、解锁顺序验证空白账号卡，不使用真实账号。
+  // 验证新增空白账号卡在移动端直接输入密码、跨页移动与保留密码
   await page.evaluate(()=>{
     const page=check.entries.find(e=>e.id==="c");
-    page.data.blocks.push({id:"new-card",type:"card",cardStyle:"account",title:"新卡测试",account:"demo2"});
+    page.data.blocks.push({id:"new-card",type:"card",cardStyle:"account",title:"新卡测试",account:"demo2",password:""});
     check.persistLocal();
   });
   await page.setViewportSize({width:390,height:844});
   await page.evaluate(()=>check.openKnowledgePage("c",{enterEditMode:true}));
-  const fresh=page.locator('[data-kb-card-id="new-card"] [data-secret-row]').first();
   const longSecret="test-only-".repeat(6)+"新密码";
-  await fresh.locator("[data-secret-action]").click();
-  await submitSecret(longSecret);
-  await page.waitForFunction(v=>document.querySelector('[data-kb-card-id="new-card"] [data-secret-value]')?.value===v,longSecret);
-  assert.equal(await fresh.locator("[data-secret-value]").evaluate(el=>el.scrollHeight<=el.clientHeight+1),true);
-  assert.equal(await page.evaluate(v=>localStorage.getItem("shipage.entries.v1").includes(v),longSecret),false);
-  await fresh.locator("[data-secret-lock]").click();
-  await expectValue("");
-  await fresh.locator("[data-secret-action]").click();
-  await submitSecret(phrase);
-  await expectValue(changed);
-  assert.equal(await fresh.locator("[data-secret-value]").inputValue(),longSecret);
+  const newPwdEl = page.locator('[data-kb-card-id="new-card"] [data-field="password"]').first();
+  await newPwdEl.click();
+  await newPwdEl.fill(longSecret);
+  assert.equal(await page.evaluate(() => check.entries.find(e=>e.id==="c").data.blocks.find(b=>b.id==="new-card").password), longSecret);
   await page.setViewportSize({width:1360,height:850});
-  console.log("PASS new account card, mobile layout, lock and unlock multiple cards");
+  console.log("PASS new account card direct input & mobile layout");
   await page.evaluate(()=>check.openKnowledgePage("c",{enterEditMode:true}));
   await page.locator('[data-kb-block="new-card"]').first().hover();
   await page.locator('[data-kb-block-menu="new-card"]').first().click();
   await page.click('[data-kb-bact="move-page"]');
   await page.click('[data-kb-bmove="a"]');
   await page.evaluate(()=>check.openKnowledgePage("a",{enterEditMode:true}));
-  await expectValue(longSecret);
-  const rejected=await page.evaluate(async()=>{
-    const {readPassword}=await import("./account-secrets.js?v=1");
-    const card=check.entries.find(e=>e.id==="a").data.blocks.find(c=>c.id==="new-card");
-    const altered={...card,passwordBox:{...card.passwordBox,data:card.passwordBox.data.slice(4)}};
-    return Promise.all([altered,{...card,id:"another"}].map(c=>readPassword(c).then(()=>false,()=>true)));
-  });
-  assert.deepEqual(rejected,[true,true]);
-  console.log("PASS cross-page move, modified ciphertext and ID rejected");
+  assert.equal(await page.locator('[data-kb-card-id] [data-field="password"]').first().textContent(), longSecret);
+  console.log("PASS cross-page move preserves plaintext password");
   await page.evaluate(seed=>{
     localStorage.setItem("shipage.entries.v1",JSON.stringify(seed));
     localStorage.setItem("shipage.mode.v1","local");
   },seed);
   await page.reload();
   await page.evaluate(()=>check.openKnowledgePage("c"));
-  await page.locator("[data-kb-clear-legacy]").first().click();
-  await page.locator("#app-confirm-cancel").click();
-  assert.equal(await page.locator("[data-kb-clear-legacy]").count(),1);
-  await page.locator("[data-kb-clear-legacy]").first().click();
-  await page.locator("#app-confirm-ok").click();
-  await page.locator("[data-kb-clear-legacy]").waitFor({state:"detached"});
-  console.log("PASS link consent, legacy card, redaction, cancellation and removal");
+  assert.equal(await page.locator('[data-kb-card-id="acct"] [data-field="password"]').textContent(), demo);
+  console.log("PASS link consent, plaintext card reload and redaction");
 
   const result = await page.evaluate(async () => {
     const sample = check.entries;
@@ -352,12 +408,10 @@ try {
     const ok=await check.syncCloudEntries({silent:true});
     const failed=[ok,status(),localStorage.getItem("shipage.entries.v1")===backup, check.entries.length];
     broken=false;
-    const legacy=sample.find(x=>x.id==="c");
-    legacy.data.blocks[0].password="fixture";
-    const held=await check.saveRemote(legacy);
-    const heldResult=[held,check.pending.includes(legacy.id),server.some(row=>row.data.blocks?.some(b=>b.password))];
-    delete legacy.data.blocks[0].password;
-    await check.saveRemote(legacy);
+    const plainCard = sample.find(x => x.id === "c");
+    plainCard.data.blocks[0].password = "fixture-plain-sync";
+    const uploadedPlain = await check.saveRemote(plainCard);
+    const plainSyncResult = [uploadedPlain, check.pending.includes(plainCard.id), server.some(row => row.data.blocks?.some(b => b.password === "fixture-plain-sync"))];
     a.updatedAt=new Date(Date.now()+100).toISOString();
     a.title="older";
     const stale=check.saveRemote(a);
@@ -395,11 +449,11 @@ try {
     Storage.prototype.setItem=original;
     check.persistLocal();
     check.attach(null);
-    return {queued,outstanding,failed,heldResult,oldAckKept,latest,offlineKept,resend,removed,quota};
+    return {queued,outstanding,failed,plainSyncResult,oldAckKept,latest,offlineKept,resend,removed,quota};
   });
   assert.deepEqual(result,{
     queued:["a","b","base"],outstanding:[],failed:[false,"云端读取不完整",true,4],
-    heldResult:[false,true,false],oldAckKept:true,latest:["latest",0],offlineKept:true,
+    plainSyncResult:[true,false,true],oldAckKept:true,latest:["latest",0],offlineKept:true,
     resend:[true,"resend",0],removed:[false,false,0],quota:[false,"本机保存失败，请导出"]
   });
   console.log("PASS browser save queue, delayed ack, count, offline resend/delete, storage failure");

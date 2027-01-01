@@ -50,12 +50,12 @@ export function createSaveScheduler(delay = 550) {
   };
 }
 
-// 上传、剪贴板和默认备份始终过滤密码。仅用户明确选择的单次备份可例外。
+// 默认备份始终过滤密码。仅用户明确选择的单次备份可例外。
 export function omitPasswords(key, value) {
   return key === "password" ? undefined : value;
 }
 
-// 仅识别当前未删除的账号卡，用于原地加密和限定备份范围。
+// 仅识别当前未删除的账号卡，用于限定备份范围（同时兼容普通明文密码与待迁移的历史加密卡）。
 export function backupPasswordCards(records) {
   const cards = new Set();
   function collect(card) {
@@ -71,9 +71,4 @@ export function backupPasswordCards(records) {
     }
   }
   return cards;
-}
-
-export function hasLegacyPassword(value) {
-  if (!value || typeof value !== "object") return false;
-  return Boolean(value.password) || Object.values(value).some(hasLegacyPassword);
 }

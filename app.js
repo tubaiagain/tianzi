@@ -1,5 +1,5 @@
-import { readCompleteEntries, hasLegacyPassword, omitPasswords, backupPasswordCards } from "./record-integrity.js?v=backup-choice-1";
-import { unlockForBackup, lockAccounts } from "./account-secrets.js?v=1";
+import { readCompleteEntries, omitPasswords, backupPasswordCards } from "./record-integrity.js?v=plain-migrate-1";
+import { unlockForBackup, lockAccounts } from "./account-secrets.js?v=plain-migrate-1";
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY } from "./config.js";
 import { OverlayStore } from "./overlay-store.js?v=voice-asr-1";
 import {
@@ -19,7 +19,7 @@ import {
   migrateKnowledgeEntries,
   openCreateKnowledgeBaseModal,
   getKnowledgeRootId
-} from "./knowledge.js?v=backup-choice-1";
+} from "./knowledge.js?v=plain-migrate-1";
 import {
   previewMode, PREVIEW_MODES, setPreviewMode,
   extractPastedLinkData,
@@ -99,7 +99,6 @@ let cloudReadIncomplete = false;
 const storageFailures = new Set();
 const volatilePending = new Map();
 const remoteWrites = new Map();
-const heldForPasswords = new Set();
 
 let entries = readLocal();
 if (migrateKnowledgeEntries(entries)) persistLocal();
@@ -1473,8 +1472,8 @@ function setSyncLabel(text, state = "ok") {
   else if (session && state === "ok") {
     const remaining = pendingRecordCount();
     if (remaining) {
-      text = heldForPasswords.size ? `${remaining} 条待同步，含旧密码` : `${remaining} 条待同步`;
-      state = heldForPasswords.size ? "error" : "busy";
+      text = `${remaining} 条待同步`;
+      state = "busy";
     }
   }
   const color = state === "busy" ? "#d39b56" : state === "error" ? "#c56f62" : "#7a9a79";
@@ -5528,7 +5527,6 @@ function markPendingSync(id) {
   if (session) setSyncLabel("等待同步");
 }
 function clearPendingSync(id) {
-  heldForPasswords.delete(id);
   updatePending(NOTE_PENDING_SYNC_KEY, id, false);
 }
 function markPendingDelete(id) {
@@ -6585,15 +6583,8 @@ async function saveRemote(entry) {
   const current = entries.find((item) => item.id === id);
   if (!current || current.updatedAt !== updatedAt || readPendingDeleteIds().includes(id)) return false;
   markPendingSync(id);
-  if (entry.kind === "knowledge" && hasLegacyPassword(entry.data?.blocks)) {
-    if (!heldForPasswords.has(id)) showToast("请先加密本页旧密码，修改暂留本机");
-    heldForPasswords.add(id);
-    setSyncLabel("等待加密旧密码", "error");
-    return false;
-  }
-  heldForPasswords.delete(id);
   const seq = entryMutationSeq.get(id);
-  const row = JSON.parse(JSON.stringify(entryToRow(entry), omitPasswords));
+  const row = JSON.parse(JSON.stringify(entryToRow(entry)));
   setSyncLabel("正在同步…", "busy");
   const ok = await queueRemoteWrite(id, () => cloud.from("entries").upsert(row, { onConflict: "id" }));
   if (!ok) return false;
@@ -9834,7 +9825,7 @@ async function exportBackupFile({ kb, getPages } = {}) {
     try {
       values = await unlockForBackup(cards);
     } catch {
-      showToast("无法解锁全部账号卡，已取消导出，请检查口令或密文");
+      showToast("无法解锁全部历史加密账号卡，已取消导出，请检查口令");
       return;
     }
     if (!values || session?.user?.id !== owner) return;
@@ -9849,6 +9840,7 @@ async function exportBackupFile({ kb, getPages } = {}) {
     if (key === "passwordBox") return undefined;
     if (values?.has(value)) {
       const copy = { ...value, password: values.get(value) };
+      delete copy.passwordBox;
       exportedCards.add(copy);
       return copy;
     }
@@ -9924,7 +9916,7 @@ function mergePendingLocalEntries(localEntries, serverRows, querySeq) {
     const server = serverRows.get(id);
     if (server && Date.parse(server.updatedAt) > Date.parse(local.updatedAt)
         && !remoteWrites.has(id) && !hasScheduledKnowledgeSave(id)
-        && (entryMutationSeq.get(id) || 0) <= querySeq && !hasLegacyPassword(local.data?.blocks)) {
+        && (entryMutationSeq.get(id) || 0) <= querySeq) {
       clearPendingSync(id);
       continue;
     }
@@ -10111,7 +10103,7 @@ document.querySelector("#signout-button").addEventListener("click", async () => 
   flushKnowledgeSaves();
   if (pendingRecordCount() || storageFailures.size) {
     const leave = await showConfirmDialog({
-      title: "仍有未同步内容", desc: "退出会清除本机缓存，未上传的修改可能丢失。建议先加密旧密码并完成同步，或导出包含密码的备份。",
+      title: "仍有未同步内容", desc: "退出会清除本机缓存，未上传的修改可能丢失。建议先完成同步，或导出包含密码的备份。",
       confirmText: "仍然退出", danger: true
     });
     if (!leave) return;
@@ -10122,7 +10114,6 @@ document.querySelector("#signout-button").addEventListener("click", async () => 
   cloudReadIncomplete = false;
   volatilePending.clear();
   remoteWrites.clear();
-  heldForPasswords.clear();
   storageFailures.clear();
   localStorage.removeItem(PENDING_DELETE_KEY);
   lockAccounts();

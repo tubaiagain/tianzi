@@ -25,9 +25,9 @@
 
 ## 二、知识库
 
-**保存与隐私更新**  折叠标题和详情曾共写 text，改标题覆盖正文且搜索漏检。旧 text 迁入 detail，标题独立，检查重开、撤销和剪贴板。分屏曾共享 550ms 定时器，现按文档合并，永久删除时取消。旧版密码曾进入 DOM 属性及备份，停用录入又令账号卡无法保管密码。现用独立口令和 Web Crypto 在本机加密，解锁后仅向显示控件写值，默认导出、整块复制及搜索摘要均排除密码。旧卡只有明确同意才原地加密，旧明文页仍阻止上传。
+**保存与隐私更新**  折叠标题和详情曾共写 text，改标题覆盖正文且搜索漏检。旧 text 迁入 detail，标题独立，检查重开、撤销和剪贴板。分屏曾共享 550ms 定时器，现按文档合并，永久删除时取消。账号卡已从高频重锁的客户端加密改为直接明文存储与行内直编（`card.password` 随页面正常同步、全文搜索摘要仍排除密码），同时通过 [`account-secrets.js`](../account-secrets.js) 保留对历史 `passwordBox`（v1）密文的一次性批量无损解密迁移入口（先校验目标卡、全量解密暂存并复核活文档引用后再写回，输错口令或不同口令的卡严禁改动原密文）。
 
-**密码导出与换页回归** 全局快照可能含已删除密码，同名字段也可能来自其他模块。不能取消全局过滤器，单次明文权限只对当前范围内的有效账号卡对象生效。测试勾选、取消、重新打开、单库范围、登录前快照和错误口令。移动带密文的块需保留卡片 ID，剪切不能在剪贴板过滤密码后又删除原块。
+**密码导出与换页回归** 全局快照可能含已删除密码，同名字段也可能来自其他模块。导出默认仍启用全局 `omitPasswords` 与 `passwordBox` 过滤，单次明文权限只对当前范围内的有效账号卡对象生效（明文卡零弹窗导出，未迁移加密卡按需解锁）。测试勾选、取消、重新打开、单库范围、登录前快照、多盐/多口令批量迁移及错误口令保护。未迁移加密卡跨页移动仍保留原 `card.id` 防止 AAD 失效，且 `cut` 剪切拦截仅作用于实际包含 `passwordBox` 的选区/块，避免误拦整页普通正文剪切。
 
 ### 1. Bug 与解决方案汇总
 
@@ -68,6 +68,7 @@
 | 33 | 知识库卡片（如账号卡）右上角悬浮工具栏 `kb-card-toolbar` 遮挡卡片顶部标题，或与选中态快捷条 `kb-info-quickbar` 横向碰撞 | **在 `kb-cards.js` 中抽出 `.kb-card-topbars` 统一包裹 `.kb-info-quickbar` 与 `.kb-card-toolbar` 并定位至 `bottom: calc(100% + 8px)`，配合 `flex-wrap: wrap-reverse` 自动上下错行、`.kb-card-toolbar::after` 悬停桥接（选中态关闭防遮挡）及 `:hover` 提升 `z-index: 7`** |
 | 34 | 知识库多列卡片行（如 3 行 × 2 列共 6 张账号卡）点击第 1 行第 1 张卡时多行同列卡片一并被蓝框选中，且修改标题/账号/简介时文字莫名消失或跳到其他行卡片上 | **`cloneBlockDeep()` 深度刷新 `cardRow.columns[]` / `webLink` / `navItems` 的 UUID、`duplicateKnowledgePage()` 改走 `cloneBlockDeep()`；`ensureKnowledgeBlocks()` 与 `migrateKnowledgeEntries()` 内置无损幂等 `dedupeKnowledgeBlocksIds()` 自动修复存量重复 ID（保留全部已有文字与旧字段）；`findCardLocation(cardId, sourceEl)` 优先按 `[data-kb-card-row]` + `[data-kb-card-col]` DOM 位置精确定位，`selectCardInDom()` 优先单选目标 DOM 节点** |
 | 35 | 小记转知识库后生成的文档在大厅“消失”找不到，且在「最近访问」中被误显示为所属知识库等于自身标题；在待归档聚焦态下打开回收站过滤为空 | **`getRootKbId()` 原先未校验祖先终点是否满足 `isKnowledgeBaseEntry(cur)`，导致 `parentId: ""` 的孤儿文档返回自身 ID；修复为仅命中真实知识库容器才返回其 ID、否则返回 `null`；新增虚拟聚焦态 `KB_UNFILED_ID = "__unfiled__"` 与大厅按需「待归档」收件卡片（支持直接阅读/编辑与一键归档到知识库），并修正 `openKnowledgeTrash()` 与 `⌘K` 对 `__unfiled__` 作用域的处理** |
+| 36 | 知识库含账号卡的页面在任意普通段落按 `Ctrl+X` 剪切均被整页误拦截、卡片「编辑内容」弹窗残留旧禁用提示且无密码框、以及账号卡从加密切换回明文时存在历史 `passwordBox` 密文数据丢失风险 | **将 `cut` 与 `Ctrl+X` 兜底守卫精确收缩至「选区/块实际含未迁移 `passwordBox`」并放行 `[data-kb-card-editable]` 内部原生剪切；在卡片行内与编辑弹窗恢复明文密码编辑（未迁移加密卡显示引导提示且保护 `passwordBox` 不被覆盖）；保留一次性批量无损解密迁移（先验目标卡→全量解密→复核活文档与密文引用→原子写回并立即落盘同步，错口令或异口令卡保持原密文毫发无损）** |
 
 ### 2. 根本原因分析与防错规范
 
@@ -227,6 +228,14 @@
   1. **深度复制必刷全部嵌套实体 ID**：`cloneBlockDeep()` 对 `cardRow` 遍历 `copy.columns` 调用 `refreshClonedCardIds()`（刷新 `card.id`、`webLink.id`、`navItems[].id`），对单张 `card` 同样刷新 `webLink.id` 与 `navItems[].id`；`duplicateKnowledgePage()` 统一改用 `ensureKnowledgeBlocks(src).map(cloneBlockDeep)`，严禁对包含嵌套数组/对象的块使用浅展开 `{ ...b }`。
   2. **加载与同步入口无损幂等自愈**：新增 `dedupeKnowledgeBlocksIds(blocks)` 并在 `ensureKnowledgeBlocks(entry)`、`migrateKnowledgeEntries(list)`（覆盖冷启动读取 `localStorage` 与每次云端 `syncCloudEntries` 合并）及拖拽并列合卡后调用；检测到重复/缺失 ID 或共享对象引用（`WeakSet`）时仅断开引用并补新 UUID，**严禁清空或修改任何已有标题、账号、简介、样式及旧密码字段**，也不改写 `entry.updatedAt`，确保存量已串号页面下次打开即可无损自愈，二次遍历严格幂等。
   3. **卡片交互优先 DOM 坐标定位**：`findCardLocation(cardId, sourceEl)` 优先通过 `sourceEl.closest("[data-kb-card-row]")` + `sourceEl.closest("[data-kb-card-col]")`（或单卡 `[data-kb-block]`）精准定位目标卡片对象再回退线性查找，所有卡片输入、缩放、样式切换、配色、复制、编辑、删除与转行内链接事件均显式传入触发 DOM 节点；`selectCardInDom(cardId, targetCardEl)` 点击卡片时仅高亮当前 `targetCardEl`。
+
+#### （19）账号卡整页剪切误拦截、编辑弹窗文案滞后与历史密文迁移防丢失（问题 36）
+- **现象与原因**：
+  1. **整页 `cut` 误拦截**：`knowledge.js` 的 `cut` 事件先前使用 `if (hasLegacyPassword(blocks) || blocks.some(hasEncryptedCard))` 检查整页全部块，导致只要页面任意位置存在一张含密码账号卡，用户剪切页面其他普通段落文本时也会被直接拦截并提示「请使用块菜单移动账号卡」；同时未豁免 `[data-kb-card-editable]` 内部的原生文本剪切。
+  2. **编辑弹窗与卡片能力脱节**：`kb-cards.js` 的 `openCardEditorPopover()` 曾遗留旧版「密码请保存在密码管理器中」提示且缺少密码输入框；切回直接明文模式后若直接移除 `account-secrets.js`，用户此前已经加密保存的 `passwordBox`（v1 AES-GCM/PBKDF2，且 AAD 与 `card.id` 强绑定）将彻底无法还原。
+- **预防与修复规范**：
+  1. **选区级精准守卫**：`cut` 与 `Ctrl+X` 兜底首先豁免 `[data-kb-card-editable]` 内部编辑，并仅通过 `getSelectionBlockSpan()` / `getBlockSubtreeRange()` 拦截实际包含未迁移 `passwordBox` 的选区或块；明文账号卡放行正常复制、剪切与跨页移动。
+  2. **历史加密卡零丢失迁移协议**：保留 `account-secrets.js` 的 v1 解密原语（`PBKDF2 600,000 SHA-256` + `AES-256-GCM` + `"tianzi/account/v1/" + card.id`），点击任意未迁移加密卡的「解锁转明文」（含移动端阅读态）时扫描全部未删除文档（单卡与 `cardRow.columns`），先校验目标卡口令再对所有卡片按各自 `salt` 派生解密暂存，写回前二次校验 `doc === findPage(doc.id) && card.passwordBox === box`，确认无误后再原子写入 `card.password`、删除 `passwordBox`、清空该页撤销栈并立即落盘同步；输错口令、取消或使用不同口令的卡片均保持原 `passwordBox` 完好不动，编辑弹窗亦禁止覆盖未迁移的 `passwordBox`。
 
 ---
 
