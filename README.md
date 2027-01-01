@@ -58,7 +58,7 @@ python -m http.server 8000
 
 - **单 AI 零开销 + 并行自动隔离**：日常单个 AI 改小需求时，直接在主目录 `main` 改动；当你在主目录提到 `并行 / 隔离`，或当前 `.worktrees/` 中已有其他活跃并行任务、或 `main` 存在其他会话的未提交改动时，AI 会依据 [`AGENTS.md`](./AGENTS.md)（并附 `CLAUDE.md`、`GEMINI.md`、`.cursor/rules/tianzi-agents.mdc`、`.github/copilot-instructions.md` 跨 AI 入口）自动生成本对话独享的 `.worktrees/<slug>` 与 `--no-track` 分支，全部读写和 Git 操作限定在该目录内，暂不改 `README.md` / `开发者须知/*` / `?v=`，仅将变更摘要与 Bug 复盘草稿写入 [`docs/pending/`](./docs/pending/README.md) 下的分支交接单并推至自身远程分支。
 - **原生 Worktree 无缝兼容**：在 Antigravity 新建对话时直接点选内置 **`Worktree`** 选项也会自动命中上述分支隔离规则（若以 detached HEAD 启动会自动切出命名分支），验收后回主目录 `main` 对话一句 **`合并 <分支名>`** 即可走同一套加锁上线流程，且 `wt.ps1 clean` 默认保护外部 IDE 托管的 Worktree 目录不被误删。
-- **加锁串行 / 批量合并上线与自动清理**：预览满意后，**直接回该对话一句 `合并上线`**（或在主目录任意对话说 `合并 <分支名>`）；若多个并行 Worktree 均在 `快速模式` 下调完且未逐个执行 `同步`，也可直接新开主目录 `main` 对话一句 **`批量合并`** / **`同步当前所有 worktree`**——AI 会先扫描全部有改动的 Worktree、标出语法异常或疑似半成品并请你选定确认，随后经 `.git/tz-merge.lock` 原子互斥锁依次提交合入 `main`，**一次性**完成文档归档、Bug 复盘、刷新 `?v=` 与 `version.json`、校验并推送发布至 `https://2633310.xyz/`，最后自动清理临时隔离目录与释放合并锁。
+- **快速预览与批量收口**：在主目录或任意并行 Worktree 中说 **`快速模式` / `预览模式` / `快速预览模式` / `快速预演模式`**，遇 UI/交互类需求会先在被 `.gitignore` 忽略的 `.preview/<slug>.html` 构建独立可交互预演沙盒（内置 **预设方案切换 + 4–5 维度自由混搭开关 + 一键直达测试场景 + 右下角精简方案对比卡**），选定方案后再快速落地调试（暂不写文档与提交）；多个并行 Worktree 均调满意后无需逐个 `同步`，直接新开主目录 `main` 对话一句 **`批量合并`** / **`同步当前所有 worktree`**——AI 会先扫描全部有改动的 Worktree、标出语法异常或疑似半成品并请你选定确认，随后经 `.git/tz-merge.lock` 原子互斥锁依次提交合入 `main`，**一次性**完成文档归档、Bug 复盘、刷新 `?v=` 与 `version.json`、校验并推送发布至 `https://2633310.xyz/`，最后自动清理临时隔离目录与释放合并锁。单分支仍支持 **`合并上线`** / **`合并 <分支名>`**。
 
 ### GitHub Pages 正式网站
 

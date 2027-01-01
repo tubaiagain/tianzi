@@ -11,3 +11,4 @@ android-app/**/build/
 .wt-port
 .wt-meta.json
 .worktrees/
+.preview/

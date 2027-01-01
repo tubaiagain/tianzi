@@ -6,26 +6,19 @@ Multiple AI tools or parallel conversations may edit this repo concurrently. Fol
 
 ### 1. Startup check (BEFORE any edit)
 
-Check `git branch --show-current`, `git status --short`, and whether active worktrees exist under `.worktrees/` (e.g., `.\scripts\wt.ps1 list`). Choose mode automatically:
-
-- **Mode A (`branch != main` or detached HEAD, including Antigravity's built-in `Worktree` mode)**: Enter **Isolation Mode** in the current directory. If HEAD is detached (`git branch --show-current` is empty), first create a named `--no-track` branch (`git checkout -b feat/<short-slug>`, or `fix/<short-slug>` for bug fixes) before editing/pushing.
-- **Mode B (`branch == main` + any parallel trigger, unless user says `直接改主干` / `不用隔离`)**:
-  - Triggers: (1) user mentions `并行` / `隔离` / `隔离改` / `开并行分支` / `多对话` / `不要影响主干`; (2) another active worktree exists under `.worktrees/` and this turn starts a new coding/fix task; (3) `git status --short` on `main` shows unexpected uncommitted edits unrelated to this conversation (do NOT touch `main`'s dirty files; alert the user and auto-isolate).
-  - Enter **In-Main Auto-Isolation Mode**:
-    1. Run `.\scripts\wt.ps1 new <short-slug>` (`-Prefix fix` for bug fixes) to mint a conversation-exclusive `<WT_DIR>` (`.worktrees\<slug>`), `--no-track` `<BRANCH>`, and `.wt-port` (`8001–8099`).
-    2. **Strict Path Fence** for the entire conversation: EVERY file read/edit/write MUST target `<WT_DIR>\...` (NEVER `<MainRoot>\` root); EVERY Git command MUST use `git -C "<WT_DIR>" ...`; NEVER touch any other `.worktrees\*`; preview with `python -m http.server <PORT> -d "<WT_DIR>"`; before committing, check `git status --short` in `<MainRoot>` to verify zero edits leaked to root (if leaked, move into `<WT_DIR>` and revert root).
-- **Mode C (`branch == main`, clean, no active `.worktrees/`, no parallel trigger)**: Work directly on `main` (normal mode or `快速模式` → `同步`).
+Check `git branch --show-current`, `git status --short`, and active worktrees (`.\scripts\wt.ps1 list`):
+- **Mode A (`branch != main` or detached HEAD, incl. IDE/Antigravity Worktree)**: Enter **Isolation Mode** here. If detached HEAD, first create a named `--no-track` branch (`feat/<slug>` or `fix/<slug>`).
+- **Mode B (`branch == main` + parallel trigger, unless user says `直接改主干` / `不用隔离`)**:
+  - Triggers: (1) user mentions `并行`/`隔离`/`开并行分支`/`多对话`/`不要影响主干`; (2) active `.worktrees/` exists on a new task; (3) unexpected uncommitted edits on `main` (never touch them; alert & auto-isolate).
+  - Run `.\scripts\wt.ps1 new <slug>` (`-Prefix fix` for bugs) → `<WT_DIR>` (`.worktrees\<slug>`), `--no-track` `<BRANCH>`, `.wt-port` (`8001–8099`). **Strict Path Fence**: all reads/edits/writes target `<WT_DIR>\...` only; Git uses `git -C "<WT_DIR>"`; preview on `<PORT>`; verify zero edits leaked to `<MainRoot>` before commit.
+- **Mode C (`branch == main`, clean, no `.worktrees/`, no trigger)**: Work directly on `main`.
 
 ### 2. Isolation Mode rules (Mode A & Mode B)
 
-1. **Never touch `main`**: NEVER checkout, merge into, push to, or force-push `main`. Only operate on `<BRANCH>`.
-2. **Scope lock**: Edit only files needed for the assigned module/task; no opportunistic refactors. If touching shared infra (`overlay-store.js`, `record-integrity.js`, `supabase/schema.sql`, `index.html` global shell/bottom-nav, or core sync/storage in `app.js`), note it in the handoff file and final reply so it merges first.
-3. **Avoid merge hotspots**:
-   - Do **NOT** edit `README.md` or `开发者须知/*` directly. Write/update `<WT_DIR>/docs/pending/<branch-slug>.md` (replace `/` with `-`; template in `docs/pending/README.md`) with: `所属模块`、`改动摘要`（用户可见 + 技术要点 + 改动文件）、`Bug 复盘草稿`（凡 Bug/边界/回归修复必填现象/根因/防错；纯新功能写「无」）、`合并与发布注意事项`（需刷新的 `?v=`、SQL/APK/Edge Function、公共文件提示）。
-   - Do **NOT** bump `?v=...` (`index.html`/`app.js`/`knowledge.js`) or `APP_WEB_VERSION`/`APP_WEB_UPDATED_AT`/`version.json` (deferred to `main` merge).
-4. **Dedicated preview port**: Read `.wt-port` in `<WT_DIR>` (else unused `8001–8099`); never hijack `8000`.
-5. **Commit & push only to `<BRANCH>`**: Outside `快速模式`, explicitly stage intended files + `docs/pending/<branch-slug>.md` (via `git -C "<WT_DIR>"` in Mode B), commit, and `push -u origin <BRANCH>`. Inside `快速模式`, defer handoff/commit/push until `同步`, then push only to `<BRANCH>`.
-6. **Closing reminder**: State `<WT_DIR>`, `<BRANCH>`（未合入 `main`，`https://2633310.xyz/` 暂不受影响）、预览地址 `http://127.0.0.1:<PORT>/`，并提醒验收满意后可直接回复 **`合并上线`**（Mode B）或在主目录对话说 **`合并 <BRANCH>`** 自动加锁上线并清理临时目录。
+1. **Never touch `main`**: Operate only on `<BRANCH>`.
+2. **Scope lock**: Edit only task files. Note shared-infra touches (`overlay-store.js`, `record-integrity.js`, `supabase/schema.sql`, `index.html` shell, core sync in `app.js`) so they merge first.
+3. **Avoid merge hotspots**: Do **NOT** edit `README.md`, `开发者须知/*`, `?v=`, `APP_WEB_VERSION`, or `version.json`. Outside `快速模式`, write `<WT_DIR>/docs/pending/<branch-slug>.md` (replace `/` with `-`: `所属模块`、`改动摘要`、`Bug 复盘草稿`【Bug 必填现象/根因/防错】、`合并与发布注意事项`), explicitly stage & push `-u origin <BRANCH>`.
+4. **Preview & closing**: Serve `<WT_DIR>` on `.wt-port` (`8001–8099`, never `8000`). Report `<WT_DIR>`, `<BRANCH>`, preview URL, and remind user to run `合并上线` / `合并 <BRANCH>` or `批量合并` in `main`.
 
 ### 3. Serial & Batch Merge SOP (`合并上线` / `合并 <branch>` / `批量合并` / `同步当前所有 worktree`)
 
@@ -52,15 +45,23 @@ Triggered in a main-repo `main` conversation (in Mode A separate windows, instru
 - **Mandatory Bug Postmortem Gate**: Every bug fix (including edge-case hardening or regressions) MUST update `开发者须知/天资Bug复盘与防错文档.md` (symptom, root cause, fix/prevention) in the **same change** before commit/final reply (deferred until `同步` in `快速模式`, or drafted in `docs/pending/<branch-slug>.md` in Isolation Mode and folded on `main` merge—never skipped).
 - **Commit & push after every change**: Explicitly stage intended files (never blind `git add .`), commit, and push (`origin main` on `main`; `origin <BRANCH>` in Isolation Mode), unless user asks not to or `快速模式` is active.
 
-## Rapid iteration mode (`快速模式` / `快速迭代模式`)
+## Rapid & interactive preview mode (`快速模式` / `预览模式` / `快速预览模式` / `快速预演模式`)
 
-- **Trigger & persistence**: Default is normal mode. Any phrasing like `快速模式` / `打开快速模式` / `进入快速模式` / `快速迭代模式` activates rapid mode and persists across follow-up turns until the user says `同步` (or asks to restore normal mode).
-- **On enter**: Determine directory & port (`main` → root on `8000`; isolated worktree → `<WT_DIR>` on `.wt-port` or unused `8001–8099`). If nothing listens on that port, start `python -m http.server <port> -d "<target-dir>"` as a daemon, and delegate opening `http://127.0.0.1:<port>/` to the `browser` subagent.
-- **While active**:
-  1. Implement fast (bump `?v=` on `main` if needed; never bump `?v=` on isolated branches); keep preview server alive.
+- **Trigger & persistence**: Default is normal mode. Any phrasing like `快速模式` / `快速迭代模式` / `预览模式` / `快速预览模式` / `快速预演模式` / `预演模式` activates this unified mode and persists until `同步` (or `批量合并` in `main`).
+- **On enter**: Determine `<target-dir>` & `<port>` (`main` → root on `8000`; isolated worktree → `<WT_DIR>` on `.wt-port` or unused `8001–8099`). Ensure `python -m http.server <port> -d "<target-dir>"` is running as a daemon.
+- **Stage 1 — Interactive Scheme Preview (UI / UX / multi-direction requirements)**:
+  - For new UI/interaction needs or open design directions (skip straight to Stage 2 only for clear bug fixes or single-option tweaks): propose 2–4 distinct schemes aligned with user ideas, build a standalone interactive HTML sandbox at `<target-dir>/.preview/<slug>.html` (`.preview/` is gitignored—never pollute app files before selection), and open `http://127.0.0.1:<port>/.preview/<slug>.html` via the `browser` subagent.
+  - Every preview sandbox MUST include 4 built-in parts:
+    1. **Scheme switcher**: quick left/right or tab switching across complete preset schemes;
+    2. **Mix-and-match toggles (`自由混搭开关`)**: independent switches across 4–5 key elements/dimensions so the user can freely derive 10+ hybrid combinations live;
+    3. **One-click test scenarios (`一键直达测试场景`)**: preset buttons that immediately load key/edge states (empty, short, long/overflow, active/locked/error, mobile `390×844`, etc.);
+    4. **Unobtrusive corner comparison**: a compact/collapsible comparison card in a non-core corner (e.g. bottom-right) summarizing each scheme's trade-offs without blocking the interactive canvas.
+  - Wait for the user to pick a scheme or mix-and-match combo before coding into real app files.
+- **Stage 2 — Rapid coding & debugging**:
+  1. Implement the confirmed scheme fast in `<target-dir>` (bump `?v=` on `main` if needed; never bump `?v=` on isolated branches) and open/preview `http://127.0.0.1:<port>/` via `browser` subagent.
   2. Defer `README.md`, `开发者须知/*`, `docs/pending/*`, `git commit`, and `git push`.
-  3. Reply concisely with modified files + numbered key changes, and **always remind** the user: **当前仍处于快速模式（改动暂未同步文档、未提交/推送）**，随时说 **`同步`** 即可统一归档提交推送并退出。
-- **On `同步`**: Review `git status`/`git diff`; complete deferred docs (`main` → `README.md` + `开发者须知/*` incl. Bug Postmortem Gate; isolated branch → `docs/pending/<branch-slug>.md` without touching shared docs/`?v=`); run checks, explicitly stage, commit, and push (`origin main` or `origin <BRANCH>`); exit rapid mode and confirm preview server status. (Parallel `快速模式` worktrees may also skip per-worktree `同步` and be consolidated in one pass via `批量合并` / `同步当前所有 worktree` in a `main` conversation.)
+  3. Reply concisely with modified files + numbered key changes, and **always remind**: **当前仍处于快速模式（改动暂未同步文档、未提交/推送）**，可在主干说 **`同步`**，或在并行 Worktree 全部调满意后直接去新建的 `main` 对话一句 **`批量合并`** / **`同步当前所有 worktree`** 统一收口上线。
+- **On `同步`**: Review `git status`/`git diff`; complete deferred docs (`main` → `README.md` + `开发者须知/*` incl. Bug Postmortem Gate; isolated branch → `docs/pending/<branch-slug>.md` without touching shared docs/`?v=`); verify, explicitly stage, commit, and push; exit rapid mode. (Parallel Worktrees may skip per-worktree `同步` and consolidate via `批量合并` in `main`.)
 
 ## Mobile scroll & touch guidelines (soft reference)
 
@@ -77,15 +78,8 @@ Triggered in a main-repo `main` conversation (in Mode A separate windows, instru
 ## Overlay, Portal & `z-index` governance (mandatory)
 
 All cross-region overlays (Popovers, menus, Bottom Sheets, Dialogs, Drawers, Confirms, Toasts) MUST obey:
-
-- **Single source of truth (`overlay-store.js`)**: Route every overlay through `OverlayStore` (`activePopover` singleton + `modalStack`). No private open/close state, raw `.modal-backdrop.hidden = false`, or ad-hoc document `click`/`Escape`/`popstate` dismiss listeners.
-- **Strict Portal & 5-tier `z-index` lock** inside `body > #overlay-portal`:
-  - `--z-l2-popover: 200` (`#overlay-popover-root`)
-  - `--z-l3-backdrop: 290` (`#overlay-backdrop`)
-  - `--z-l3-modal: 300` (`#overlay-modal-root`; in-modal popovers declare `ownerModalId` into `#overlay-modal-popover-root` at `300`)
-  - `--z-l4-confirm: 400` (`#overlay-confirm-root`)
-  - `--z-l5-toast: 500` (`#overlay-toast-root`)
-  - Never invent ad-hoc overlay `z-index` magic numbers (`40`, `70`, `9999`); keep page content/chrome `< 100` (drag ghosts `< 200`).
-- **Hard bans**: NEVER nest a popover in a list card or elevate a card/header with high `z-index` (pierces L3 backdrops). NEVER put global-ID overlay elements (`#kb-node-menu`, `#kb-picker-popover`) inside re-rendered innerHTML templates—create lazily as Portal singletons.
-- **Exclusivity, cascade & positioning**: New `activePopover` replaces previous; pushing any modal resets `activePopover = null`; clicking a menu item or toggling UI (e.g. mobile search) closes popover first. Position Portal popovers with `position: fixed` via `getBoundingClientRect()` with viewport clamping & top/bottom flip; do not scope popover CSS to ancestor selectors or ancestor `@container` queries (sync state classes onto popover instead). Keep global auto-dismiss (`scroll`, outside `pointerdown` exempting `el`/`anchorEl`, stack-top-first `Escape`/`popstate`) in `OverlayStore`.
-- **Pre-merge overlay checklist**: (1) Audit `styles.css` `z-index` rules (no magic overlay numbers, no list-card elevation); (2) Test cross-menu mutual exclusion and same-trigger toggle close; (3) Open sheet/L3/L4 while card popover is open (resets to `null`, zero bleed-through); (4) Test `390×844` bottom flip, scroll dismiss, outside `pointerdown`, and stack-top-first `Escape`/`popstate`.
+- **Single source (`overlay-store.js`)**: Route every overlay through `OverlayStore` (`activePopover` singleton + `modalStack`). No private open/close state, raw `.modal-backdrop.hidden = false`, or ad-hoc `click`/`Escape`/`popstate` listeners.
+- **Strict Portal & 5-tier `z-index` lock** inside `body > #overlay-portal`: `--z-l2-popover: 200` (`#overlay-popover-root`), `--z-l3-backdrop: 290` (`#overlay-backdrop`), `--z-l3-modal: 300` (`#overlay-modal-root`; in-modal popovers declare `ownerModalId` into `#overlay-modal-popover-root`), `--z-l4-confirm: 400` (`#overlay-confirm-root`), `--z-l5-toast: 500` (`#overlay-toast-root`). Never invent magic overlay `z-index` (`40`, `70`, `9999`); keep content/chrome `< 100` (drag ghosts `< 200`).
+- **Hard bans**: NEVER nest a popover in a list card, elevate a card/header with high `z-index`, or embed global-ID overlays (`#kb-node-menu`, `#kb-picker-popover`) inside re-rendered innerHTML templates (create lazily as Portal singletons).
+- **Exclusivity & positioning**: New `activePopover` replaces previous; pushing any modal resets `activePopover = null`; close popover before menu actions or UI toggles. Position Portal popovers via `position: fixed` + `getBoundingClientRect()` (viewport clamp & flip); never scope popover CSS to ancestor selectors/`@container` (sync state classes onto popover). Keep `scroll` / outside `pointerdown` / stack-top `Escape` & `popstate` dismiss in `OverlayStore`.
+- **Pre-merge checklist**: Audit `styles.css` `z-index` (no magic numbers/card elevation); verify cross-menu exclusion, L3/L4 cascade reset, `390×844` bottom flip, scroll/outside dismiss & stack-top `Escape`/`popstate`.
