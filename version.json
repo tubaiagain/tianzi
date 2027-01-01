@@ -1,7 +1,7 @@
 {
-  "webVersion": "2027.01.01.15",
-  "webUpdatedAt": "2027-01-01 14:38",
-  "webNotes": "移动端打开知识库页面时，右上角「⋯」更多菜单顶部常驻「阅读模式」滑动开关（与小记/待办开关视觉规范统一，切换即弹出提示），并在窄屏手机下同时保留顶栏阅读模式按钮，全移动端视口均可便捷切换阅读与编辑模式。",
+  "webVersion": "2027.01.01.16",
+  "webUpdatedAt": "2027-01-01 17:05",
+  "webNotes": "修复移动端新建/编辑小记与待办弹起软键盘时的抽屉晚起步、追赶跳帧、轻微透明闪烁与帧间微抖动：升级为统一 120Hz rAF GPU 状态机、常驻 180px 实色底裙与本地键盘高度缓存，直接兼容现有安卓 APK v1.1 与手机浏览器。",
   "androidVersionCode": 2,
   "androidVersionName": "1.1",
   "androidApkUrl": "https://2633310.xyz/downloads/tianzi-latest.apk",

@@ -45,8 +45,8 @@ import {
   VOICE_CLOUD_PROVIDERS
 } from "./voice-capture.js?v=doubao-stream-1";
 
-const APP_WEB_VERSION = "2027.01.01.15";
-const APP_WEB_UPDATED_AT = "2027-01-01 14:38";
+const APP_WEB_VERSION = "2027.01.01.16";
+const APP_WEB_UPDATED_AT = "2027-01-01 17:05";
 const DEFAULT_VIEW_KEY = "tianzi.default-view.v1";
 const NAV_ORDER_KEY = "tianzi.nav-order.v1";
 const MOBILE_BOTTOM_NAV_KEY = "tianzi.mobile-bottom-nav.v2";
