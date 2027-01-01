@@ -54,7 +54,7 @@ Triggered in a main-repo `main` conversation (in Mode A separate windows, instru
   - Every preview sandbox MUST include 4 built-in parts:
     1. **Scheme switcher**: quick left/right or tab switching across complete preset schemes;
     2. **Mix-and-match toggles (`自由混搭开关`)**: independent switches across 4–5 key elements/dimensions so the user can freely derive 10+ hybrid combinations live;
-    3. **One-click test scenarios (`一键直达测试场景`)**: preset buttons that immediately load key/edge states (empty, short, long/overflow, active/locked/error, mobile `390×844`, etc.);
+    3. **One-click test scenarios & auto-demos (`一键直达测试场景与自动演示`)**: preset buttons that either load key/edge states (empty, short, long/overflow, active/locked/error, mobile `390×844`) OR directly auto-play replayable interactive flows & animations (e.g. auto-scrolling up/down, simulated tap to open/close a sheet/popup, swipe/transition/motion demos);
     4. **Unobtrusive corner comparison**: a compact/collapsible comparison card in a non-core corner (e.g. bottom-right) summarizing each scheme's trade-offs without blocking the interactive canvas.
   - Wait for the user to pick a scheme or mix-and-match combo before coding into real app files.
 - **Stage 2 — Rapid coding & debugging**:
