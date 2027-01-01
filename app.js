@@ -18,7 +18,7 @@ import {
   migrateKnowledgeEntries,
   openCreateKnowledgeBaseModal,
   getKnowledgeRootId
-} from "./knowledge.js?v=plain-clean-1";
+} from "./knowledge.js?v=kb-read-switch-1";
 import {
   previewMode, PREVIEW_MODES, setPreviewMode,
   extractPastedLinkData,
@@ -45,8 +45,8 @@ import {
   VOICE_CLOUD_PROVIDERS
 } from "./voice-capture.js?v=doubao-stream-1";
 
-const APP_WEB_VERSION = "2027.01.01.14";
-const APP_WEB_UPDATED_AT = "2027-01-01 14:30";
+const APP_WEB_VERSION = "2027.01.01.15";
+const APP_WEB_UPDATED_AT = "2027-01-01 14:38";
 const DEFAULT_VIEW_KEY = "tianzi.default-view.v1";
 const NAV_ORDER_KEY = "tianzi.nav-order.v1";
 const MOBILE_BOTTOM_NAV_KEY = "tianzi.mobile-bottom-nav.v2";

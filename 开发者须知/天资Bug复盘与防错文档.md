@@ -69,6 +69,7 @@
 | 34 | 知识库多列卡片行（如 3 行 × 2 列共 6 张账号卡）点击第 1 行第 1 张卡时多行同列卡片一并被蓝框选中，且修改标题/账号/简介时文字莫名消失或跳到其他行卡片上 | **`cloneBlockDeep()` 深度刷新 `cardRow.columns[]` / `webLink` / `navItems` 的 UUID、`duplicateKnowledgePage()` 改走 `cloneBlockDeep()`；`ensureKnowledgeBlocks()` 与 `migrateKnowledgeEntries()` 内置无损幂等 `dedupeKnowledgeBlocksIds()` 自动修复存量重复 ID（保留全部已有文字与旧字段）；`findCardLocation(cardId, sourceEl)` 优先按 `[data-kb-card-row]` + `[data-kb-card-col]` DOM 位置精确定位，`selectCardInDom()` 优先单选目标 DOM 节点** |
 | 35 | 小记转知识库后生成的文档在大厅“消失”找不到，且在「最近访问」中被误显示为所属知识库等于自身标题；在待归档聚焦态下打开回收站过滤为空 | **`getRootKbId()` 原先未校验祖先终点是否满足 `isKnowledgeBaseEntry(cur)`，导致 `parentId: ""` 的孤儿文档返回自身 ID；修复为仅命中真实知识库容器才返回其 ID、否则返回 `null`；新增虚拟聚焦态 `KB_UNFILED_ID = "__unfiled__"` 与大厅按需「待归档」收件卡片（支持直接阅读/编辑与一键归档到知识库），并修正 `openKnowledgeTrash()` 与 `⌘K` 对 `__unfiled__` 作用域的处理** |
 | 36 | 知识库含账号卡的页面在任意普通段落按 `Ctrl+X` 剪切均被整页误拦截、卡片「编辑内容」弹窗残留旧禁用提示且无密码框、以及账号卡从加密切换回明文时存在历史 `passwordBox` 密文数据丢失风险 | **将 `cut` 与 `Ctrl+X` 兜底守卫精确收缩至「选区/块实际含未迁移 `passwordBox`」并放行 `[data-kb-card-editable]` 内部原生剪切；在卡片行内与编辑弹窗恢复明文密码编辑（未迁移加密卡显示引导提示且保护 `passwordBox` 不被覆盖）；保留一次性批量无损解密迁移（先验目标卡→全量解密→复核活文档与密文引用→原子写回并立即落盘同步，错口令或异口令卡保持原密文毫发无损）** |
+| 37 | 移动端（`380px–700px` 主流手机屏宽如 `390px`/`412px`）打开知识库页面后点击右上角 `[⋯]` 更多图标，菜单内未显示「阅读模式」开关；`≤379px` 窄屏手机则隐藏顶栏 `[📖]` 且菜单内仅以弱灰文字「开/关」展示 | **在打开 `.kb-page-menu` 时独立同步 `.is-mobile-pane` 类（与 `.is-compact-pane` 解耦），确保全移动端视口在 `[⋯]` 菜单顶部常驻统一的「阅读模式」`role="switch"` 滑动开关（切换先关闭浮层再重绘并弹 Toast）；同时在 `@media(max-width:700px)` 放行 `.kb-tab-act-read` 保持顶栏 `[📖]` 可见** |
 
 ### 2. 根本原因分析与防错规范
 
@@ -236,6 +237,12 @@
 - **预防与修复规范**：
   1. **选区级精准守卫**：`cut` 与 `Ctrl+X` 兜底首先豁免 `[data-kb-card-editable]` 内部编辑，并仅通过 `getSelectionBlockSpan()` / `getBlockSubtreeRange()` 拦截实际包含未迁移 `passwordBox` 的选区或块；明文账号卡放行正常复制、剪切与跨页移动。
   2. **存量密文先无损迁移、确认云端同步后再清理**：切回直接明文模式时，先保留一次性批量无损解密迁移版本（`v2027.01.01.12`），等全部活跃历史加密卡完成解密并确认云端「已同步」且回收站无待恢复密文后，再于 `v2027.01.01.13` 彻底移除 `account-secrets.js`、`#account-secret-modal` 与迁移兼容分支，避免贸然删代码导致历史密文永久不可读。
+
+#### （20）移动端知识库页面右上角菜单按 `<380px` 分屏阈值漏显阅读模式开关（问题 37）
+- **现象与原因**：`.kb-page-menu` 中的「阅读模式」项原先与桌面窄分屏折叠逻辑绑定（`.kb-menu-item-compact-only` 仅在 `paneEl.getBoundingClientRect().width < 380` 挂载 `.is-compact-pane` 时显示），而绝大多数现代手机视口宽度为 `390px–430px`（`≥ 380px`），导致移动端用户打开知识库页面点击右上角 `[⋯]` 图标时完全看不到阅读模式开关；同时 `< 380px` 窄屏手机又因 `@container kbpane (max-width: 379.98px)` 隐藏了顶栏 `[📖]`，且菜单内仅用小号灰字「开/关」不够直观。
+- **预防与修复规范**：
+  1. **桌面分屏紧凑阈值与移动端菜单状态解耦**：`OverlayStore.openPopover` 打开 `.kb-page-menu` 时除同步 `.is-compact-pane`（`< 380px`）外，单独同步 `.is-mobile-pane`（`isKbMobileViewport()`，`≤ 700px`），确保 Portal 化的顶层菜单不依赖祖先容器查询即可在所有手机宽度下稳定显露顶置「阅读模式」滑动开关（`role="switch"` + `#3d5a4b` `38×22px` 轨道与 `16×16px` 滑块）与底部分割线。
+  2. **移动端顶栏同步保留快捷入口**：在 `@media(max-width:700px)` 中用 `.kb-tabbar-actions .kb-tab-act-secondary.kb-tab-act-read { display: grid }` 保持 `[📖]` 按钮在 `< 380px` 手机亦可见，点击菜单开关或顶栏按钮均先调用 `OverlayStore.closePopoverIf` 关闭浮层，再切换 `kbState.readMode` 重绘并弹 Toast 反馈。
 
 ---
 

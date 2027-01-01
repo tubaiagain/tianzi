@@ -1,7 +1,7 @@
 {
-  "webVersion": "2027.01.01.14",
-  "webUpdatedAt": "2027-01-01 14:30",
-  "webNotes": "彻底加固顶栏全局搜索框防浏览器密码自动填充串位：独立隔离 <form role=\"search\">、默认 readonly 交互即刻解锁、监听 :autofill 动画与 pageshow 清理，并新增散落密码框回归检测，避免刷新网页后邮箱误填入搜索栏。",
+  "webVersion": "2027.01.01.15",
+  "webUpdatedAt": "2027-01-01 14:38",
+  "webNotes": "移动端打开知识库页面时，右上角「⋯」更多菜单顶部常驻「阅读模式」滑动开关（与小记/待办开关视觉规范统一，切换即弹出提示），并在窄屏手机下同时保留顶栏阅读模式按钮，全移动端视口均可便捷切换阅读与编辑模式。",
   "androidVersionCode": 2,
   "androidVersionName": "1.1",
   "androidApkUrl": "https://2633310.xyz/downloads/tianzi-latest.apk",

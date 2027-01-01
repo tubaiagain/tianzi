@@ -549,5 +549,110 @@ try {
     return document.activeElement === el && !el.readOnly;
   }), true);
   console.log("PASS global search form isolation, stray-password ban & autofill guard");
+
+  // 移动端知识库页面右上角菜单与阅读模式开关验证（含 390px 标准机、360px 窄屏机、桌面宽屏与浮层互斥）
+  await page.setViewportSize({width:390,height:844});
+  await page.evaluate(() => { check.setView("knowledge"); check.openKnowledgePage("a"); });
+  const kb390Init = await page.evaluate(() => ({
+    readMode: document.querySelector(".kb-editor-shell")?.classList.contains("is-read-mode"),
+    readBtnVisible: getComputedStyle(document.querySelector(".kb-tabbar-actions [data-kb-toggle-read-mode]")).display !== "none",
+    readBtnPressed: document.querySelector(".kb-tabbar-actions [data-kb-toggle-read-mode]")?.getAttribute("aria-pressed"),
+    editableAttr: document.querySelector('[data-kb-editable="toggle-a"]')?.getAttribute("contenteditable")
+  }));
+  assert.deepEqual(kb390Init, { readMode: true, readBtnVisible: true, readBtnPressed: "true", editableAttr: "false" });
+  await page.click("[data-kb-page-menu-toggle]");
+  const kb390MenuOpen = await page.evaluate(() => {
+    const menu = document.querySelector("#overlay-popover-root .kb-page-menu");
+    const sw = menu?.querySelector(".kb-menu-item-read-mode");
+    const track = sw?.querySelector(".kb-menu-switch-track");
+    const divider = menu?.querySelector(".kb-menu-divider-read-mode");
+    const fav = menu?.querySelector("[data-kb-toggle-fav]");
+    return {
+      inPortal: Boolean(menu && !menu.hidden),
+      isMobilePane: Boolean(menu?.classList.contains("is-mobile-pane")),
+      isCompactPane: Boolean(menu?.classList.contains("is-compact-pane")),
+      switchVisible: Boolean(sw && getComputedStyle(sw).display !== "none"),
+      switchRole: sw?.getAttribute("role"),
+      switchChecked: sw?.getAttribute("aria-checked"),
+      trackOn: Boolean(track?.classList.contains("is-on")),
+      dividerVisible: Boolean(divider && getComputedStyle(divider).display !== "none"),
+      favVisible: Boolean(fav && getComputedStyle(fav).display !== "none"),
+      zIndex: menu ? getComputedStyle(menu).zIndex : ""
+    };
+  });
+  assert.deepEqual(kb390MenuOpen, {
+    inPortal: true,
+    isMobilePane: true,
+    isCompactPane: false,
+    switchVisible: true,
+    switchRole: "switch",
+    switchChecked: "true",
+    trackOn: true,
+    dividerVisible: true,
+    favVisible: false,
+    zIndex: "200"
+  });
+  // 再次点击右上角 ⋯ 按钮应干净关闭，不发生闪回重开
+  await page.click("[data-kb-page-menu-toggle]");
+  assert.equal(await page.evaluate(() => check.OverlayStore.getOverlayState().activePopoverId), null);
+  // 重新打开并点击阅读模式开关，应关闭菜单、切换为编辑模式
+  await page.click("[data-kb-page-menu-toggle]");
+  await page.click("#overlay-popover-root .kb-page-menu .kb-menu-item-read-mode");
+  const kb390AfterOff = await page.evaluate(() => ({
+    activePopoverId: check.OverlayStore.getOverlayState().activePopoverId,
+    readMode: document.querySelector(".kb-editor-shell")?.classList.contains("is-read-mode"),
+    readBtnPressed: document.querySelector(".kb-tabbar-actions [data-kb-toggle-read-mode]")?.getAttribute("aria-pressed"),
+    editableAttr: document.querySelector('[data-kb-editable="toggle-a"]')?.getAttribute("contenteditable")
+  }));
+  assert.deepEqual(kb390AfterOff, { activePopoverId: null, readMode: false, readBtnPressed: "false", editableAttr: "true" });
+  // 再次打开 ⋯，开关应显示关，点击后重新开启阅读模式
+  await page.click("[data-kb-page-menu-toggle]");
+  assert.equal(await page.getAttribute("#overlay-popover-root .kb-page-menu .kb-menu-item-read-mode", "aria-checked"), "false");
+  await page.click("#overlay-popover-root .kb-page-menu .kb-menu-item-read-mode");
+  assert.equal(await page.evaluate(() => document.querySelector(".kb-editor-shell")?.classList.contains("is-read-mode")), true);
+  // 打开 L3 命令面板弹窗时，已打开的 ⋯ 菜单应自动重置为 null
+  await page.click("[data-kb-page-menu-toggle]");
+  assert.ok(await page.evaluate(() => Boolean(check.OverlayStore.getOverlayState().activePopoverId)));
+  await page.click("[data-kb-tabbar-search]");
+  assert.equal(await page.evaluate(() => check.OverlayStore.getOverlayState().activePopoverId), null);
+  await page.keyboard.press("Escape");
+
+  // 360px 窄屏移动端：顶栏仍保留阅读模式按钮，且 ⋯ 菜单同时显示阅读模式开关与收藏页面
+  await page.setViewportSize({width:360,height:800});
+  await page.evaluate(() => check.openKnowledgePage("a"));
+  assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector(".kb-tabbar-actions [data-kb-toggle-read-mode]")).display !== "none"), true);
+  await page.click("[data-kb-page-menu-toggle]");
+  const kb360Menu = await page.evaluate(() => {
+    const menu = document.querySelector("#overlay-popover-root .kb-page-menu");
+    const sw = menu?.querySelector(".kb-menu-item-read-mode");
+    const fav = menu?.querySelector("[data-kb-toggle-fav]");
+    return {
+      isMobilePane: Boolean(menu?.classList.contains("is-mobile-pane")),
+      isCompactPane: Boolean(menu?.classList.contains("is-compact-pane")),
+      switchVisible: Boolean(sw && getComputedStyle(sw).display !== "none"),
+      switchChecked: sw?.getAttribute("aria-checked"),
+      favVisible: Boolean(fav && getComputedStyle(fav).display !== "none")
+    };
+  });
+  assert.deepEqual(kb360Menu, { isMobilePane: true, isCompactPane: true, switchVisible: true, switchChecked: "true", favVisible: true });
+  await page.keyboard.press("Escape");
+  assert.equal(await page.evaluate(() => check.OverlayStore.getOverlayState().activePopoverId), null);
+
+  // 桌面宽屏（1360px）：保持原行为，⋯ 菜单内隐藏紧凑项，顶栏直接展示阅读模式图标
+  await page.setViewportSize({width:1360,height:850});
+  await page.evaluate(() => check.openKnowledgePage("a"));
+  await page.click("[data-kb-page-menu-toggle]");
+  const kbDesktopMenu = await page.evaluate(() => {
+    const menu = document.querySelector("#overlay-popover-root .kb-page-menu");
+    const sw = menu?.querySelector(".kb-menu-item-read-mode");
+    return {
+      isMobilePane: Boolean(menu?.classList.contains("is-mobile-pane")),
+      isCompactPane: Boolean(menu?.classList.contains("is-compact-pane")),
+      switchVisible: Boolean(sw && getComputedStyle(sw).display !== "none")
+    };
+  });
+  assert.deepEqual(kbDesktopMenu, { isMobilePane: false, isCompactPane: false, switchVisible: false });
+  await page.keyboard.press("Escape");
+  console.log("PASS mobile KB top-right reading mode switch (390px/360px/desktop & overlay exclusion)");
   assert.deepEqual(errors, []);
 } finally { await browser.close(); }

@@ -3485,15 +3485,15 @@ function renderSplitNode(node, totalPanes, isBottomRight = true, isFirstPane = t
       </div>
       <div class="kb-tabbar-actions">
         <button type="button" class="kb-tab-act" data-kb-tabbar-search="${esc(node.id)}" data-kb-pane-id="${esc(node.id)}" data-kb-doc-id="${esc(page.id)}" title="搜文档入本屏" aria-label="搜文档入本屏">${KB_TAB_SEARCH_SVG}</button>
-        <button type="button" class="kb-tab-act kb-tab-act-secondary${isReadMode ? " active" : ""}" data-kb-toggle-read-mode data-kb-pane-id="${esc(node.id)}" data-kb-doc-id="${esc(page.id)}" aria-pressed="${isReadMode ? "true" : "false"}" title="${isReadMode ? "退出阅读模式" : "阅读模式"}" aria-label="阅读模式">${KB_TAB_READ_SVG}</button>
+        <button type="button" class="kb-tab-act kb-tab-act-secondary kb-tab-act-read${isReadMode ? " active" : ""}" data-kb-toggle-read-mode data-kb-pane-id="${esc(node.id)}" data-kb-doc-id="${esc(page.id)}" aria-pressed="${isReadMode ? "true" : "false"}" title="${isReadMode ? "退出阅读模式" : "阅读模式"}" aria-label="阅读模式">${KB_TAB_READ_SVG}</button>
         <button type="button" class="kb-tab-act kb-tab-act-secondary${isStarred ? " is-starred" : ""}" data-kb-toggle-fav="${esc(page.id)}" data-kb-pane-id="${esc(node.id)}" data-kb-doc-id="${esc(page.id)}" title="${isStarred ? "取消收藏" : "收藏"}" aria-label="收藏">${isStarred ? KB_TAB_STAR_FILLED_SVG : KB_TAB_STAR_SVG}</button>
         <button type="button" class="kb-tab-act" data-kb-split-pane="${esc(node.id)}" data-kb-pane-id="${esc(node.id)}" data-kb-doc-id="${esc(page.id)}" data-dir="horizontal" title="分屏" aria-label="分屏">${KB_TAB_SPLIT_SVG}</button>
         <div class="kb-page-menu-wrap">
           <button type="button" class="kb-tab-act" data-kb-page-menu-toggle data-kb-pane-id="${esc(node.id)}" data-kb-doc-id="${esc(page.id)}" aria-expanded="false" title="更多" aria-label="更多">${KB_MORE_SVG}</button>
           <div class="kb-popover-menu kb-page-menu" hidden>
-            <button type="button" class="kb-menu-item kb-menu-item-compact-only${isReadMode ? " active" : ""}" data-kb-toggle-read-mode data-kb-pane-id="${esc(node.id)}" data-kb-doc-id="${esc(page.id)}"><span>阅读模式</span><small>${isReadMode ? "开" : "关"}</small></button>
+            <button type="button" role="switch" aria-checked="${isReadMode ? "true" : "false"}" class="kb-menu-item kb-menu-switch-item kb-menu-item-read-mode kb-menu-item-compact-only${isReadMode ? " is-checked" : ""}" data-kb-toggle-read-mode data-kb-pane-id="${esc(node.id)}" data-kb-doc-id="${esc(page.id)}"><span class="kb-menu-switch-label">阅读模式</span><span class="kb-menu-switch-track${isReadMode ? " is-on" : ""}" aria-hidden="true"><span class="kb-menu-switch-thumb"></span></span></button>
             <button type="button" class="kb-menu-item kb-menu-item-compact-only${isStarred ? " active" : ""}" data-kb-toggle-fav="${esc(page.id)}" data-kb-pane-id="${esc(node.id)}" data-kb-doc-id="${esc(page.id)}"><span>${isStarred ? "取消收藏" : "收藏页面"}</span><small>${isStarred ? "已收藏" : "未收藏"}</small></button>
-            <div class="kb-menu-divider kb-menu-item-compact-only"></div>
+            <div class="kb-menu-divider kb-menu-item-compact-only kb-menu-divider-read-mode"></div>
             <div class="kb-menu-label">字体风格</div>
             <div class="kb-font-switch">
               ${[["sans", "默认"], ["serif", "衬线"], ["mono", "等宽"]].map(([key, label]) => `<button type="button" class="${(page.data?.font || "sans") === key ? "active" : ""}" data-kb-set-font="${key}">${label}</button>`).join("")}
@@ -7408,6 +7408,7 @@ export function bindKnowledgeWorkspace() {
       if (targetPaneId && kbState.activePaneId !== targetPaneId) setActivePane(targetPaneId);
       kbState.readMode = !kbState.readMode;
       kbCtx.render();
+      kbCtx.showToast?.(kbState.readMode ? "已开启阅读模式" : "已关闭阅读模式");
     }));
     const scrollerEl = paneEl.querySelector(".kb-canvas-scroll");
     if (kbState.readMode && scrollerEl) {
@@ -7505,6 +7506,7 @@ export function bindKnowledgeWorkspace() {
       if (!pageMenuEl) return;
       OverlayStore.togglePopover(`kb-page-menu:${paneId}`, () => {
         pageMenuEl.classList.toggle("is-compact-pane", paneEl.getBoundingClientRect().width < 380);
+        pageMenuEl.classList.toggle("is-mobile-pane", isKbMobileViewport());
         OverlayStore.openPopover({
           id: `kb-page-menu:${paneId}`,
           type: "kb-page-menu",
