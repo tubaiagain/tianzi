@@ -2582,6 +2582,9 @@ function openTodoDialog(action = "task", id = "", options = {}) {
   else renderTodoDesktopFields(fields);
 
   showModal("todo-modal");
+  if (isMobileTodo) {
+    refreshMobileSheetImeMetrics("todo-modal");
+  }
   if (voiceDate?.label) {
     showToast(`已自动识别时间：${voiceDate.label}`);
   }
@@ -5598,18 +5601,77 @@ const MOBILE_SHEET_IME_CONFIG = {
   }
 };
 
+const MOBILE_IME_METRICS_KEY = "tianzi.mobile-ime-metrics.v1";
+
+function readStoredMobileImeMetrics() {
+  try {
+    const raw = localStorage.getItem(MOBILE_IME_METRICS_KEY);
+    if (!raw) return null;
+    const data = JSON.parse(raw);
+    if (!data || typeof data !== "object") return null;
+    const vw = Number(data.vw) || 0;
+    if (vw > 0 && Math.abs(vw - window.innerWidth) > 28) return null;
+    const maxReasonable = Math.max(220, Math.round(window.innerHeight * 0.68));
+    const height = Number(data.height);
+    const sysBottom = Number(data.sysBottom);
+    const wakeDelayMs = Number(data.wakeDelayMs);
+    const browserMode = data.browserMode === "visual" || data.browserMode === "layout" ? data.browserMode : "";
+    return {
+      height: Number.isFinite(height) && height >= 120 && height <= maxReasonable ? height : 0,
+      sysBottom: Number.isFinite(sysBottom) && sysBottom >= 0 && sysBottom <= 96 ? sysBottom : 0,
+      wakeDelayMs: Number.isFinite(wakeDelayMs) && wakeDelayMs >= 25 && wakeDelayMs <= 180 ? wakeDelayMs : 72,
+      browserMode
+    };
+  } catch {
+    return null;
+  }
+}
+
+function persistStoredMobileImeMetrics(patch = {}) {
+  try {
+    const prev = readStoredMobileImeMetrics() || {};
+    const next = {
+      vw: window.innerWidth,
+      height: patch.height !== undefined ? Math.round(patch.height) : (prev.height || 0),
+      sysBottom: patch.sysBottom !== undefined ? Math.round(patch.sysBottom) : (prev.sysBottom || 0),
+      wakeDelayMs: patch.wakeDelayMs !== undefined ? Math.round(patch.wakeDelayMs) : (prev.wakeDelayMs || 72),
+      browserMode: patch.browserMode !== undefined ? patch.browserMode : (prev.browserMode || "")
+    };
+    localStorage.setItem(MOBILE_IME_METRICS_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
+const storedMobileImeMetrics = readStoredMobileImeMetrics();
+
 const mobileImeState = {
   nativeBridge: false,
   legacyAndroidResize: false,
   animating: false,
   opening: false,
+  animStartPerfMs: 0,
+  animDurationMs: 250,
   currentPx: 0,
   currentImeBottomCss: 0,
-  sysBottomCss: 0,
+  sysBottomCss: storedMobileImeMetrics?.sysBottom || 0,
   targetPx: 0,
   targetImeBottomCss: 0,
   settledPx: 0,
-  lastKnownOpenPx: 0,
+  lastKnownOpenPx: storedMobileImeMetrics?.height || 0,
+  lastKnownSysBottomCss: storedMobileImeMetrics?.sysBottom || 0,
+  wakeDelayMs: storedMobileImeMetrics?.wakeDelayMs || 72,
+  browserImeMode: storedMobileImeMetrics?.browserMode || "",
+  baseInnerHeight: window.innerHeight,
+  baseInnerWidth: window.innerWidth,
+  hasProgressSample: false,
+  samplePerfMs: 0,
+  latestRawImeCss: 0,
+  latestFrac: 0,
+  prevSampleImeCss: 0,
+  prevSamplePerfMs: 0,
+  emaVel: 0,
+  rafId: 0,
   activeSheet: null,
   bgUnlockTimer: 0,
   lastCssInset: "",
@@ -5617,6 +5679,11 @@ const mobileImeState = {
   lastCssSettled: "",
   lastCssAvailH: ""
 };
+
+function evalAndroidImeCurve(u) {
+  const t = Math.max(0, Math.min(1, u));
+  return 1 - Math.pow(1 - t, 3.2);
+}
 
 function nativeImePxToCssPx(px, wvHeightPx) {
   const num = Number(px);
@@ -5694,6 +5761,13 @@ function scheduleUnlockMobileSheetBackground(delayMs = 230) {
   }, delayMs);
 }
 
+function stopMobileImeRaf() {
+  if (mobileImeState.rafId) {
+    cancelAnimationFrame(mobileImeState.rafId);
+    mobileImeState.rafId = 0;
+  }
+}
+
 function clearMobileSheetTimers(sheet) {
   if (!sheet) return;
   if (sheet.openFallbackTimer) {
@@ -5710,25 +5784,219 @@ function clearMobileSheetTimers(sheet) {
   }
 }
 
-function applyMobileSheetTransform(sheet, yPx, opacity = null) {
+function applyMobileSheetTransform(sheet, yPx) {
   if (!sheet?.panel) return;
   sheet.lastY = yPx;
   sheet.panel.style.transform = `translate3d(0, ${yPx.toFixed(2)}px, 0)`;
-  if (opacity !== null) {
-    sheet.panel.style.opacity = String(Math.max(0, Math.min(1, opacity)).toFixed(3));
+}
+
+function finishMobileSheetOpenHandoff(sheet, targetInsetPx) {
+  if (!sheet) return;
+  clearMobileSheetTimers(sheet);
+  const inset = Math.max(0, Number(targetInsetPx) || 0);
+  sheet.phase = "open";
+  sheet.lastY = -inset;
+  setMobileImeCssVars({ inset, settled: mobileImeState.settledPx });
+  sheet.el.classList.add("is-ime-driven");
+  sheet.panel.style.transform = "";
+  sheet.panel.style.opacity = "";
+  sheet.releaseDrivenRaf = requestAnimationFrame(() => {
+    sheet.releaseDrivenRaf = 0;
+    if (mobileImeState.activeSheet === sheet && sheet.phase === "open" && !mobileImeState.animating) {
+      sheet.el.classList.remove("is-ime-driven");
+    }
+  });
+  if (sheet.id === "entry-modal") scrollOpenExistingNoteEditorToEnd();
+  OverlayStore.repositionActivePopover();
+}
+
+function estimateNativeImeCssAt(now, opening) {
+  const leadBaseMs = opening ? 16 : 14;
+  if (mobileImeState.hasProgressSample) {
+    const ageMs = Math.max(0, Math.min(45, now - mobileImeState.samplePerfMs));
+    const leadDt = ageMs + leadBaseMs;
+    const raw = mobileImeState.latestRawImeCss;
+    if (opening) {
+      const target = Math.max(raw, mobileImeState.targetImeBottomCss);
+      const rem = Math.max(0, target - raw);
+      const v = Math.max(0, mobileImeState.emaVel);
+      const lead = rem > 0.5 && v > 0.01 ? rem * (1 - Math.exp(-(v * leadDt) / rem)) : 0;
+      return Math.min(target, raw + lead);
+    }
+    const rem = Math.max(0, raw);
+    const vDown = Math.max(0, -mobileImeState.emaVel);
+    const drop = rem > 0.5 && vDown > 0.01 ? rem * (1 - Math.exp(-(vDown * leadDt) / rem)) : 0;
+    return Math.max(0, raw - drop);
+  }
+  const dur = Math.max(120, mobileImeState.animDurationMs || (opening ? 250 : 210));
+  const u = Math.max(0, Math.min(0.32, (now - mobileImeState.animStartPerfMs + 12) / dur));
+  const curve = evalAndroidImeCurve(u);
+  if (opening) {
+    return mobileImeState.targetImeBottomCss * curve;
+  }
+  const startIme = Math.max(mobileImeState.currentImeBottomCss, mobileImeState.targetImeBottomCss, 0);
+  return startIme * (1 - curve);
+}
+
+function stepMobileImeRaf(now) {
+  mobileImeState.rafId = 0;
+  const sheet = mobileImeState.activeSheet;
+
+  // Non-sheet views (e.g. Knowledge Base, Settings): coalesce --tz-ime-inset updates to VSYNC
+  if (!sheet || sheet.el.hidden) {
+    if (mobileImeState.nativeBridge && mobileImeState.animating) {
+      const est = estimateNativeImeCssAt(now, mobileImeState.opening);
+      const overlap = Math.max(0, est - mobileImeState.sysBottomCss);
+      mobileImeState.currentImeBottomCss = est;
+      mobileImeState.currentPx = overlap;
+      setMobileImeCssVars({ inset: overlap });
+      mobileImeState.rafId = requestAnimationFrame(stepMobileImeRaf);
+    }
+    return;
+  }
+
+  const frameDt = Math.max(4, Math.min(34, now - (sheet.lastRafMs || now)));
+  sheet.lastRafMs = now;
+  let keepRunning = false;
+
+  if (sheet.phase === "pre-open") {
+    const elapsed = Math.max(0, now - sheet.openStartMs);
+    const sysB = mobileImeState.lastKnownSysBottomCss || mobileImeState.sysBottomCss || 0;
+    const wakeEst = Math.max(35, Math.min(140, mobileImeState.wakeDelayMs || 72));
+    const emergeDur = Math.max(70, Math.min(130, wakeEst + 18));
+    let targetY;
+    if (elapsed <= emergeDur) {
+      const p = elapsed / emergeDur;
+      // Momentum-preserving emergence: arrives at y = sysBottom still moving upward so keyboard takeover has zero pause
+      const eased = 0.55 * p + 0.45 * (1 - (1 - p) * (1 - p));
+      targetY = sheet.sheetHeight - (sheet.sheetHeight - sysB) * eased;
+    } else {
+      const extraP = Math.min(1, (elapsed - emergeDur) / 140);
+      const easedExtra = 1 - (1 - extraP) * (1 - extraP);
+      targetY = sysB * (1 - easedExtra);
+    }
+    const nextY = Math.min(sheet.lastY, targetY);
+    applyMobileSheetTransform(sheet, nextY);
+    if (elapsed > 360 && nextY <= 0.6 && !mobileImeState.animating && mobileImeState.currentPx <= 4) {
+      finishMobileSheetOpenHandoff(sheet, 0);
+      return;
+    }
+    keepRunning = true;
+  } else if (sheet.phase === "opening") {
+    const estIme = estimateNativeImeCssAt(now, true);
+    const overlap = Math.max(0, estIme - mobileImeState.sysBottomCss);
+    mobileImeState.currentImeBottomCss = estIme;
+    mobileImeState.currentPx = overlap;
+
+    const kbY = mobileImeState.sysBottomCss - estIme;
+    const hp = Math.max(0, Math.min(1, (now - sheet.handOffStartMs) / 110));
+    const remOff = sheet.handOffOffset * (1 - hp) * (1 - hp);
+    const targetY = kbY + remOff;
+
+    const alpha = 1 - Math.exp(-frameDt / 12);
+    let nextY = sheet.lastY + (targetY - sheet.lastY) * alpha;
+    // Strictly monotonic upward while opening; never dip or overshoot final keyboard top
+    nextY = Math.min(sheet.lastY, nextY);
+    const ceilingY = -Math.max(mobileImeState.targetPx, overlap);
+    if (nextY < ceilingY) nextY = ceilingY;
+    applyMobileSheetTransform(sheet, nextY);
+    keepRunning = true;
+  } else if (sheet.phase === "settling-open") {
+    const targetInset = Math.max(0, mobileImeState.settledPx);
+    const targetY = -targetInset;
+    const tau = sheet.settleTauMs || 18;
+    const alpha = 1 - Math.exp(-frameDt / tau);
+    let nextY = sheet.lastY + (targetY - sheet.lastY) * alpha;
+    if (sheet.settleMonotonicUp) nextY = Math.min(sheet.lastY, nextY);
+    const maxDur = sheet.settleMaxMs || 90;
+    if (Math.abs(nextY - targetY) <= 0.6 || now - sheet.settleStartMs >= maxDur) {
+      applyMobileSheetTransform(sheet, targetY);
+      finishMobileSheetOpenHandoff(sheet, targetInset);
+      return;
+    }
+    applyMobileSheetTransform(sheet, nextY);
+    keepRunning = true;
+  } else if (sheet.phase === "closing") {
+    const estIme = estimateNativeImeCssAt(now, false);
+    const overlap = Math.max(0, estIme - mobileImeState.sysBottomCss);
+    mobileImeState.currentImeBottomCss = estIme;
+    mobileImeState.currentPx = overlap;
+
+    const denom = Math.max(1, sheet.closeStartImeBottomCss || mobileImeState.targetImeBottomCss || 1);
+    const closeRatio = Math.max(0, Math.min(1, estIme / denom));
+    // Stay docked on keyboard while descending, smoothly tucking behind the descending keyboard into the bottom edge
+    const tuck = (1 - closeRatio) * (1 - closeRatio) * sheet.sheetHeight;
+    const targetY = (mobileImeState.sysBottomCss - estIme) + tuck;
+
+    const alpha = 1 - Math.exp(-frameDt / 12);
+    let nextY = sheet.lastY + (targetY - sheet.lastY) * alpha;
+    nextY = Math.max(sheet.lastY, nextY);
+    const floorY = sheet.sheetHeight + 16;
+    if (nextY > floorY) nextY = floorY;
+    applyMobileSheetTransform(sheet, nextY);
+    keepRunning = true;
+  } else if (sheet.phase === "settling-close") {
+    const targetY = sheet.sheetHeight + 12;
+    const alpha = 1 - Math.exp(-frameDt / 16);
+    const nextY = Math.max(sheet.lastY, sheet.lastY + (targetY - sheet.lastY) * alpha);
+    applyMobileSheetTransform(sheet, nextY);
+    if (nextY >= sheet.sheetHeight + 2 || now - sheet.settleStartMs >= 80) {
+      sheet.closeFinalize?.();
+      return;
+    }
+    keepRunning = true;
+  } else if (sheet.phase === "open-ime-track") {
+    const estIme = estimateNativeImeCssAt(now, mobileImeState.opening);
+    const overlap = Math.max(0, estIme - mobileImeState.sysBottomCss);
+    mobileImeState.currentImeBottomCss = estIme;
+    mobileImeState.currentPx = overlap;
+
+    const targetY = Math.min(0, mobileImeState.sysBottomCss - estIme);
+    const alpha = 1 - Math.exp(-frameDt / 12);
+    const nextY = sheet.lastY + (targetY - sheet.lastY) * alpha;
+    applyMobileSheetTransform(sheet, Math.min(0, nextY));
+    keepRunning = mobileImeState.animating;
+  } else if (sheet.phase === "browser-pre-open" || sheet.phase === "browser-open") {
+    const targetY = -Math.max(0, sheet.browserTargetInset || 0);
+    const dur = Math.max(90, sheet.browserDur || 250);
+    const elapsed = Math.max(0, now - (sheet.browserStartMs || sheet.openStartMs));
+    const p = Math.min(1, elapsed / dur);
+    const nextY = sheet.browserStartY + (targetY - sheet.browserStartY) * evalAndroidImeCurve(p);
+    applyMobileSheetTransform(sheet, nextY);
+    if (p >= 1 || Math.abs(nextY - targetY) <= 0.5) {
+      applyMobileSheetTransform(sheet, targetY);
+      if (sheet.phase === "browser-pre-open" && !sheet.browserConfirmed) {
+        // Hold smoothly at predicted docked position until visualViewport confirms or watchdog settles back to 0
+        return;
+      }
+      finishMobileSheetOpenHandoff(sheet, sheet.browserTargetInset || 0);
+      return;
+    }
+    keepRunning = true;
+  }
+
+  if (keepRunning) {
+    mobileImeState.rafId = requestAnimationFrame(stepMobileImeRaf);
+  }
+}
+
+function ensureMobileImeRaf() {
+  if (!mobileImeState.rafId) {
+    mobileImeState.rafId = requestAnimationFrame(stepMobileImeRaf);
   }
 }
 
 function cleanupMobileSheetImeState(sheet) {
   if (!sheet) return;
   clearMobileSheetTimers(sheet);
-  sheet.el.classList.remove("is-ime-pending", "is-ime-driven");
+  if (mobileImeState.activeSheet === sheet) {
+    stopMobileImeRaf();
+    mobileImeState.activeSheet = null;
+  }
+  sheet.el.classList.remove("is-ime-driven");
   sheet.panel.style.transform = "";
   sheet.panel.style.opacity = "";
   sheet.closeFinalize = null;
-  if (mobileImeState.activeSheet === sheet) {
-    mobileImeState.activeSheet = null;
-  }
   lockMobileSheetBackground(false);
 }
 
@@ -5736,7 +6004,15 @@ function refreshMobileSheetImeMetrics(id) {
   const sheet = mobileImeState.activeSheet;
   if (!sheet || sheet.id !== id || !sheet.panel) return;
   const h = sheet.panel.offsetHeight;
-  if (h > 40) sheet.sheetHeight = h;
+  if (h > 40) {
+    sheet.sheetHeight = h;
+    const isInitialFrame = performance.now() - sheet.openStartMs < 18;
+    if (isInitialFrame && (sheet.phase === "pre-open" || sheet.phase === "browser-pre-open" || sheet.phase === "browser-open")) {
+      sheet.lastY = h;
+      sheet.browserStartY = h;
+      applyMobileSheetTransform(sheet, h);
+    }
+  }
 }
 
 function prepareMobileSheetImeOpen(id) {
@@ -5749,23 +6025,44 @@ function prepareMobileSheetImeOpen(id) {
   if (mobileImeState.activeSheet) {
     const prev = mobileImeState.activeSheet;
     clearMobileSheetTimers(prev);
-    prev.el.classList.remove("is-ime-pending", "is-ime-driven");
+    prev.el.classList.remove("is-ime-driven");
     prev.panel.style.transform = "";
     prev.panel.style.opacity = "";
     prev.closeFinalize = null;
   }
+  stopMobileImeRaf();
 
   lockMobileSheetBackground(true);
-  el.classList.remove("is-ime-pending", "is-ime-driven");
+  el.classList.remove("is-ime-driven");
   panel.style.transform = "";
   panel.style.opacity = "";
 
+  // Pre-seed max-height before modal unhides so no layout/max-height reflow occurs when keyboard starts
+  if (mobileImeState.lastKnownOpenPx > 40 && (mobileImeState.nativeBridge || mobileImeState.browserImeMode === "visual")) {
+    setMobileImeCssVars({ maxInset: mobileImeState.lastKnownOpenPx });
+  }
+
+  const now = performance.now();
+  const prefersReduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const sheet = {
     id,
     el,
     panel,
     phase: "open",
     sheetHeight: 220,
+    openStartMs: now,
+    lastRafMs: now,
+    handOffOffset: 0,
+    handOffStartMs: 0,
+    settleStartMs: 0,
+    settleTauMs: 18,
+    settleMaxMs: 90,
+    settleMonotonicUp: false,
+    browserStartY: 220,
+    browserStartMs: now,
+    browserTargetInset: 0,
+    browserDur: 240,
+    browserConfirmed: false,
     closeStartPx: 0,
     closeStartImeBottomCss: 0,
     lastY: 0,
@@ -5776,48 +6073,107 @@ function prepareMobileSheetImeOpen(id) {
   };
   mobileImeState.activeSheet = sheet;
 
+  if (prefersReduced) {
+    sheet.phase = "open";
+    sheet.lastY = -mobileImeState.currentPx;
+    return true;
+  }
+
   if (mobileImeState.nativeBridge) {
     if (mobileImeState.currentPx <= 4 && !mobileImeState.animating) {
-      // Hold invisible until Android WindowInsetsAnimationCompat.onStart fires, then move 1:1 with IME
-      sheet.phase = "opening-pending";
-      el.classList.add("is-ime-pending");
-      sheet.openFallbackTimer = window.setTimeout(() => {
-        sheet.openFallbackTimer = 0;
-        if (mobileImeState.activeSheet === sheet && sheet.phase === "opening-pending") {
-          sheet.phase = "open";
-          sheet.el.classList.remove("is-ime-pending");
-        }
-      }, 320);
+      // Start solid emergence from bottom immediately on tap (zero opacity flash, warm GPU layer before IME starts)
+      sheet.phase = "pre-open";
+      el.classList.add("is-ime-driven");
+      applyMobileSheetTransform(sheet, sheet.sheetHeight);
+      ensureMobileImeRaf();
+    } else if (mobileImeState.animating && mobileImeState.opening) {
+      sheet.phase = "opening";
+      sheet.handOffOffset = Math.max(0, sheet.sheetHeight - (mobileImeState.sysBottomCss - mobileImeState.currentImeBottomCss));
+      sheet.handOffStartMs = now;
+      el.classList.add("is-ime-driven");
+      applyMobileSheetTransform(sheet, sheet.sheetHeight);
+      ensureMobileImeRaf();
     } else {
       sheet.phase = "open";
+      sheet.lastY = -mobileImeState.currentPx;
     }
+    return true;
   }
+
+  // Mobile Web Browser (!nativeBridge): unified rAF glide with predictive visualViewport lock on touch devices
+  if (mobileImeState.currentPx > 4) {
+    sheet.phase = "browser-open";
+    sheet.browserStartY = sheet.sheetHeight;
+    sheet.browserStartMs = now;
+    sheet.browserTargetInset = mobileImeState.currentPx;
+    sheet.browserDur = 240;
+    sheet.browserConfirmed = true;
+    el.classList.add("is-ime-driven");
+    applyMobileSheetTransform(sheet, sheet.sheetHeight);
+    ensureMobileImeRaf();
+    return true;
+  }
+
+  const isCoarseTouch = window.matchMedia("(pointer: coarse)").matches;
+  const canPredictVisualIme = isCoarseTouch
+    && mobileImeState.browserImeMode === "visual"
+    && mobileImeState.lastKnownOpenPx > 60;
+
+  sheet.el.classList.add("is-ime-driven");
+  sheet.browserStartY = sheet.sheetHeight;
+  sheet.browserStartMs = now;
+  applyMobileSheetTransform(sheet, sheet.sheetHeight);
+
+  if (canPredictVisualIme) {
+    sheet.phase = "browser-pre-open";
+    sheet.browserTargetInset = mobileImeState.lastKnownOpenPx;
+    sheet.browserDur = 270;
+    sheet.browserConfirmed = false;
+    sheet.openFallbackTimer = window.setTimeout(() => {
+      sheet.openFallbackTimer = 0;
+      if (mobileImeState.activeSheet !== sheet || sheet.phase !== "browser-pre-open" || sheet.browserConfirmed) return;
+      // Keyboard did not open (e.g. hardware keyboard) — glide gently down to bottom edge
+      sheet.phase = "browser-open";
+      sheet.browserStartY = sheet.lastY;
+      sheet.browserStartMs = performance.now();
+      sheet.browserTargetInset = 0;
+      sheet.browserDur = 190;
+      sheet.browserConfirmed = true;
+      ensureMobileImeRaf();
+    }, 420);
+  } else {
+    sheet.phase = "browser-open";
+    sheet.browserTargetInset = 0;
+    sheet.browserDur = 230;
+    sheet.browserConfirmed = true;
+  }
+  ensureMobileImeRaf();
   return true;
 }
 
 function prepareMobileSheetImeClosing(id) {
   const sheet = mobileImeState.activeSheet;
   if (!mobileImeState.nativeBridge || !sheet || sheet.id !== id) return;
-  if (sheet.phase === "closing" || sheet.phase === "closing-pending") return;
+  if (sheet.phase === "closing" || sheet.phase === "closing-pending" || sheet.phase === "settling-close") return;
   clearMobileSheetTimers(sheet);
-  sheet.el.classList.remove("is-ime-pending");
   if (mobileImeState.currentPx > 4 || mobileImeState.animating) {
-    const wasOpening = sheet.phase === "opening";
+    const wasDriven = sheet.phase === "opening" || sheet.phase === "pre-open" || sheet.phase === "settling-open" || sheet.phase === "open-ime-track";
     sheet.phase = "closing-pending";
     const h = sheet.panel.offsetHeight;
     if (h > 40) sheet.sheetHeight = h;
     sheet.closeStartPx = Math.max(mobileImeState.currentPx, mobileImeState.targetPx, 1);
     sheet.closeStartImeBottomCss = Math.max(mobileImeState.currentImeBottomCss, mobileImeState.targetImeBottomCss, 1);
     sheet.el.classList.add("is-ime-driven");
-    applyMobileSheetTransform(sheet, wasOpening ? sheet.lastY : -mobileImeState.currentPx, 1);
+    applyMobileSheetTransform(sheet, wasDriven ? sheet.lastY : -mobileImeState.currentPx);
   }
 }
 
 function cancelMobileSheetImeClosing(id) {
   const sheet = mobileImeState.activeSheet;
   if (!sheet || sheet.id !== id) return;
-  if (sheet.phase !== "closing-pending" && sheet.phase !== "closing") return;
+  if (sheet.phase !== "closing-pending" && sheet.phase !== "closing" && sheet.phase !== "settling-close") return;
   clearMobileSheetTimers(sheet);
+  stopMobileImeRaf();
   sheet.phase = "open";
   sheet.closeFinalize = null;
   sheet.el.classList.remove("is-ime-driven");
@@ -5831,6 +6187,7 @@ function handleMobileSheetCustomExit(id, el, finalize) {
   const imeActiveForClose = mobileImeState.nativeBridge && isThisSheet && (
     sheet.phase === "closing"
     || sheet.phase === "closing-pending"
+    || sheet.phase === "settling-close"
     || mobileImeState.currentPx > 4
     || mobileImeState.animating
   );
@@ -5838,7 +6195,8 @@ function handleMobileSheetCustomExit(id, el, finalize) {
   if (!imeActiveForClose) {
     if (isThisSheet) {
       clearMobileSheetTimers(sheet);
-      sheet.el.classList.remove("is-ime-pending", "is-ime-driven");
+      stopMobileImeRaf();
+      sheet.el.classList.remove("is-ime-driven");
       sheet.panel.style.transform = "";
       sheet.panel.style.opacity = "";
       sheet.closeFinalize = null;
@@ -5849,16 +6207,15 @@ function handleMobileSheetCustomExit(id, el, finalize) {
   }
 
   clearMobileSheetTimers(sheet);
-  sheet.el.classList.remove("is-ime-pending");
-  if (sheet.phase !== "closing") {
-    const wasOpening = sheet.phase === "opening";
+  if (sheet.phase !== "closing" && sheet.phase !== "settling-close") {
+    const wasDriven = sheet.phase === "opening" || sheet.phase === "pre-open" || sheet.phase === "settling-open" || sheet.phase === "open-ime-track";
     sheet.phase = "closing-pending";
     const h = sheet.panel.offsetHeight;
     if (h > 40) sheet.sheetHeight = h;
     sheet.closeStartPx = Math.max(mobileImeState.currentPx, mobileImeState.targetPx, 1);
     sheet.closeStartImeBottomCss = Math.max(mobileImeState.currentImeBottomCss, mobileImeState.targetImeBottomCss, 1);
     sheet.el.classList.add("is-ime-driven");
-    applyMobileSheetTransform(sheet, wasOpening ? sheet.lastY : -mobileImeState.currentPx, 1);
+    applyMobileSheetTransform(sheet, wasDriven ? sheet.lastY : -mobileImeState.currentPx);
   }
 
   const finishClose = () => {
@@ -5868,18 +6225,24 @@ function handleMobileSheetCustomExit(id, el, finalize) {
   sheet.closeFinalize = finishClose;
 
   if (mobileImeState.currentPx <= 4 && !mobileImeState.animating) {
-    // IME already finished closing during the blur commit wait
-    finishClose();
+    if (sheet.lastY >= sheet.sheetHeight - 4) {
+      finishClose();
+    } else {
+      sheet.phase = "settling-close";
+      sheet.settleStartMs = performance.now();
+      ensureMobileImeRaf();
+    }
     return () => {};
   }
 
-  if (sheet.phase === "closing") {
-    sheet.closeWatchdogTimer = window.setTimeout(finishClose, 480);
+  if (sheet.phase === "closing" || sheet.phase === "settling-close") {
+    sheet.closeWatchdogTimer = window.setTimeout(finishClose, 520);
   } else {
     sheet.closeWatchdogTimer = window.setTimeout(() => {
       sheet.closeWatchdogTimer = 0;
       if (mobileImeState.activeSheet !== sheet || !sheet.closeFinalize) return;
       // IME did not start closing animation — fall back smoothly to CSS slide-down
+      stopMobileImeRaf();
       sheet.el.classList.remove("is-ime-driven");
       sheet.panel.style.transform = "";
       sheet.panel.style.opacity = "";
@@ -5889,6 +6252,7 @@ function handleMobileSheetCustomExit(id, el, finalize) {
 
   return () => {
     clearMobileSheetTimers(sheet);
+    stopMobileImeRaf();
     sheet.closeFinalize = null;
   };
 }
@@ -5902,41 +6266,67 @@ function scrollOpenExistingNoteEditorToEnd() {
   }
 }
 
-function handleNativeImeStart(openingFlag, arg1, arg2, arg3) {
+function handleNativeImeStart(openingFlag, arg1, arg2, arg3, arg4) {
   const hasFullArgs = arguments.length >= 4;
   const targetImeBottomPx = arg1;
   const sysBottomPx = hasFullArgs ? arg2 : 0;
   const wvHeightPx = hasFullArgs ? arg3 : arg2;
+  const rawDurationMs = arguments.length >= 5 ? Number(arg4) : 0;
 
-  const opening = Boolean(openingFlag);
   const sysBottomCss = nativeImePxToCssPx(sysBottomPx, wvHeightPx);
   const targetImeBottomCss = nativeImePxToCssPx(targetImeBottomPx, wvHeightPx);
   const targetOverlapCss = Math.max(0, targetImeBottomCss - sysBottomCss);
+  const now = performance.now();
+
+  const sheet = mobileImeState.activeSheet;
+  let opening = Boolean(openingFlag);
+  // Self-heal APK v1.1 direction bug when onStart precedes onApplyWindowInsets on opening
+  if (!opening && sheet && sheet.phase === "pre-open" && targetImeBottomCss > 40 && mobileImeState.settledPx <= 4) {
+    opening = true;
+  }
 
   mobileImeState.animating = true;
   mobileImeState.opening = opening;
+  mobileImeState.animStartPerfMs = now;
+  mobileImeState.animDurationMs = Number.isFinite(rawDurationMs) && rawDurationMs >= 80 && rawDurationMs <= 1000
+    ? rawDurationMs
+    : (opening ? 250 : 210);
   mobileImeState.sysBottomCss = sysBottomCss;
+  if (sysBottomCss > 0) mobileImeState.lastKnownSysBottomCss = sysBottomCss;
   mobileImeState.targetImeBottomCss = targetImeBottomCss;
   mobileImeState.targetPx = targetOverlapCss;
   if (targetOverlapCss > 40) mobileImeState.lastKnownOpenPx = targetOverlapCss;
 
-  setMobileImeCssVars({
-    maxInset: opening ? targetOverlapCss : mobileImeState.settledPx
-  });
+  // Reset per-animation sampling state cleanly
+  const initialIme = opening ? 0 : Math.max(mobileImeState.currentImeBottomCss, targetImeBottomCss);
+  mobileImeState.hasProgressSample = false;
+  mobileImeState.samplePerfMs = now;
+  mobileImeState.latestRawImeCss = initialIme;
+  mobileImeState.latestFrac = 0;
+  mobileImeState.prevSampleImeCss = initialIme;
+  mobileImeState.prevSamplePerfMs = now;
+  mobileImeState.emaVel = 0;
 
-  const sheet = mobileImeState.activeSheet;
-  if (!sheet || sheet.el.hidden) return;
+  // Only update max-height if changed meaningfully (avoids synchronous style/layout invalidation on Frame 0)
+  const desiredMaxInset = opening ? targetOverlapCss : mobileImeState.settledPx;
+  setMobileImeCssVars({ maxInset: desiredMaxInset });
 
-  if (opening && sheet.phase === "opening-pending") {
+  if (!sheet || sheet.el.hidden) {
+    ensureMobileImeRaf();
+    return;
+  }
+
+  if (opening && sheet.phase === "pre-open") {
     clearMobileSheetTimers(sheet);
-    const h = sheet.panel.offsetHeight;
-    if (h > 40) sheet.sheetHeight = h;
-    if (sheet.id === "entry-modal") scrollOpenExistingNoteEditorToEnd();
+    const wakeMeasured = now - sheet.openStartMs;
+    if (wakeMeasured >= 15 && wakeMeasured <= 220) {
+      mobileImeState.wakeDelayMs = Math.round(mobileImeState.wakeDelayMs * 0.65 + wakeMeasured * 0.35);
+    }
+    sheet.handOffOffset = Math.max(0, sheet.lastY - sysBottomCss);
+    sheet.handOffStartMs = now;
     sheet.phase = "opening";
-    sheet.el.classList.remove("is-ime-pending");
     sheet.el.classList.add("is-ime-driven");
-    // Rigid 1:1 dock at exact keyboard top edge (physical screen bottom = +sysBottomCss)
-    applyMobileSheetTransform(sheet, sysBottomCss, 0.15);
+    ensureMobileImeRaf();
     return;
   }
 
@@ -5953,73 +6343,97 @@ function handleNativeImeStart(openingFlag, arg1, arg2, arg3) {
       sheet.closeWatchdogTimer = window.setTimeout(() => {
         sheet.closeWatchdogTimer = 0;
         sheet.closeFinalize?.();
-      }, 480);
+      }, 520);
     }
+    ensureMobileImeRaf();
     return;
   }
 
-  // Sheet already open and user toggled keyboard manually (e.g., collapse/reopen keyboard while keeping sheet open)
-  if (sheet.phase === "open") {
+  // Sheet already open and user toggled keyboard manually (collapse/reopen keyboard while keeping sheet open)
+  if (sheet.phase === "open" || sheet.phase === "settling-open" || sheet.phase === "open-ime-track") {
+    clearMobileSheetTimers(sheet);
+    if (sheet.phase === "open") {
+      sheet.lastY = -mobileImeState.currentPx;
+    }
+    sheet.phase = "open-ime-track";
     sheet.el.classList.add("is-ime-driven");
-    applyMobileSheetTransform(sheet, -mobileImeState.currentPx, 1);
+    applyMobileSheetTransform(sheet, sheet.lastY);
+    ensureMobileImeRaf();
   }
 }
 
-function handleNativeImeProgress(arg0, arg1, arg2, arg3, arg4) {
+function handleNativeImeProgress(arg0, arg1, arg2, arg3, arg4, arg5, arg6) {
+  // Pure O(1) state update with ZERO DOM writes — 120Hz rAF loop renders smoothly on VSYNC
   const hasFullArgs = arguments.length >= 5;
-  const predictedImePx = arg0;
+  // Prefer raw uncorrupted imeBottom (arg1 on APK v1.1 & v1.2) over spiky predicted (arg0 on APK v1.1)
+  const rawImePx = hasFullArgs ? arg1 : arg0;
   const sysBottomPx = hasFullArgs ? arg2 : 0;
   const fraction = hasFullArgs ? arg3 : arg1;
   const wvHeightPx = hasFullArgs ? arg4 : arg2;
+  const rawDurationMs = arguments.length >= 7 ? Number(arg6) : 0;
 
   const sysBottomCss = nativeImePxToCssPx(sysBottomPx, wvHeightPx);
-  const predImeCss = nativeImePxToCssPx(predictedImePx, wvHeightPx);
-  const overlapCss = Math.max(0, predImeCss - sysBottomCss);
+  const rawImeCss = nativeImePxToCssPx(rawImePx, wvHeightPx);
+  const overlapCss = Math.max(0, rawImeCss - sysBottomCss);
   const frac = Math.max(0, Math.min(1, Number(fraction) || 0));
+  const now = performance.now();
 
+  if (Number.isFinite(rawDurationMs) && rawDurationMs >= 80 && rawDurationMs <= 1000) {
+    mobileImeState.animDurationMs = rawDurationMs;
+  }
   mobileImeState.sysBottomCss = sysBottomCss;
-  mobileImeState.currentImeBottomCss = predImeCss;
-  mobileImeState.currentPx = overlapCss;
+  if (sysBottomCss > 0) mobileImeState.lastKnownSysBottomCss = sysBottomCss;
+  if (rawImeCss > mobileImeState.targetImeBottomCss) {
+    mobileImeState.targetImeBottomCss = rawImeCss;
+    mobileImeState.targetPx = Math.max(mobileImeState.targetPx, overlapCss);
+  }
+
+  const isOpeningNoopFrame0 = mobileImeState.opening
+    && !mobileImeState.hasProgressSample
+    && rawImeCss <= 0.5
+    && frac <= 0.001;
+  const isClosingNoopFrame0 = !mobileImeState.opening
+    && !mobileImeState.hasProgressSample
+    && mobileImeState.targetImeBottomCss > 1
+    && rawImeCss >= mobileImeState.targetImeBottomCss - 0.5
+    && frac <= 0.001;
+
+  if (!isOpeningNoopFrame0 && !isClosingNoopFrame0) {
+    const dt = now - mobileImeState.prevSamplePerfMs;
+    if (dt >= 4 && rawImeCss !== mobileImeState.prevSampleImeCss) {
+      const instVel = Math.max(-4.5, Math.min(4.5, (rawImeCss - mobileImeState.prevSampleImeCss) / Math.min(dt, 60)));
+      if (!mobileImeState.hasProgressSample || mobileImeState.emaVel === 0) {
+        mobileImeState.emaVel = instVel;
+      } else {
+        mobileImeState.emaVel = mobileImeState.emaVel * 0.55 + instVel * 0.45;
+      }
+      mobileImeState.prevSampleImeCss = rawImeCss;
+      mobileImeState.prevSamplePerfMs = now;
+    }
+
+    mobileImeState.hasProgressSample = true;
+    mobileImeState.samplePerfMs = now;
+    mobileImeState.latestRawImeCss = rawImeCss;
+    mobileImeState.latestFrac = frac;
+    mobileImeState.currentImeBottomCss = rawImeCss;
+    mobileImeState.currentPx = overlapCss;
+  }
 
   const sheet = mobileImeState.activeSheet;
   if (sheet && !sheet.el.hidden) {
-    if (sheet.phase === "opening-pending" && predImeCss > 0) {
+    if (sheet.phase === "pre-open" && rawImeCss > 2) {
       clearMobileSheetTimers(sheet);
-      const h = sheet.panel.offsetHeight;
-      if (h > 40) sheet.sheetHeight = h;
-      if (sheet.id === "entry-modal") scrollOpenExistingNoteEditorToEnd();
+      mobileImeState.animating = true;
+      mobileImeState.opening = true;
+      sheet.handOffOffset = Math.max(0, sheet.lastY - (sysBottomCss - rawImeCss));
+      sheet.handOffStartMs = now;
       sheet.phase = "opening";
-      sheet.el.classList.remove("is-ime-pending");
       sheet.el.classList.add("is-ime-driven");
-    }
-    if (sheet.phase === "opening") {
-      // Strict 1:1 rigid lock: sheet bottom === keyboard top at every frame (1.0x identical velocity)
-      const y = sysBottomCss - predImeCss;
-      const denom = mobileImeState.targetImeBottomCss > 1 ? mobileImeState.targetImeBottomCss : 0;
-      const openRatio = denom > 0 ? Math.max(0, Math.min(1, predImeCss / denom)) : frac;
-      const alpha = Math.min(1, Math.max(0.18, openRatio / 0.18));
-      applyMobileSheetTransform(sheet, y, alpha);
-      return;
-    }
-    if (sheet.phase === "closing" || sheet.phase === "closing-pending") {
+    } else if (sheet.phase === "closing-pending") {
       sheet.phase = "closing";
-      const y = sysBottomCss - predImeCss;
-      const denom = sheet.closeStartImeBottomCss > 1
-        ? sheet.closeStartImeBottomCss
-        : (mobileImeState.targetImeBottomCss > 1 ? mobileImeState.targetImeBottomCss : 1);
-      const closeRatio = Math.max(0, Math.min(1, predImeCss / denom));
-      const alpha = Math.max(0, Math.min(1, closeRatio / 0.25));
-      applyMobileSheetTransform(sheet, y, alpha);
-      return;
-    }
-    if (sheet.phase === "open") {
-      // Sheet stays open while user hides/shows keyboard: clamp y <= 0 so it rests flush at bottom of WebView
-      const y = Math.min(0, sysBottomCss - predImeCss);
-      applyMobileSheetTransform(sheet, y, 1);
-      return;
     }
   }
-  setMobileImeCssVars({ inset: overlapCss });
+  ensureMobileImeRaf();
 }
 
 function handleNativeImeEnd(arg0, arg1, arg2) {
@@ -6034,41 +6448,62 @@ function handleNativeImeEnd(arg0, arg1, arg2) {
 
   mobileImeState.animating = false;
   mobileImeState.sysBottomCss = sysBottomCss;
+  if (sysBottomCss > 0) mobileImeState.lastKnownSysBottomCss = sysBottomCss;
   mobileImeState.currentImeBottomCss = finalImeCss;
+  mobileImeState.latestRawImeCss = finalImeCss;
   mobileImeState.currentPx = overlapCss;
   mobileImeState.settledPx = overlapCss;
-  if (overlapCss > 40) mobileImeState.lastKnownOpenPx = overlapCss;
+  if (overlapCss > 60) {
+    mobileImeState.lastKnownOpenPx = overlapCss;
+    persistStoredMobileImeMetrics({
+      height: overlapCss,
+      sysBottom: sysBottomCss,
+      wakeDelayMs: mobileImeState.wakeDelayMs
+    });
+  }
 
-  setMobileImeCssVars({ inset: overlapCss, maxInset: overlapCss, settled: overlapCss });
+  setMobileImeCssVars({ maxInset: overlapCss, settled: overlapCss });
 
   const sheet = mobileImeState.activeSheet;
-  if (sheet) {
-    if (sheet.phase === "closing" || sheet.phase === "closing-pending") {
+  if (sheet && !sheet.el.hidden) {
+    if (sheet.phase === "closing" || sheet.phase === "closing-pending" || sheet.phase === "settling-close") {
       if (overlapCss <= 4) {
-        if (sheet.closeFinalize) {
-          sheet.closeFinalize();
+        if (sheet.lastY >= sheet.sheetHeight - 4 || !sheet.closeFinalize) {
+          setMobileImeCssVars({ inset: overlapCss });
+          if (sheet.closeFinalize) {
+            sheet.closeFinalize();
+          } else {
+            applyMobileSheetTransform(sheet, sheet.sheetHeight + 12);
+          }
         } else {
-          applyMobileSheetTransform(sheet, sysBottomCss, 0);
+          sheet.phase = "settling-close";
+          sheet.settleStartMs = performance.now();
+          ensureMobileImeRaf();
         }
       }
       OverlayStore.repositionActivePopover();
       return;
     }
-    clearMobileSheetTimers(sheet);
-    sheet.phase = "open";
-    sheet.el.classList.remove("is-ime-pending");
-    // Hand off seamlessly from inline GPU transform to CSS var(--tz-ime-inset) at identical pixel
-    sheet.el.classList.add("is-ime-driven");
-    sheet.panel.style.transform = "";
-    sheet.panel.style.opacity = "";
-    sheet.releaseDrivenRaf = requestAnimationFrame(() => {
-      sheet.releaseDrivenRaf = 0;
-      if (mobileImeState.activeSheet === sheet && !mobileImeState.animating) {
-        sheet.el.classList.remove("is-ime-driven");
-      }
-    });
-    if (sheet.id === "entry-modal") scrollOpenExistingNoteEditorToEnd();
+
+    const targetY = -overlapCss;
+    const gap = Math.abs(sheet.lastY - targetY);
+    if (gap <= 0.8) {
+      stopMobileImeRaf();
+      finishMobileSheetOpenHandoff(sheet, overlapCss);
+    } else {
+      sheet.phase = "settling-open";
+      sheet.settleStartMs = performance.now();
+      sheet.settleTauMs = gap > 40 ? 28 : 16;
+      sheet.settleMaxMs = gap > 40 ? Math.min(200, Math.round(80 + gap * 0.45)) : 80;
+      sheet.settleMonotonicUp = false;
+      sheet.el.classList.add("is-ime-driven");
+      ensureMobileImeRaf();
+    }
+    return;
   }
+
+  stopMobileImeRaf();
+  setMobileImeCssVars({ inset: overlapCss });
   OverlayStore.repositionActivePopover();
 }
 
@@ -6084,24 +6519,39 @@ function handleNativeImeApply(arg0, arg1, arg2) {
   const overlapCss = Math.max(0, settledImeCss - sysBottomCss);
 
   mobileImeState.sysBottomCss = sysBottomCss;
+  if (sysBottomCss > 0) mobileImeState.lastKnownSysBottomCss = sysBottomCss;
   mobileImeState.currentImeBottomCss = settledImeCss;
+  mobileImeState.latestRawImeCss = settledImeCss;
   mobileImeState.currentPx = overlapCss;
   mobileImeState.settledPx = overlapCss;
-  if (overlapCss > 40) mobileImeState.lastKnownOpenPx = overlapCss;
+  if (overlapCss > 60) {
+    mobileImeState.lastKnownOpenPx = overlapCss;
+    persistStoredMobileImeMetrics({ height: overlapCss, sysBottom: sysBottomCss });
+  }
 
-  setMobileImeCssVars({ inset: overlapCss, maxInset: overlapCss, settled: overlapCss });
+  setMobileImeCssVars({ maxInset: overlapCss, settled: overlapCss });
 
   const sheet = mobileImeState.activeSheet;
-  if (sheet) {
-    if (sheet.phase === "opening-pending" && overlapCss > 4) {
+  if (sheet && !sheet.el.hidden) {
+    if (sheet.phase === "pre-open" && overlapCss > 4) {
+      // OEM / Android <= 10 fallback when onApplyWindowInsets arrived without onStart/onProgress
       clearMobileSheetTimers(sheet);
-      sheet.phase = "open";
-      sheet.el.classList.remove("is-ime-pending");
-      sheet.panel.style.opacity = "";
-    } else if ((sheet.phase === "closing" || sheet.phase === "closing-pending") && overlapCss <= 4) {
+      sheet.phase = "settling-open";
+      sheet.settleStartMs = performance.now();
+      sheet.settleTauMs = 26;
+      sheet.settleMaxMs = 170;
+      sheet.settleMonotonicUp = true;
+      sheet.el.classList.add("is-ime-driven");
+      ensureMobileImeRaf();
+      return;
+    }
+    if ((sheet.phase === "closing" || sheet.phase === "closing-pending" || sheet.phase === "settling-close") && overlapCss <= 4) {
+      setMobileImeCssVars({ inset: overlapCss });
       if (sheet.closeFinalize) sheet.closeFinalize();
+      return;
     }
   }
+  setMobileImeCssVars({ inset: overlapCss });
   OverlayStore.repositionActivePopover();
 }
 
@@ -6113,11 +6563,69 @@ function initVisualViewportImeSync() {
     vvRaf = 0;
     if (mobileImeState.nativeBridge) return;
     if (vv.scale && vv.scale > 1.02) return;
+    if (Math.abs(window.innerWidth - mobileImeState.baseInnerWidth) > 24) {
+      mobileImeState.baseInnerWidth = window.innerWidth;
+      mobileImeState.baseInnerHeight = window.innerHeight;
+    } else if (window.innerHeight > mobileImeState.baseInnerHeight) {
+      mobileImeState.baseInnerHeight = window.innerHeight;
+    }
+
     const rawOffset = Math.max(0, window.innerHeight - (vv.height + vv.offsetTop));
+    const layoutShrink = Math.max(0, mobileImeState.baseInnerHeight - window.innerHeight);
     const imeCssPx = rawOffset > 60 ? rawOffset : 0;
+
+    if (imeCssPx > 60) {
+      mobileImeState.browserImeMode = "visual";
+      mobileImeState.lastKnownOpenPx = imeCssPx;
+      persistStoredMobileImeMetrics({ height: imeCssPx, browserMode: "visual" });
+    } else if (layoutShrink > 80 && rawOffset <= 20 && mobileImeState.browserImeMode !== "visual") {
+      mobileImeState.browserImeMode = "layout";
+      persistStoredMobileImeMetrics({ browserMode: "layout" });
+    }
+
+    const prevPx = mobileImeState.currentPx;
     mobileImeState.currentPx = imeCssPx;
     mobileImeState.settledPx = imeCssPx;
-    if (imeCssPx > 40) mobileImeState.lastKnownOpenPx = imeCssPx;
+
+    const sheet = mobileImeState.activeSheet;
+    if (sheet && !sheet.el.hidden) {
+      setMobileImeCssVars({
+        maxInset: imeCssPx,
+        settled: imeCssPx,
+        availHeight: imeCssPx > 0 ? Math.max(180, vv.height) : 0
+      });
+      if (sheet.phase === "browser-pre-open" || sheet.phase === "browser-open") {
+        if (imeCssPx > 0 || sheet.phase === "browser-open") {
+          sheet.browserConfirmed = true;
+          clearMobileSheetTimers(sheet);
+          if (Math.abs(sheet.browserTargetInset - imeCssPx) > 1.5) {
+            const now = performance.now();
+            const delta = Math.abs(-imeCssPx - sheet.lastY);
+            sheet.browserStartY = sheet.lastY;
+            sheet.browserStartMs = now;
+            sheet.browserTargetInset = imeCssPx;
+            sheet.browserDur = Math.max(110, Math.min(220, Math.round(delta * 0.72)));
+          }
+          ensureMobileImeRaf();
+        }
+      } else if (sheet.phase === "open" && Math.abs(prevPx - imeCssPx) > 1.5) {
+        const now = performance.now();
+        const delta = Math.abs(-imeCssPx - (-prevPx));
+        sheet.phase = "browser-open";
+        sheet.browserStartY = -prevPx;
+        sheet.lastY = -prevPx;
+        sheet.browserStartMs = now;
+        sheet.browserTargetInset = imeCssPx;
+        sheet.browserDur = Math.max(120, Math.min(220, Math.round(delta * 0.72)));
+        sheet.browserConfirmed = true;
+        sheet.el.classList.add("is-ime-driven");
+        applyMobileSheetTransform(sheet, -prevPx);
+        ensureMobileImeRaf();
+      }
+      OverlayStore.repositionActivePopover();
+      return;
+    }
+
     setMobileImeCssVars({
       inset: imeCssPx,
       maxInset: imeCssPx,
