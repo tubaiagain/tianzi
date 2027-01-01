@@ -75,7 +75,10 @@ const KB_GROUP_COLLAPSED_KEY = "tianzi.kb-group-collapsed.v1";
 const KB_UNFILED_COLLAPSED_KEY = "tianzi.kb-unfiled-collapsed.v1";
 const KB_SORT_MODE_KEY = "tianzi.kb-sort-mode.v1";
 const KB_VIEW_MODE_KEY = "tianzi.kb-view-mode.v1";
+const KB_MOBILE_VIEW_MODE_KEY = "tianzi.kb-mobile-view-mode.v1";
+const KB_MOBILE_HOME_TAB_KEY = "tianzi.kb-mobile-home-tab.v1";
 const KB_RECENT_MODE_KEY = "tianzi.kb-recent-mode.v1";
+const KB_MOBILE_HOME_MQ = window.matchMedia("(max-width: 700px)");
 const KB_ATOM_DEFAULT_THEME_KEY = "tianzi.kb-atom-theme.v1";
 const KB_UNFILED_ID = "__unfiled__";
 const KB_MIN_PANE_WIDTH = 300;
@@ -180,6 +183,8 @@ const kbState = {
   selectedTag: "",
   sortMode: ["updated", "name", "custom"].includes(localStorage.getItem(KB_SORT_MODE_KEY)) ? localStorage.getItem(KB_SORT_MODE_KEY) : "updated",
   viewMode: localStorage.getItem(KB_VIEW_MODE_KEY) === "list" ? "list" : "grid",
+  mobileViewMode: localStorage.getItem(KB_MOBILE_VIEW_MODE_KEY) === "grid" ? "grid" : "list",
+  mobileHomeTab: localStorage.getItem(KB_MOBILE_HOME_TAB_KEY) === "recent" ? "recent" : "kbs",
   recentMode: localStorage.getItem(KB_RECENT_MODE_KEY) === "kb" ? "kb" : "time",
   recentKbCollapsed: new Set(),
   recentKbExpanded: new Set(),
@@ -1673,6 +1678,38 @@ export function getActiveKbId() {
   return kbState.activeKbId || null;
 }
 
+export function getKnowledgeHomeMenuState() {
+  return {
+    trashCount: getLobbyTrashCount(),
+    viewMode: kbState.mobileViewMode,
+    sortMode: kbState.sortMode
+  };
+}
+
+export function setKnowledgeMobileViewMode(mode) {
+  const next = mode === "grid" ? "grid" : "list";
+  kbState.mobileViewMode = next;
+  kbState.mobileHomeTab = "kbs";
+  try { localStorage.setItem(KB_MOBILE_VIEW_MODE_KEY, next); } catch {}
+  try { localStorage.setItem(KB_MOBILE_HOME_TAB_KEY, "kbs"); } catch {}
+  kbCtx.render();
+}
+
+export function setKnowledgeSortMode(mode) {
+  const next = ["updated", "name", "custom"].includes(mode) ? mode : "updated";
+  kbState.sortMode = next;
+  try { localStorage.setItem(KB_SORT_MODE_KEY, next); } catch {}
+  kbCtx.render();
+}
+
+export function startCreateKnowledgeGroup() {
+  kbState.mobileHomeTab = "kbs";
+  try { localStorage.setItem(KB_MOBILE_HOME_TAB_KEY, "kbs"); } catch {}
+  kbState.creatingGroupInline = true;
+  kbState.renamingGroupId = "";
+  kbCtx.render();
+}
+
 export function setActiveKbId(kbId) {
   kbState.activeKbId = kbId || null;
   kbState.creatingGroupInline = false;
@@ -2472,7 +2509,7 @@ function toggleKnowledgeBasePin(kb) {
   kbCtx.showToast(nextPinned ? "已置顶知识库" : "已取消置顶");
 }
 
-function renderKbBaseCard(kb, docsByKb) {
+function renderKbBaseCard(kb, docsByKb, { showPinBadge = false } = {}) {
   const kbDocs = docsByKb.get(kb.id) || [];
   const docCount = kbDocs.length;
   const previewDocs = kbDocs.slice(0, 2);
@@ -2486,6 +2523,7 @@ function renderKbBaseCard(kb, docsByKb) {
     <div class="kb-base-card-top">
       ${renderPageIconHtml(kb, { size: 22, fallback: "▤", className: "kb-base-icon" })}
       <span class="kb-base-title">${esc(kb.title || "未命名知识库")}</span>
+      ${showPinBadge && pinned ? `<span class="kb-pin-badge">置顶</span>` : ""}
     </div>
     ${desc ? `<p class="kb-base-desc">${esc(desc)}</p>` : ""}
     ${previewDocs.length ? `<div class="kb-base-docs">${previewDocs.map((doc) => `<button type="button" class="kb-base-doc-row" data-kb-open="${esc(doc.id)}">
@@ -2506,18 +2544,25 @@ function renderKbBaseListHeader() {
   </div>`;
 }
 
-function renderKbBaseListRow(kb, docsByKb) {
+function renderKbBaseListRow(kb, docsByKb, { showPinBadge = false } = {}) {
   const kbDocs = docsByKb.get(kb.id) || [];
   const docCount = kbDocs.length;
   const latestDoc = kbDocs[0] || null;
   const pinned = Boolean(kb.data?.isPinned ?? kb.data?.pinned);
   const desc = (kb.data?.description || "").trim();
   const updatedVal = kb.data?.updatedAt ?? kb.updatedAt;
+  const updatedLabel = kbCtx.shortDate(updatedVal);
   return `<div class="kb-base-row${pinned ? " is-pinned" : ""}" role="button" tabindex="0" data-kb-base-id="${esc(kb.id)}" data-kb-enter-kb="${esc(kb.id)}">
     <div class="kb-col-name">
       <span class="kb-base-row-title-wrap"${desc ? ` data-kb-desc="${esc(desc)}"` : ""}>
         ${renderPageIconHtml(kb, { size: 18, fallback: "▤", className: "kb-base-row-icon" })}
-        <span class="kb-base-row-name">${esc(kb.title || "未命名知识库")}</span>
+        <span class="kb-base-row-text">
+          <span class="kb-base-row-title-line">
+            <span class="kb-base-row-name">${esc(kb.title || "未命名知识库")}</span>
+            ${showPinBadge && pinned ? `<span class="kb-pin-badge">置顶</span>` : ""}
+          </span>
+          <span class="kb-base-row-sub">更新于 ${esc(updatedLabel)}</span>
+        </span>
       </span>
     </div>
     <div class="kb-col-doc">
@@ -2526,7 +2571,7 @@ function renderKbBaseListRow(kb, docsByKb) {
         : `<span class="kb-base-row-empty">—</span>`}
     </div>
     <div class="kb-col-count">${docCount} 篇</div>
-    <div class="kb-col-date">${esc(kbCtx.shortDate(updatedVal))}</div>
+    <div class="kb-col-date">${esc(updatedLabel)}</div>
     <div class="kb-col-actions">
       <button type="button" class="kb-base-pin-btn${pinned ? " is-pinned" : ""}" data-kb-base-pin="${esc(kb.id)}" title="${pinned ? "取消置顶" : "置顶知识库"}" aria-label="${pinned ? "取消置顶" : "置顶知识库"}">${pinned ? KB_PIN_SVG_FILLED : KB_PIN_SVG_OUTLINE}</button>
       <button type="button" class="kb-base-more-btn kb-row-more-btn" data-kb-base-menu="${esc(kb.id)}" title="知识库操作" aria-label="知识库操作">${KB_MORE_SVG}</button>
@@ -2616,15 +2661,26 @@ function renderRecentByKb(recentEntries, nowMs) {
   }).join("")}</div>`;
 }
 
-function partitionDashboardBases(bases, groups) {
+function partitionDashboardBases(bases, groups, { mobilePinnedScope = false } = {}) {
   const validGroupIds = new Set(groups.map((g) => g.id));
   const pinned = [];
   const ungrouped = [];
   const byGroup = new Map(groups.map((g) => [g.id, []]));
   for (const kb of bases) {
-    if (kb.data?.isPinned ?? kb.data?.pinned) {
+    const isPinned = Boolean(kb.data?.isPinned ?? kb.data?.pinned);
+    const hasGroup = Boolean(kb.data?.groupId && validGroupIds.has(kb.data.groupId));
+    if (mobilePinnedScope) {
+      // 移动端置顶规则：已分组置顶留在原分组内顶部（带置顶徽章）；未分组置顶独立凌驾于所有分组之上
+      if (hasGroup) {
+        byGroup.get(kb.data.groupId).push(kb);
+      } else if (isPinned) {
+        pinned.push(kb);
+      } else {
+        ungrouped.push(kb);
+      }
+    } else if (isPinned) {
       pinned.push(kb);
-    } else if (kb.data?.groupId && validGroupIds.has(kb.data.groupId)) {
+    } else if (hasGroup) {
       byGroup.get(kb.data.groupId).push(kb);
     } else {
       ungrouped.push(kb);
@@ -2642,20 +2698,20 @@ function getDashboardBucketKbs(bucketKey, sortMode = kbState.sortMode) {
   return byGroup.get(bucketKey) || [];
 }
 
-function renderLobbyItemsContainer(items, docsByKb, isListView, emptyText = "") {
+function renderLobbyItemsContainer(items, docsByKb, isListView, emptyText = "", { showPinBadge = false } = {}) {
   if (!items.length) {
     return emptyText ? `<div class="kb-group-empty">${esc(emptyText)}</div>` : "";
   }
   return isListView
-    ? `<div class="kb-bases-list">${items.map((kb) => renderKbBaseListRow(kb, docsByKb)).join("")}</div>`
-    : `<div class="kb-bases-grid">${items.map((kb) => renderKbBaseCard(kb, docsByKb)).join("")}</div>`;
+    ? `<div class="kb-bases-list">${items.map((kb) => renderKbBaseListRow(kb, docsByKb, { showPinBadge })).join("")}</div>`
+    : `<div class="kb-bases-grid">${items.map((kb) => renderKbBaseCard(kb, docsByKb, { showPinBadge })).join("")}</div>`;
 }
 
 function renderInlineGroupCreateRow() {
   if (!kbState.creatingGroupInline) return "";
   return `<div class="kb-group-inline-create" id="kb-group-inline-create">
     <span class="kb-group-inline-caret" aria-hidden="true">▾</span>
-    <input type="text" id="kb-inline-group-input" class="kb-group-inline-input" maxlength="40" placeholder="输入分组名称，回车创建，Esc 取消…" autocomplete="off" />
+    <input type="text" id="kb-inline-group-input" class="kb-group-inline-input" maxlength="40" placeholder="输入分组名称…" autocomplete="off" />
     <div class="kb-group-inline-btns">
       <button type="button" class="kb-group-inline-ok" data-kb-inline-group-confirm>创建</button>
       <button type="button" class="kb-group-inline-cancel" data-kb-inline-group-cancel>取消</button>
@@ -2663,47 +2719,56 @@ function renderInlineGroupCreateRow() {
   </div>`;
 }
 
-function renderDashboardBody(bases, allGroups, docsByKb, isListView, q) {
+function renderDashboardBody(bases, allGroups, docsByKb, isListView, q, { isMobile = false } = {}) {
   const hasGroups = allGroups.length > 0;
   const isSearching = Boolean(q);
-  const { pinned, byGroup, ungrouped } = partitionDashboardBases(bases, allGroups);
+  const { pinned, byGroup, ungrouped } = partitionDashboardBases(bases, allGroups, { mobilePinnedScope: isMobile });
+  const itemOpts = { showPinBadge: isMobile };
 
   if (!hasGroups) {
     const inlineRow = renderInlineGroupCreateRow();
     if (!bases.length) {
-      return `${inlineRow}<div class="empty-state"><div class="empty-illustration">▤</div><h3>${isSearching ? "没有找到匹配的知识库" : "还没有知识库"}</h3><p>${isSearching ? "试试更换搜索关键词，或按 ⌘K 搜索全部文档。" : "点击右上角「＋ 新建知识库」创建你的第一个知识库。"}</p>${isSearching ? `<button type="button" class="button quiet" data-clear-search>清空搜索</button>` : `<button type="button" class="button primary" data-kb-new-base>＋ 新建知识库</button>`}</div>`;
+      return `${inlineRow}<div class="empty-state"><div class="empty-illustration">▤</div><h3>${isSearching ? "没有找到匹配的知识库" : "还没有知识库"}</h3><p>${isSearching ? "试试更换搜索关键词，或搜索全部文档。" : "点击「＋ 新建知识库」创建你的第一个知识库。"}</p>${isSearching ? `<button type="button" class="button quiet" data-clear-search>清空搜索</button>` : `<button type="button" class="button primary" data-kb-new-base>＋ 新建知识库</button>`}</div>`;
     }
     const listHead = isListView ? renderKbBaseListHeader() : "";
+    if (isMobile) {
+      const merged = [...pinned, ...ungrouped];
+      return `${inlineRow}<div class="kb-lobby-sections${isListView ? " is-list-view" : " is-grid-view"}"><section class="kb-group-section is-flat-ungrouped" data-kb-group-key="__ungrouped__"><div class="kb-group-body">${renderLobbyItemsContainer(merged, docsByKb, isListView, "", itemOpts)}</div></section></div>`;
+    }
     const pinnedBlock = pinned.length
       ? `<section class="kb-group-section is-pinned-lite" data-kb-group-key="__pinned__">
           <div class="kb-pinned-lite-head" data-kb-group-header="__pinned__">置顶 <span class="kb-group-count">(${pinned.length})</span></div>
-          <div class="kb-group-body">${renderLobbyItemsContainer(pinned, docsByKb, isListView)}</div>
+          <div class="kb-group-body">${renderLobbyItemsContainer(pinned, docsByKb, isListView, "", itemOpts)}</div>
         </section>`
       : "";
     const unpinnedBlock = ungrouped.length
       ? `<section class="kb-group-section is-flat-ungrouped" data-kb-group-key="__ungrouped__">
-          <div class="kb-group-body">${renderLobbyItemsContainer(ungrouped, docsByKb, isListView)}</div>
+          <div class="kb-group-body">${renderLobbyItemsContainer(ungrouped, docsByKb, isListView, "", itemOpts)}</div>
         </section>`
       : "";
     return `${inlineRow}<div class="kb-lobby-sections${isListView ? " is-list-view" : " is-grid-view"}">${listHead}${pinnedBlock}${unpinnedBlock}</div>`;
   }
 
   if (isSearching && !bases.length) {
-    return `<div class="empty-state"><div class="empty-illustration">▤</div><h3>没有找到匹配的知识库</h3><p>试试更换搜索关键词，或按 ⌘K 搜索全部文档。</p><button type="button" class="button quiet" data-clear-search>清空搜索</button></div>`;
+    return `<div class="empty-state"><div class="empty-illustration">▤</div><h3>没有找到匹配的知识库</h3><p>试试更换搜索关键词，或搜索全部文档。</p><button type="button" class="button quiet" data-clear-search>清空搜索</button></div>`;
   }
 
   const listHead = isListView && (bases.length > 0 || allGroups.length > 0) ? renderKbBaseListHeader() : "";
   const pinnedCollapsed = !isSearching && isKnowledgeGroupCollapsed("__pinned__");
   const pinnedSection = pinned.length
-    ? `<section class="kb-group-section is-pinned-section${pinnedCollapsed ? " is-collapsed" : ""}" data-kb-group-key="__pinned__">
-        <div class="kb-group-header" data-kb-group-header="__pinned__">
-          <div class="kb-group-header-left">
-            <button type="button" class="kb-group-toggle" data-kb-group-toggle="__pinned__" aria-expanded="${pinnedCollapsed ? "false" : "true"}" title="${pinnedCollapsed ? "展开分组" : "折叠分组"}">${pinnedCollapsed ? "▸" : "▾"}</button>
-            <button type="button" class="kb-group-title-btn" data-kb-group-toggle="__pinned__"><span class="kb-group-name">置顶与常用</span><span class="kb-group-count">(${pinned.length})</span></button>
+    ? (isMobile
+      ? `<section class="kb-group-section is-mobile-top-pinned" data-kb-group-key="__pinned__">
+          <div class="kb-group-body">${renderLobbyItemsContainer(pinned, docsByKb, isListView, "", itemOpts)}</div>
+        </section>`
+      : `<section class="kb-group-section is-pinned-section${pinnedCollapsed ? " is-collapsed" : ""}" data-kb-group-key="__pinned__">
+          <div class="kb-group-header" data-kb-group-header="__pinned__">
+            <div class="kb-group-header-left">
+              <button type="button" class="kb-group-toggle" data-kb-group-toggle="__pinned__" aria-expanded="${pinnedCollapsed ? "false" : "true"}" title="${pinnedCollapsed ? "展开分组" : "折叠分组"}">${pinnedCollapsed ? "▸" : "▾"}</button>
+              <button type="button" class="kb-group-title-btn" data-kb-group-toggle="__pinned__"><span class="kb-group-name">置顶与常用</span><span class="kb-group-count">(${pinned.length})</span></button>
+            </div>
           </div>
-        </div>
-        <div class="kb-group-body">${renderLobbyItemsContainer(pinned, docsByKb, isListView)}</div>
-      </section>`
+          <div class="kb-group-body">${renderLobbyItemsContainer(pinned, docsByKb, isListView, "", itemOpts)}</div>
+        </section>`)
     : "";
 
   const customGroupSections = allGroups.map((group) => {
@@ -2725,8 +2790,9 @@ function renderDashboardBody(bases, allGroups, docsByKb, isListView, q) {
           <button type="button" class="kb-group-act-btn" data-kb-grp-rename="${esc(group.id)}" title="重命名分组" aria-label="重命名分组">${KB_EDIT_SVG}</button>
           <button type="button" class="kb-group-act-btn danger" data-kb-grp-delete="${esc(group.id)}" title="解散分组" aria-label="解散分组">${KB_TRASH_SVG}</button>
         </div>
+        <button type="button" class="kb-group-mobile-more-btn" data-kb-grp-menu="${esc(group.id)}" title="分组操作" aria-label="分组操作">${KB_MORE_SVG}</button>
       </div>
-      <div class="kb-group-body">${renderLobbyItemsContainer(items, docsByKb, isListView, "暂无知识库，可拖拽知识库至此或点击右侧 ＋ 新建")}</div>
+      <div class="kb-group-body">${renderLobbyItemsContainer(items, docsByKb, isListView, "暂无知识库", itemOpts)}</div>
     </section>`;
   }).join("");
 
@@ -2739,7 +2805,7 @@ function renderDashboardBody(bases, allGroups, docsByKb, isListView, q) {
             <button type="button" class="kb-group-title-btn" data-kb-group-toggle="__ungrouped__"><span class="kb-group-name">未分组</span><span class="kb-group-count">(${ungrouped.length})</span></button>
           </div>
         </div>
-        <div class="kb-group-body">${renderLobbyItemsContainer(ungrouped, docsByKb, isListView)}</div>
+        <div class="kb-group-body">${renderLobbyItemsContainer(ungrouped, docsByKb, isListView, "", itemOpts)}</div>
       </section>`
     : "";
 
@@ -2823,10 +2889,18 @@ function renderDashboard() {
     : null;
   const recentEntries = tagFiltered || recentPool;
   const trashCount = getLobbyTrashCount();
-  const isListView = kbState.viewMode === "list";
+  const isMobile = KB_MOBILE_HOME_MQ.matches;
+  const isListView = (isMobile ? kbState.mobileViewMode : kbState.viewMode) === "list";
+  const activeMobileTab = kbState.mobileHomeTab === "recent" ? "recent" : "kbs";
   const nowMs = Date.now();
 
-  return `<div class="kb-home-shell">
+  return `<div class="kb-home-shell is-mobile-tab-${activeMobileTab}">
+    <div class="kb-home-mobile-tabs" role="tablist" aria-label="知识库首页视图">
+      <div class="kb-home-mobile-tabs-track">
+        <button type="button" role="tab" class="kb-home-mobile-tab${activeMobileTab === "kbs" ? " active" : ""}" data-kb-mobile-home-tab="kbs" aria-selected="${activeMobileTab === "kbs" ? "true" : "false"}"><span>全部知识库</span><span class="kb-home-mobile-tab-cnt">${allBases.length}</span></button>
+        <button type="button" role="tab" class="kb-home-mobile-tab${activeMobileTab === "recent" ? " active" : ""}" data-kb-mobile-home-tab="recent" aria-selected="${activeMobileTab === "recent" ? "true" : "false"}"><span>最近访问</span><span class="kb-home-mobile-tab-cnt">${recentEntries.length}</span></button>
+      </div>
+    </div>
     <section class="kb-home-main">
       <div class="kb-home-main-scroll">
         <div class="kb-dashboard-head">
@@ -2851,21 +2925,23 @@ function renderDashboard() {
         </div>
 
         ${renderUnfiledInboxCard(unfiledDocs)}
-        ${renderDashboardBody(bases, allGroups, docsByKb, isListView, q)}
+        ${renderDashboardBody(bases, allGroups, docsByKb, isListView, q, { isMobile })}
       </div>
     </section>
 
     <aside class="kb-home-aside">
       <div class="kb-home-aside-scroll">
-        <div class="kb-home-aside-head">
-          <h3>${tagFiltered ? `标签：${esc(kbState.selectedTag)}` : (q ? "匹配的文档" : "最近访问")}</h3>
-          <div class="kb-home-aside-meta">
-            ${tagFiltered ? `<button type="button" class="kb-aside-clear" data-kb-clear-tag>清除</button>` : ""}
+        <div class="kb-home-aside-top">
+          <div class="kb-home-aside-head">
+            <h3>${tagFiltered ? `标签：${esc(kbState.selectedTag)}` : (q ? "匹配的文档" : "最近访问")}<span class="kb-home-aside-count">${recentEntries.length}</span></h3>
+            <div class="kb-home-aside-meta">
+              ${tagFiltered ? `<button type="button" class="kb-aside-clear" data-kb-clear-tag>清除</button>` : ""}
+            </div>
           </div>
-        </div>
-        <div class="kb-recent-mode-switch" role="tablist" aria-label="最近访问模式">
-          <button type="button" role="tab" class="kb-recent-mode-btn${kbState.recentMode !== "kb" ? " active" : ""}" data-kb-recent-mode="time" aria-selected="${kbState.recentMode !== "kb" ? "true" : "false"}">按时间</button>
-          <button type="button" role="tab" class="kb-recent-mode-btn${kbState.recentMode === "kb" ? " active" : ""}" data-kb-recent-mode="kb" aria-selected="${kbState.recentMode === "kb" ? "true" : "false"}">按库</button>
+          <div class="kb-recent-mode-switch" role="tablist" aria-label="最近访问模式">
+            <button type="button" role="tab" class="kb-recent-mode-btn${kbState.recentMode !== "kb" ? " active" : ""}" data-kb-recent-mode="time" aria-selected="${kbState.recentMode !== "kb" ? "true" : "false"}">按时间</button>
+            <button type="button" role="tab" class="kb-recent-mode-btn${kbState.recentMode === "kb" ? " active" : ""}" data-kb-recent-mode="kb" aria-selected="${kbState.recentMode === "kb" ? "true" : "false"}">按库</button>
+          </div>
         </div>
         ${recentEntries.length
           ? (kbState.recentMode === "kb" ? renderRecentByKb(recentEntries, nowMs) : renderRecentByTime(recentEntries, nowMs))
@@ -3501,9 +3577,10 @@ function renderEditor(page, pane, totalPanes = 1) {
           <button type="button" class="kb-backlinks-toggle kb-linked-notes-toggle" data-kb-toggle-linked-notes>${kbState.linkedNotesOpen ? "▾" : "▸"} 关联小记（${linkedNotes.length}）</button>
           ${kbState.linkedNotesOpen ? `<div class="kb-linked-notes-list">${linkedNotes.map((item) => `<article class="kb-linked-note-card">
             <div class="kb-linked-note-head">
-              <span class="kb-linked-note-meta">${esc(item.timeLabel)}${item.tags.length ? ` · ${esc(item.tags.join(" · "))}` : ""}</span>
+              <span class="kb-linked-note-meta" title="${esc(item.tags.join(" · "))}">${esc(item.timeLabel)}${item.tags.length ? ` · ${esc(item.tags[0])}` : ""}</span>
               <div class="kb-linked-note-actions">
-                <button type="button" class="kb-linked-note-btn" data-kb-view-linked-note="${esc(item.id)}">查看</button>
+                <button type="button" class="kb-linked-note-btn" data-kb-copy-linked-note="${esc(item.id)}">复制原文</button>
+                <button type="button" class="kb-linked-note-btn" data-kb-jump-linked-note="${esc(item.id)}">跳转到小记</button>
                 ${!item.isOriginNote ? `<button type="button" class="kb-linked-note-btn is-insert" data-kb-insert-linked-note="${esc(item.id)}">＋ 插入正文</button>` : ""}
               </div>
             </div>
@@ -4650,11 +4727,11 @@ function openBlockActionMenu(blockId, anchorEl) {
   const curBlock = page ? ensureKnowledgeBlocks(page).find((b) => b.id === blockId) : null;
   const activeType = curBlock?.type === "card" ? `card:${curBlock.cardStyle || "info"}` : (curBlock?.type || "");
   menu.innerHTML = `
-    <button type="button" class="kb-menu-item" data-kb-bact="duplicate">复制块/子树 (⌘D)</button>
+    <button type="button" class="kb-menu-item" data-kb-bact="duplicate">复制块/子树<span class="kb-menu-shortcut"> (⌘D)</span></button>
     <button type="button" class="kb-menu-item" data-kb-bact="copy-subtree">复制到剪贴板</button>
     <button type="button" class="kb-menu-item" data-kb-bact="move-page">移动到其他页面…</button>
-    <button type="button" class="kb-menu-item" data-kb-bact="up">上移 (Alt+↑)</button>
-    <button type="button" class="kb-menu-item" data-kb-bact="down">下移 (Alt+↓)</button>
+    <button type="button" class="kb-menu-item" data-kb-bact="up">上移<span class="kb-menu-shortcut"> (Alt+↑)</span></button>
+    <button type="button" class="kb-menu-item" data-kb-bact="down">下移<span class="kb-menu-shortcut"> (Alt+↓)</span></button>
     <div class="kb-menu-label">转换为</div>
     ${renderCompactBlockPalette({ activeType, attr: "data-kb-bact", prefix: "type:" })}
     <button type="button" class="kb-menu-item danger" data-kb-bact="delete">删除块/子树</button>
@@ -6540,6 +6617,16 @@ export function bindKnowledgeWorkspace() {
     });
   }
 
+  workspace.querySelectorAll("[data-kb-mobile-home-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const nextTab = btn.dataset.kbMobileHomeTab === "recent" ? "recent" : "kbs";
+      if (kbState.mobileHomeTab === nextTab) return;
+      kbState.mobileHomeTab = nextTab;
+      try { localStorage.setItem(KB_MOBILE_HOME_TAB_KEY, nextTab); } catch {}
+      kbCtx.render();
+    });
+  });
+
   workspace.querySelectorAll("[data-kb-recent-mode]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const mode = btn.dataset.kbRecentMode === "kb" ? "kb" : "time";
@@ -6775,6 +6862,103 @@ export function bindKnowledgeWorkspace() {
     });
   }
 
+  // 移动端分组标题行右侧 ⋯ 操作菜单（走 OverlayStore L2 Portal 单例）
+  workspace.querySelectorAll("[data-kb-grp-menu]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const groupId = btn.dataset.kbGrpMenu || "";
+      const groups = knowledgeGroups();
+      const idx = groups.findIndex((g) => g.id === groupId);
+      const group = groups[idx];
+      const sec = btn.closest(".kb-group-section");
+      if (!group) return;
+
+      OverlayStore.togglePopover(`kb-grp-menu:${groupId}`, () => {
+        const menu = getKbNodeMenuEl();
+        menu.style.maxHeight = "";
+        menu.style.overflowY = "";
+        sec?.classList.add("is-menu-open");
+
+        const renderMain = () => {
+          menu.innerHTML = `
+            <div class="kb-menu-label">${esc(group.name)}</div>
+            <button type="button" class="kb-menu-item" data-kb-gm="add">＋ 在此分组新建知识库</button>
+            <button type="button" class="kb-menu-item" data-kb-gm="rename">✎ 重命名分组</button>
+            <button type="button" class="kb-menu-item" data-kb-gm="up"${idx === 0 ? " disabled" : ""}>↑ 上移分组</button>
+            <button type="button" class="kb-menu-item" data-kb-gm="down"${idx === groups.length - 1 ? " disabled" : ""}>↓ 下移分组</button>
+            <div class="kb-menu-divider"></div>
+            <button type="button" class="kb-menu-item danger" data-kb-gm="delete">解散分组</button>
+          `;
+          OverlayStore.openPopover({
+            id: `kb-grp-menu:${groupId}`,
+            type: "kb-node-menu",
+            el: menu,
+            anchorEl: btn,
+            updateIfSame: true,
+            placement: "bottom-end",
+            offset: 6,
+            onClose: () => {
+              sec?.classList.remove("is-menu-open");
+            }
+          });
+          menu.querySelectorAll("[data-kb-gm]").forEach((item) => {
+            item.addEventListener("click", (ev) => {
+              ev.stopPropagation();
+              const act = item.dataset.kbGm;
+              if (act === "add") {
+                OverlayStore.closePopover("action");
+                openCreateKnowledgeBaseModal(groupId);
+              } else if (act === "rename") {
+                OverlayStore.closePopover("action");
+                kbState.renamingGroupId = groupId;
+                kbState.creatingGroupInline = false;
+                kbCtx.render();
+              } else if (act === "up" && idx > 0) {
+                OverlayStore.closePopover("action");
+                const ids = groups.map((g) => g.id);
+                [ids[idx - 1], ids[idx]] = [ids[idx], ids[idx - 1]];
+                reorderKnowledgeGroups(ids);
+                kbCtx.render();
+                kbCtx.showToast("分组已上移");
+              } else if (act === "down" && idx < groups.length - 1) {
+                OverlayStore.closePopover("action");
+                const ids = groups.map((g) => g.id);
+                [ids[idx + 1], ids[idx]] = [ids[idx], ids[idx + 1]];
+                reorderKnowledgeGroups(ids);
+                kbCtx.render();
+                kbCtx.showToast("分组已下移");
+              } else if (act === "delete") {
+                const memberCount = knowledgeBases().filter((b) => b.data?.groupId === groupId).length;
+                menu.innerHTML = `<div class="kb-menu-confirm">
+                  <p class="kb-menu-confirm-title">解散分组「${esc(group.name)}」？</p>
+                  <p class="kb-menu-confirm-desc">${memberCount ? `组内 ${memberCount} 个知识库将安全退回「未分组」，不会删除任何知识库。` : "仅移除该空分组，不会影响任何知识库。"}</p>
+                  <div class="kb-menu-confirm-actions">
+                    <button type="button" class="kb-menu-confirm-btn is-cancel" data-kb-grp-del-cancel>返回</button>
+                    <button type="button" class="kb-menu-confirm-btn is-danger" data-kb-grp-del-confirm="${esc(group.id)}">确认解散</button>
+                  </div>
+                </div>`;
+                OverlayStore.repositionActivePopover();
+                menu.querySelector("[data-kb-grp-del-cancel]")?.addEventListener("click", (ce) => {
+                  ce.stopPropagation();
+                  renderMain();
+                });
+                menu.querySelector("[data-kb-grp-del-confirm]")?.addEventListener("click", (ce) => {
+                  ce.stopPropagation();
+                  OverlayStore.closePopover("action");
+                  if (dissolveKnowledgeGroup(groupId)) {
+                    kbCtx.render();
+                    kbCtx.showToast(memberCount ? `已解散分组「${group.name}」，${memberCount} 个知识库已退回未分组` : `已解散分组「${group.name}」`);
+                  }
+                });
+              }
+            });
+          });
+        };
+        renderMain();
+      });
+    });
+  });
+
   // 分组标题行右侧操作：轻量确认解散分组（绝不删除任何知识库）
   workspace.querySelectorAll("[data-kb-grp-delete]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
@@ -6790,12 +6974,14 @@ export function bindKnowledgeWorkspace() {
         menu.style.overflowY = "";
         sec?.classList.add("is-menu-open");
         const memberCount = knowledgeBases().filter((b) => b.data?.groupId === groupId).length;
-        menu.innerHTML = `
-          <div class="kb-menu-label">解散分组「${esc(group.name)}」？</div>
-          <div class="kb-menu-hint">${memberCount ? `组内 ${memberCount} 个知识库将安全退回「未分组」，不会删除任何知识库。` : "仅移除该空分组，不会影响任何知识库。"}</div>
-          <button type="button" class="kb-menu-item danger" data-kb-grp-del-confirm="${esc(group.id)}">确认解散分组</button>
-          <button type="button" class="kb-menu-item" data-kb-grp-del-cancel>取消</button>
-        `;
+        menu.innerHTML = `<div class="kb-menu-confirm">
+          <p class="kb-menu-confirm-title">解散分组「${esc(group.name)}」？</p>
+          <p class="kb-menu-confirm-desc">${memberCount ? `组内 ${memberCount} 个知识库将安全退回「未分组」，不会删除任何知识库。` : "仅移除该空分组，不会影响任何知识库。"}</p>
+          <div class="kb-menu-confirm-actions">
+            <button type="button" class="kb-menu-confirm-btn is-cancel" data-kb-grp-del-cancel>取消</button>
+            <button type="button" class="kb-menu-confirm-btn is-danger" data-kb-grp-del-confirm="${esc(group.id)}">确认解散</button>
+          </div>
+        </div>`;
         OverlayStore.openPopover({
           id: `kb-grp-delete:${groupId}`,
           type: "kb-node-menu",
@@ -7006,15 +7192,21 @@ export function bindKnowledgeWorkspace() {
             } else if (act === "move-group") {
               renderMoveGroupMenu();
             } else if (act === "edit") {
-              menu.innerHTML = `<form class="kb-menu-tag-form" style="flex-direction:column;gap:6px;padding:6px" data-kb-bedit-form>
-                <div style="display:flex;gap:6px">
-                  <input type="text" maxlength="4" style="width:44px;text-align:center" value="${esc(kb.data?.emoji || "▤")}" data-kb-be-emoji placeholder="图标" />
-                  <input type="text" maxlength="60" value="${esc(kb.title || "")}" data-kb-be-title placeholder="知识库名称" />
-                </div>
-                <input type="text" maxlength="120" value="${esc(kb.data?.description || "")}" data-kb-be-desc placeholder="一句话简介（可选）" />
-                <button type="submit">保存信息</button>
-              </form>`;
+              menu.innerHTML = `
+                <button type="button" class="kb-menu-item" data-kb-be-back>← 返回</button>
+                <form class="kb-menu-tag-form" style="flex-direction:column;gap:8px;padding:6px" data-kb-bedit-form>
+                  <div style="display:flex;gap:6px">
+                    <input type="text" class="kb-menu-emoji-input" maxlength="4" value="${esc(kb.data?.emoji || "▤")}" data-kb-be-emoji placeholder="图标" />
+                    <input type="text" maxlength="60" value="${esc(kb.title || "")}" data-kb-be-title placeholder="知识库名称" />
+                  </div>
+                  <input type="text" maxlength="120" value="${esc(kb.data?.description || "")}" data-kb-be-desc placeholder="一句话简介（可选）" />
+                  <button type="submit">保存信息</button>
+                </form>`;
               OverlayStore.repositionActivePopover();
+              menu.querySelector("[data-kb-be-back]")?.addEventListener("click", (be) => {
+                be.stopPropagation();
+                renderMainMenu();
+              });
               menu.querySelector("[data-kb-be-title]")?.focus();
               menu.querySelector("[data-kb-bedit-form]")?.addEventListener("submit", (fe) => {
                 fe.preventDefault();
@@ -7042,9 +7234,14 @@ export function bindKnowledgeWorkspace() {
               });
             } else if (act === "delete") {
               const docCount = countKbDescendants(kb.id);
-              menu.innerHTML = `<div class="kb-menu-label">确认删除「${esc(kb.title || "知识库")}」${docCount ? `（含 ${docCount} 篇文档）` : ""}？</div>
-                <button type="button" class="kb-menu-item danger" data-kb-bm-confirm>确认移入回收站</button>
-                <button type="button" class="kb-menu-item" data-kb-bm-cancel>取消</button>`;
+              menu.innerHTML = `<div class="kb-menu-confirm">
+                <p class="kb-menu-confirm-title">确认删除「${esc(kb.title || "知识库")}」？</p>
+                <p class="kb-menu-confirm-desc">${docCount ? `将连同库内 ${docCount} 篇文档一并移入回收箱，可在回收箱恢复。` : "该知识库将移入回收箱，可在回收箱恢复。"}</p>
+                <div class="kb-menu-confirm-actions">
+                  <button type="button" class="kb-menu-confirm-btn is-cancel" data-kb-bm-cancel>取消</button>
+                  <button type="button" class="kb-menu-confirm-btn is-danger" data-kb-bm-confirm>移入回收站</button>
+                </div>
+              </div>`;
               OverlayStore.repositionActivePopover();
               menu.querySelector("[data-kb-bm-cancel]")?.addEventListener("click", (ce) => { ce.stopPropagation(); closeBaseMenu(); });
               menu.querySelector("[data-kb-bm-confirm]")?.addEventListener("click", (ce) => {
@@ -7716,9 +7913,10 @@ export function bindKnowledgeWorkspace() {
       section.innerHTML = `<button type="button" class="kb-backlinks-toggle kb-linked-notes-toggle" data-kb-toggle-linked-notes>${kbState.linkedNotesOpen ? "▾" : "▸"} 关联小记（${linkedNotes.length}）</button>
         ${kbState.linkedNotesOpen ? `<div class="kb-linked-notes-list">${linkedNotes.map((item) => `<article class="kb-linked-note-card">
           <div class="kb-linked-note-head">
-            <span class="kb-linked-note-meta">${esc(item.timeLabel)}${item.tags.length ? ` · ${esc(item.tags.join(" · "))}` : ""}</span>
+            <span class="kb-linked-note-meta" title="${esc(item.tags.join(" · "))}">${esc(item.timeLabel)}${item.tags.length ? ` · ${esc(item.tags[0])}` : ""}</span>
             <div class="kb-linked-note-actions">
-              <button type="button" class="kb-linked-note-btn" data-kb-view-linked-note="${esc(item.id)}">查看</button>
+              <button type="button" class="kb-linked-note-btn" data-kb-copy-linked-note="${esc(item.id)}">复制原文</button>
+              <button type="button" class="kb-linked-note-btn" data-kb-jump-linked-note="${esc(item.id)}">跳转到小记</button>
               ${!item.isOriginNote ? `<button type="button" class="kb-linked-note-btn is-insert" data-kb-insert-linked-note="${esc(item.id)}">＋ 插入正文</button>` : ""}
             </div>
           </div>
@@ -7734,9 +7932,13 @@ export function bindKnowledgeWorkspace() {
         kbState.linkedNotesOpen = !kbState.linkedNotesOpen;
         renderLinkedNotesSection();
       });
-      scopeEl?.querySelectorAll("[data-kb-view-linked-note]").forEach((btn) => btn.addEventListener("click", (ev) => {
+      scopeEl?.querySelectorAll("[data-kb-copy-linked-note]").forEach((btn) => btn.addEventListener("click", (ev) => {
         ev.stopPropagation();
-        kbCtx.openNoteSourcePreview?.(btn.dataset.kbViewLinkedNote || "");
+        void kbCtx.copyNoteSourceById?.(btn.dataset.kbCopyLinkedNote || "");
+      }));
+      scopeEl?.querySelectorAll("[data-kb-jump-linked-note]").forEach((btn) => btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        kbCtx.jumpToNoteById?.(btn.dataset.kbJumpLinkedNote || "");
       }));
       scopeEl?.querySelectorAll("[data-kb-insert-linked-note]").forEach((btn) => btn.addEventListener("click", (ev) => {
         ev.stopPropagation();
@@ -7818,7 +8020,7 @@ function openCoverPicker(page, anchorEl) {
       const quickTags = ["自然风景", "极简建筑", "桌面办公", "星空宇宙", "海洋", "抽象艺术"];
       bodyHtml = `
         <form class="kb-cover-search-form" data-kb-cp-search-form>
-          <input class="kb-picker-search" type="search" value="${esc(photoQuery)}" placeholder="搜索在线高清图库（输入关键词回车）…" data-kb-cp-search />
+          <input class="kb-picker-search" type="search" value="${esc(photoQuery)}" placeholder="搜索在线高清图库…" data-kb-cp-search />
           <button type="submit" class="button quiet">搜索</button>
         </form>
         <div class="kb-cover-topic-chips">${quickTags.map((t) => `<button type="button" data-kb-cp-topic="${esc(t)}">${esc(t)}</button>`).join("")}</div>

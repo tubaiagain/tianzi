@@ -22,6 +22,10 @@ import {
   htmlToKnowledgeBlocks,
   getActiveKbId,
   setActiveKbId,
+  getKnowledgeHomeMenuState,
+  setKnowledgeMobileViewMode,
+  setKnowledgeSortMode,
+  startCreateKnowledgeGroup,
   handleKnowledgeBack,
   migrateKnowledgeEntries,
   openCreateKnowledgeBaseModal,
@@ -1666,7 +1670,7 @@ function syncNoteCardC4KbButton(cardEl, noteId) {
   const btn = cardEl?.querySelector("[data-note-c4='kb-link']");
   if (!btn) return;
   const count = getLinkedKnowledgeDocsForNote(noteId).length;
-  btn.textContent = count > 0 ? `关联知识库·${count}` : "关联知识库";
+  btn.textContent = "关联知识库";
   btn.classList.toggle("has-links", count > 0);
 }
 
@@ -1848,7 +1852,7 @@ function noteCard(entry) {
   const inlineTags = tagList.length ? `<span class="note-card-tags-inline"><span class="note-card-meta-sep" aria-hidden="true"> · </span>${esc(tagList.join(" · "))}</span>` : "";
   const isC4Focused = NOTE_MOBILE_MQ.matches && focusedNoteCardId === entry.id;
   const kbCount = getLinkedKnowledgeDocsForNote(entry.id).length;
-  const kbBtnLabel = kbCount > 0 ? `关联知识库·${kbCount}` : "关联知识库";
+  const kbBtnLabel = "关联知识库";
   return `<div class="note-card-wrap" data-note-wrap="${esc(entry.id)}"><article class="note-card${isC4Focused ? " is-c4-focused" : ""}" data-note-card="${esc(entry.id)}" tabindex="0"><div class="note-card-head"><span class="note-card-meta-mobile"><time class="note-card-time-mobile" title="${esc(formatFullDate(created))}">${esc(noteTimeOnly(created))}</time>${inlineTags}</span><div class="note-menu-wrap"><button type="button" class="note-menu-trigger" data-note-menu-toggle aria-label="小记操作菜单" aria-expanded="false"><span class="note-menu-dots-h">···</span><svg class="note-menu-dots-v" viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5.5" r="1.65"/><circle cx="12" cy="12" r="1.65"/><circle cx="12" cy="18.5" r="1.65"/></svg></button></div><div class="note-c4-bar"${isC4Focused ? "" : " hidden"}><div class="note-c4-group"><button type="button" class="note-c4-btn is-primary" data-note-c4="edit">${NOTE_C4_EDIT_SVG}<span>编辑</span></button><button type="button" class="note-c4-btn is-soft" data-note-c4="copy">复制</button><button type="button" class="note-c4-btn is-soft" data-note-c4="to-todo">转待办</button><button type="button" class="note-c4-btn is-kb${kbCount > 0 ? " has-links" : ""}" data-note-c4="kb-link">${esc(kbBtnLabel)}</button></div><button type="button" class="note-c4-close" data-note-c4="close" aria-label="收起操作栏">×</button></div></div><div class="note-card-top"><div class="note-card-body">${bodyHtml}</div></div><div class="note-card-footer"><span class="note-card-tags">${tagList.map((tag) => `<i class="tag">${esc(tag)}</i>`).join("")}</span><button type="button" class="note-card-expand-btn" data-note-expand hidden aria-expanded="false">展开</button><time class="note-card-time-desktop" title="${esc(formatFullDate(created))}">${shortDate(created)}</time></div></article></div>`;
 }
 function bindNoteCardEdit(cardEl, { skipCollapse = false } = {}) {
@@ -6157,6 +6161,14 @@ function renderNoteTagPillsOnly(pickerId = "note-tag-picker") {
       }
     });
   });
+
+  const wrap = scroller.closest(".note-tag-scroll-wrap");
+  if (wrap) {
+    requestAnimationFrame(() => {
+      const overflowing = scroller.scrollWidth > scroller.clientWidth + 1;
+      wrap.classList.toggle("has-overflow", overflowing);
+    });
+  }
 }
 
 function ensureNoteTagPickerShell(pickerId) {
@@ -9287,7 +9299,7 @@ function renderNoteModalDerivedLinks(noteId) {
   }
   const { todos, docs } = getDerivedLinksForNote(noteId);
   if (toTodoBtn) toTodoBtn.textContent = todos.length ? `转为待办 · ${todos.length}` : "转为待办";
-  if (toKbBtn) toKbBtn.textContent = docs.length ? `关联知识库 · ${docs.length}` : "关联知识库";
+  if (toKbBtn) toKbBtn.textContent = "关联知识库";
   if (!field || !listEl) return;
   if (!todos.length && !docs.length) {
     field.hidden = true;
@@ -9470,11 +9482,19 @@ function jumpToTodoById(todoId) {
   });
 }
 
-document.querySelector("#note-source-preview-copy-btn")?.addEventListener("click", async () => {
-  const note = entries.find((item) => item.id === noteSourcePreviewId && item.kind === "notes");
-  if (!note) return;
+async function copyNoteSourceById(noteId) {
+  const note = entries.find((item) => item.id === noteId && item.kind === "notes");
+  if (!note) {
+    showToast("原小记已不存在");
+    return false;
+  }
   const ok = await copyNoteFullText(note);
   showToast(ok ? "原文已复制" : "复制失败，请手动复制");
+  return ok;
+}
+
+document.querySelector("#note-source-preview-copy-btn")?.addEventListener("click", async () => {
+  await copyNoteSourceById(noteSourcePreviewId);
 });
 
 document.querySelector("#note-source-preview-jump-btn")?.addEventListener("click", async () => {
@@ -9974,11 +9994,26 @@ async function convertNoteToTodo(id, { deleteOriginal = false, splitPlainLines =
   showToast(convertedLabel);
 }
 
-async function convertNoteToKnowledge(id, { deleteOriginal = false, targetKbId = "", title = "" } = {}) {
+async function convertNoteToKnowledge(id, { deleteOriginal = false, targetKbId = "", title = "", fillBody = true } = {}) {
   const entry = entries.find((item) => item.id === id && item.kind === "notes");
   if (!entry) return null;
-  const blocks = noteToKnowledgeBlocks(entry.id);
-  if (!blocks.length) { showToast("小记内容为空，无法新建"); return null; }
+  const shouldFill = Boolean(fillBody);
+  const blocks = shouldFill
+    ? noteToKnowledgeBlocks(entry.id)
+    : [{
+        id: crypto.randomUUID(),
+        type: "paragraph",
+        html: "",
+        text: "",
+        checked: false,
+        open: true,
+        emoji: "💡",
+        lang: "text",
+        rows: [["维度", "方案 A", "方案 B"], ["要点", "", ""]],
+        url: "",
+        indent: 0
+      }];
+  if (shouldFill && !blocks.length) { showToast("小记内容为空，无法新建"); return null; }
   const now = new Date().toISOString();
   const nowMs = Date.parse(now);
 
@@ -9995,15 +10030,15 @@ async function convertNoteToKnowledge(id, { deleteOriginal = false, targetKbId =
     id: crypto.randomUUID(),
     kind: "knowledge",
     title: customTitle || makeNoteTitle(entry.content, entry.createdAt || now),
-    content: blocksToPlainText(blocks),
-    tags: [...(entry.tags || [])],
+    content: shouldFill ? blocksToPlainText(blocks) : "",
+    tags: shouldFill ? [...(entry.tags || [])] : [],
     data: {
       entityType: "doc",
-      fromNoteId: entry.id,
+      fromNoteId: shouldFill ? entry.id : "",
       parentId: effectiveParentId,
       kbId: effectiveParentId,
       sortOrder: siblingCount,
-      emoji: "📝",
+      emoji: shouldFill ? "📝" : "📄",
       font: "sans",
       deletedAt: null,
       deleteType: null,
@@ -10082,6 +10117,16 @@ async function toggleNoteKnowledgeLink(noteId, docId) {
   return !isAlreadyLinked;
 }
 
+const NOTE_KB_LINK_FILL_BODY_KEY = "tianzi.note-kb-link-fill-body.v1";
+
+function readNoteKbLinkFillBodyPref() {
+  try {
+    return localStorage.getItem(NOTE_KB_LINK_FILL_BODY_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
 let noteKbLinkState = null;
 
 function getNoteKbLinkDefaultTitle(note) {
@@ -10114,6 +10159,7 @@ function getActiveKnowledgeDocsForLink(query = "") {
 function renderNoteKbLinkSheet() {
   const st = noteKbLinkState;
   const attachedEl = document.querySelector("#note-kb-link-attached");
+  const createSlotEl = document.querySelector("#note-kb-link-create-slot");
   const contentEl = document.querySelector("#note-kb-link-content");
   const searchEl = document.querySelector("#note-kb-link-search");
   const clearEl = document.querySelector("#note-kb-link-search-clear");
@@ -10143,6 +10189,10 @@ function renderNoteKbLinkSheet() {
   const exactExists = Boolean(q && matched.some((item) => item.title.trim().toLowerCase() === q.toLowerCase()));
 
   if (isMiss || st.manualCreate) {
+    if (createSlotEl) {
+      createSlotEl.innerHTML = "";
+      createSlotEl.hidden = true;
+    }
     const suggested = q || getNoteKbLinkDefaultTitle(note);
     const titleValue = st.createTitle !== null ? st.createTitle : suggested;
     const { quickItems, otherItems } = getNoteToKbTargetGroups(note);
@@ -10157,6 +10207,10 @@ function renderNoteKbLinkSheet() {
           return `<button type="button" class="note-kb-link-kb-pill${active ? " is-active" : ""}" data-nkl-kb="${esc(kb.id)}" aria-pressed="${active}">${esc(kb.data?.emoji || "▤")} ${esc(kb.title || "未命名")}</button>`;
         }).join("")}
       </div>
+      <label class="note-kb-link-fill-toggle">
+        <input type="checkbox" id="note-kb-link-fill-body"${st.fillBody ? " checked" : ""} />
+        <span>同时将小记内容填入正文</span>
+      </label>
       <div class="note-kb-link-create-actions">
         ${st.manualCreate && !isMiss ? `<button type="button" class="button quiet note-kb-link-back-btn" data-nkl-cancel-create>返回</button>` : ""}
         <button type="button" class="button primary note-kb-link-submit-btn" data-nkl-confirm-create>新建并关联</button>
@@ -10180,7 +10234,12 @@ function renderNoteKbLinkSheet() {
   }).join("");
 
   const createTriggerLabel = q ? `＋ 新建「${q.slice(0, 18)}」并关联` : "＋ 新建文档并关联";
-  contentEl.innerHTML = `${listHtml ? `<div class="app-sheet-card note-kb-link-list">${listHtml}</div>` : ""}${!exactExists ? `<button type="button" class="note-kb-link-create-trigger" data-nkl-start-create>${esc(createTriggerLabel)}</button>` : ""}`;
+  const createTriggerHtml = !exactExists ? `<button type="button" class="note-kb-link-create-trigger" data-nkl-start-create>${esc(createTriggerLabel)}</button>` : "";
+  if (createSlotEl) {
+    createSlotEl.innerHTML = createTriggerHtml;
+    createSlotEl.hidden = !createTriggerHtml;
+  }
+  contentEl.innerHTML = listHtml ? `<div class="app-sheet-card note-kb-link-list">${listHtml}</div>` : (!createSlotEl && createTriggerHtml ? createTriggerHtml : "");
 }
 
 async function openNoteKbLinkModal(noteId) {
@@ -10197,7 +10256,8 @@ async function openNoteKbLinkModal(noteId) {
     query: "",
     manualCreate: false,
     createTitle: null,
-    targetKbId: ""
+    targetKbId: "",
+    fillBody: readNoteKbLinkFillBodyPref()
   };
   renderNoteKbLinkSheet();
   showModal("note-kb-link-modal", { expectKeyboard: false });
@@ -10226,6 +10286,15 @@ document.querySelector("#note-kb-link-modal")?.addEventListener("input", (event)
   }
 });
 
+document.querySelector("#note-kb-link-modal")?.addEventListener("change", (event) => {
+  if (!noteKbLinkState) return;
+  if (event.target?.id === "note-kb-link-fill-body") {
+    const checked = Boolean(event.target.checked);
+    noteKbLinkState.fillBody = checked;
+    try { localStorage.setItem(NOTE_KB_LINK_FILL_BODY_KEY, checked ? "1" : "0"); } catch {}
+  }
+});
+
 document.querySelector("#note-kb-link-modal")?.addEventListener("keydown", async (event) => {
   if (event.key !== "Enter" || !noteKbLinkState) return;
   if (event.target?.id === "note-kb-link-new-title") {
@@ -10233,8 +10302,9 @@ document.querySelector("#note-kb-link-modal")?.addEventListener("keydown", async
     const chosenTitle = event.target.value || noteKbLinkState.query || "";
     const targetKbId = noteKbLinkState.targetKbId || "";
     const noteId = noteKbLinkState.noteId;
+    const fillBody = Boolean(noteKbLinkState.fillBody);
     closeModal("note-kb-link-modal");
-    await convertNoteToKnowledge(noteId, { deleteOriginal: false, targetKbId, title: chosenTitle });
+    await convertNoteToKnowledge(noteId, { deleteOriginal: false, targetKbId, title: chosenTitle, fillBody });
   }
 });
 
@@ -10283,8 +10353,9 @@ document.querySelector("#note-kb-link-modal")?.addEventListener("click", async (
     const chosenTitle = titleInput ? titleInput.value : (noteKbLinkState.query || "");
     const targetKbId = noteKbLinkState.targetKbId || "";
     const noteId = noteKbLinkState.noteId;
+    const fillBody = Boolean(noteKbLinkState.fillBody);
     closeModal("note-kb-link-modal");
-    await convertNoteToKnowledge(noteId, { deleteOriginal: false, targetKbId, title: chosenTitle });
+    await convertNoteToKnowledge(noteId, { deleteOriginal: false, targetKbId, title: chosenTitle, fillBody });
   }
 });
 function openNoteHistory(id) {
@@ -11561,6 +11632,52 @@ function renderMobileTopbarMenu() {
     });
     return;
   }
+  if (currentView === "knowledge" && !getActiveKbId()) {
+    const kbMenu = getKnowledgeHomeMenuState();
+    const kbPlusSvg = `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>`;
+    const kbGroupSvg = `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/><path d="M12 11v5M9.5 13.5h5"/></svg>`;
+    menu.classList.add("is-todo-menu");
+    menu.innerHTML = `<button type="button" class="todo-topbar-menu-item" data-kb-top-action="new-kb"><span class="todo-topbar-menu-icon">${kbPlusSvg}</span><span>新建知识库</span></button>
+      <button type="button" class="todo-topbar-menu-item" data-kb-top-action="new-group"><span class="todo-topbar-menu-icon">${kbGroupSvg}</span><span>新建分组</span></button>
+      <button type="button" class="todo-topbar-menu-item" data-kb-top-action="trash"><span class="todo-topbar-menu-icon">${TODO_TRASH_ICON_SVG}</span><span>回收箱</span>${kbMenu.trashCount ? `<span class="todo-topbar-menu-badge">${kbMenu.trashCount}</span>` : ""}</button>
+      <div class="todo-topbar-menu-divider" role="separator"></div>
+      <div class="todo-topbar-menu-section-label">展示方式</div>
+      <div class="todo-topbar-menu-seg" role="group" aria-label="知识库展示方式">
+        <button type="button" class="${kbMenu.viewMode === "list" ? "active" : ""}" data-kb-top-view="list">列表</button>
+        <button type="button" class="${kbMenu.viewMode === "grid" ? "active" : ""}" data-kb-top-view="grid">卡片</button>
+      </div>
+      <div class="todo-topbar-menu-section-label">排序方式</div>
+      <div class="todo-topbar-menu-seg" role="group" aria-label="知识库排序方式">
+        <button type="button" class="${kbMenu.sortMode === "updated" ? "active" : ""}" data-kb-top-sort="updated">更新时间</button>
+        <button type="button" class="${kbMenu.sortMode === "name" ? "active" : ""}" data-kb-top-sort="name">名称</button>
+        <button type="button" class="${kbMenu.sortMode === "custom" ? "active" : ""}" data-kb-top-sort="custom">自定义</button>
+      </div>`;
+    menu.querySelectorAll("[data-kb-top-action]").forEach((btn) => {
+      btn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        closeMobileTopbarMenu();
+        const act = btn.dataset.kbTopAction;
+        if (act === "new-kb") openCreateKnowledgeBaseModal();
+        else if (act === "new-group") startCreateKnowledgeGroup();
+        else if (act === "trash") openKnowledgeTrash();
+      });
+    });
+    menu.querySelectorAll("[data-kb-top-view]").forEach((btn) => {
+      btn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        setKnowledgeMobileViewMode(btn.dataset.kbTopView);
+        closeMobileTopbarMenu();
+      });
+    });
+    menu.querySelectorAll("[data-kb-top-sort]").forEach((btn) => {
+      btn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        setKnowledgeSortMode(btn.dataset.kbTopSort);
+        closeMobileTopbarMenu();
+      });
+    });
+    return;
+  }
   menu.classList.remove("is-todo-menu");
   let items = [];
   if (currentView === "novels") {
@@ -12455,6 +12572,7 @@ setKnowledgeContext({
   openNoteSourcePreview,
   getLinkedNotesForKnowledgeDoc,
   noteToKnowledgeBlocks,
+  copyNoteSourceById,
   jumpToNoteById,
   openSelectSheet,
   enhanceNativeSelect

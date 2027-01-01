@@ -237,10 +237,23 @@ body.kb-focus-mode .kb-workspace.is-collapsed .kb-sidebar{top:0;height:100vh}
 .kb-drag-ghost{position:fixed;top:-999px;left:-999px;display:inline-flex;align-items:center;gap:6px;max-width:200px;padding:6px 12px 6px 8px;border-radius:7px;background:#eef4ec;border:1px solid #c5d5c1;box-shadow:0 8px 20px rgba(73,108,87,.16);color:#273b2d;font-size:12px;font-weight:500;pointer-events:none;z-index:180}
 .kb-drag-ghost-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .kb-drag-badge{position:absolute;top:-7px;right:-7px;min-width:18px;height:18px;padding:0 5px;border-radius:999px;background:#496c57;color:#fff;font-size:10.5px;font-weight:700;display:grid;place-items:center;box-shadow:0 2px 6px rgba(0,0,0,.18)}
-.kb-menu-tag-form{display:flex;gap:4px;padding:4px 6px}
-.kb-menu-tag-form input{flex:1;min-width:0;border:1px solid #d9dce0;border-radius:5px;padding:4px 7px;font-size:11.5px;outline:0}
-.kb-menu-tag-form input:focus{border-color:#2383e2}
-.kb-menu-tag-form button{border:0;border-radius:5px;background:#2383e2;color:#fff;padding:4px 8px;font-size:11px;cursor:pointer}
+.kb-menu-tag-form{display:flex;gap:6px;padding:6px}
+.kb-menu-tag-form input{flex:1;min-width:0;border:1px solid #dfe2d9;border-radius:10px;background:#fbfaf7;color:#1f2521;padding:7px 10px;font:400 13px/1.3 "Noto Sans SC",sans-serif;outline:0;transition:border-color .14s,background .14s,box-shadow .14s}
+.kb-menu-tag-form input::placeholder{color:#9aa098}
+.kb-menu-tag-form input:focus{border-color:#496c57;background:#fff;box-shadow:0 0 0 2.5px rgba(73,108,87,.12)}
+.kb-menu-tag-form input.kb-menu-emoji-input{flex:none;width:46px;padding:7px 4px;text-align:center}
+.kb-menu-tag-form button[type="submit"],.kb-menu-tag-form button:not(.kb-menu-item){border:0;border-radius:10px;background:#284638;color:#fff;padding:8px 12px;font:500 13px/1.2 "Noto Sans SC",sans-serif;cursor:pointer;transition:background .14s,transform .1s}
+.kb-menu-tag-form button[type="submit"]:hover,.kb-menu-tag-form button:not(.kb-menu-item):hover{background:#31513e}
+.kb-menu-tag-form button[type="submit"]:active{transform:scale(.98)}
+.kb-menu-confirm{display:flex;flex-direction:column;gap:8px;padding:8px 8px 6px}
+.kb-menu-confirm-title{margin:0;font:600 13.5px/1.35 "Noto Sans SC",sans-serif;color:#1f2521}
+.kb-menu-confirm-desc{margin:0;font:400 12px/1.5 "Noto Sans SC",sans-serif;color:#757c75}
+.kb-menu-confirm-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:4px}
+.kb-menu-confirm-btn{border:0;border-radius:10px;padding:8px 10px;font:500 12.5px/1.2 "Noto Sans SC",sans-serif;cursor:pointer;text-align:center;transition:background .14s,opacity .14s}
+.kb-menu-confirm-btn.is-cancel{background:#eff0ea;color:#3c443e}
+.kb-menu-confirm-btn.is-cancel:hover{background:#e4e6de}
+.kb-menu-confirm-btn.is-danger{background:#b84a39;color:#fff}
+.kb-menu-confirm-btn.is-danger:hover{background:#a33f2f}
 .kb-side-bottom{padding:8px;border-top:1px solid #e9e9e7;display:grid;gap:6px}
 .kb-side-new-btn{width:100%;border:1px solid #e2e2df;border-radius:8px;background:#fff;padding:8px;color:#37352f;font-size:12px;font-weight:600;cursor:pointer}
 .kb-side-new-btn:hover{background:#f0f0ed}
@@ -955,13 +968,22 @@ body.kb-lobby-dragging *{cursor:grabbing!important}
 .kb-cmd-kb-icon.is-image img{border-radius:3px;object-fit:cover;display:block}
 .kb-cmd-kb-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .kb-cmd-hl{background:#d7e8d4;color:#243829;border-radius:3px;padding:0 2px}
+@media(max-width:700px){
+  .kb-cmd-esc,
+  .kb-side-btn kbd,
+  .kb-menu-shortcut,
+  .note-tag-create-enter{
+    display:none!important
+  }
+}
 @media(max-width:520px){
   .kb-cmd-search{gap:6px;padding:10px 10px}
   .kb-cmd-scope-btn{padding:3px 7px;font-size:11px}
   .kb-cmd-kb-tag{max-width:118px;font-size:10.5px}
 }
 
-.kb-mobile-tabs{display:none}
+.kb-mobile-tabs,.kb-home-mobile-tabs,.kb-group-mobile-more-btn,.kb-home-aside-count,.kb-pin-badge,.kb-base-row-sub{display:none}
+.kb-base-row-text,.kb-base-row-title-line{display:contents}
 @media(max-width:700px){
   .main-area:has(#kb-workspace) .content{flex:1;min-height:0;overflow:hidden}
   body.kb-focus-mode .kb-workspace,.kb-workspace{display:flex;flex-direction:column;flex:1;min-height:0;height:auto;width:100%;max-width:100%;overflow:hidden}
@@ -986,15 +1008,69 @@ body.kb-lobby-dragging *{cursor:grabbing!important}
   .kb-card-col-resizer{display:none}
   .kb-page-title{font-size:26px}
   .kb-bases-grid{grid-template-columns:minmax(0,1fr)}
-  .kb-base-list-head,.kb-base-row{grid-template-columns:minmax(0,1fr) auto auto auto;gap:8px;padding:0 10px}
-  .kb-base-list-head .kb-col-doc,.kb-base-row .kb-col-doc{display:none}
-  .kb-workspace.is-kb-home{height:auto;flex:1;min-height:0;overflow:hidden}
-  .kb-home-shell{flex:1;min-height:0;display:flex;flex-direction:column;overflow-y:auto;-webkit-overflow-scrolling:touch}
-  .kb-home-main,.kb-home-aside{flex:none;height:auto;overflow:visible}
-  .kb-home-main-scroll{padding:18px 14px 24px}
-  .kb-home-aside-scroll{padding:18px 14px 72px}
+  .kb-workspace.is-kb-home{height:auto;flex:1;min-height:0;overflow:hidden;background:#f5f4f0}
+  .kb-home-shell{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;background:#f5f4f0}
+  .kb-home-mobile-tabs{display:flex;flex:none;padding:9px 14px 8px;background:rgba(251,250,247,.96);border-bottom:1px solid #e9e9e1}
+  .kb-home-mobile-tabs-track{flex:1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px;padding:3px;border-radius:11px;background:#eceee7}
+  .kb-home-mobile-tab{border:0;border-radius:8px;background:transparent;padding:7px 10px;font:500 13px/1.2 "Noto Sans SC",sans-serif;color:#5d645d;display:inline-flex;align-items:center;justify-content:center;gap:5px;cursor:pointer;transition:background .15s,color .15s,box-shadow .15s}
+  .kb-home-mobile-tab.active{background:#fff;color:#284638;font-weight:600;box-shadow:0 1px 3px rgba(20,30,24,.09)}
+  .kb-home-mobile-tab-cnt{font-size:11.5px;font-weight:500;color:#8a9088;font-variant-numeric:tabular-nums}
+  .kb-home-mobile-tab.active .kb-home-mobile-tab-cnt{color:#5c7a64}
+  .kb-home-shell.is-mobile-tab-kbs .kb-home-aside{display:none}
+  .kb-home-shell.is-mobile-tab-recent .kb-home-main{display:none}
+  .kb-home-main,.kb-home-aside{flex:1;min-height:0;height:auto;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;scrollbar-width:none;-ms-overflow-style:none;border-top:0;border-left:0;background:#f5f4f0}
+  .kb-home-main::-webkit-scrollbar,.kb-home-aside::-webkit-scrollbar{display:none}
+  .kb-home-main-scroll{overflow:visible;padding:12px 14px 82px}
+  .kb-home-aside-scroll{overflow:visible;padding:12px 14px 82px}
+  .kb-dashboard-head,.kb-base-list-head,.kb-group-drag-handle,.kb-group-actions{display:none!important}
+  .kb-group-mobile-more-btn{display:grid;place-items:center;width:28px;height:28px;border:0;border-radius:8px;background:transparent;color:#788078;flex:none;cursor:pointer;padding:0}
+  .kb-group-mobile-more-btn:active{background:#e9ece5;color:#284638}
+  .kb-group-section.is-mobile-top-pinned{margin-bottom:12px}
+  .kb-group-header{padding:2px 2px 4px;margin-bottom:4px;min-height:30px}
+  .kb-lobby-sections.is-list-view .kb-bases-list{background:#fff;border:1px solid #e4e5dc;border-radius:14px;box-shadow:0 1px 2px rgba(28,38,30,.035);overflow:hidden}
+  .kb-base-row{grid-template-columns:minmax(0,1fr) auto auto;gap:8px;height:auto;min-height:54px;padding:10px 8px 10px 12px;border-bottom:1px solid #f1f1eb;background:#fff}
+  .kb-base-row.is-pinned{background:#fafcf9}
+  .kb-base-row .kb-col-doc,.kb-base-row .kb-col-date,.kb-base-row .kb-base-pin-btn{display:none!important}
+  .kb-base-row-icon{width:30px;height:30px;border-radius:8px;background:#f3f4ee;font-size:16px}
+  .kb-base-row-text{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
+  .kb-base-row-title-line{display:flex;align-items:center;gap:6px;min-width:0}
+  .kb-base-row-name{font:500 14px/1.3 "Noto Sans SC",sans-serif;color:#1f2521}
+  .kb-base-row-sub{display:block;font:400 11.5px/1.25 "Noto Sans SC",sans-serif;color:#8f958d}
+  .kb-base-row .kb-col-count{font-size:11.5px;color:#8f958d}
+  .kb-base-row .kb-row-more-btn{opacity:1;pointer-events:auto;width:28px;height:28px}
+  .kb-pin-badge{display:inline-flex;align-items:center;flex:none;font:600 10px/1 "Noto Sans SC",sans-serif;padding:2px 6px;border-radius:5px;background:#eaf0e8;color:#284638}
+  .kb-base-card .kb-base-pin-btn{display:none}
+  .kb-home-aside-top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;padding:0 2px}
+  .kb-home-aside-head{margin:0;flex:1;min-width:0}
+  .kb-home-aside-head h3{font:700 14.5px/1.25 "Noto Sans SC",sans-serif;color:#1f2521;display:inline-flex;align-items:center;gap:6px}
+  .kb-home-aside-count{display:inline;font:400 12px/1 "Noto Sans SC",sans-serif;color:#8f958d;font-variant-numeric:tabular-nums}
+  .kb-recent-mode-switch{display:inline-flex;grid-template-columns:none;gap:2px;padding:2px;margin:0;border:0;border-radius:9px;background:#eceee7;flex:none}
+  .kb-recent-mode-btn{height:26px;padding:0 11px;font-size:12px;border-radius:7px;color:#626962}
+  .kb-recent-mode-btn.active{color:#284638}
+  .kb-recent-time-groups{background:#fff;border:1px solid #e4e5dc;border-radius:14px;box-shadow:0 1px 2px rgba(28,38,30,.035);overflow:hidden;gap:0}
+  .kb-recent-time-section + .kb-recent-time-section{border-top:1px solid #f1f1eb}
+  .kb-recent-section-title{font:600 11.5px/1.2 "Noto Sans SC",sans-serif;color:#8f958d;padding:10px 13px 4px}
+  .kb-recent-list{gap:0}
+  .kb-recent-item{min-height:52px;border:0;border-radius:0;padding:10px 13px;gap:3px}
+  .kb-recent-item + .kb-recent-item{border-top:1px solid #f2f2ec}
+  .kb-recent-item:hover,.kb-recent-item:active{background:#f7f9f6;border-color:transparent}
+  .kb-recent-title{font-size:13.5px;color:#1f2521}
+  .kb-recent-title strong{font-weight:500}
+  .kb-recent-date{font-size:11.5px;color:#939991}
+  .kb-recent-crumb{font-size:11.5px;color:#8f958d}
+  .kb-recent-kb-groups{gap:10px}
+  .kb-recent-kb-group{background:#fff;border:1px solid #e4e5dc;border-radius:14px;box-shadow:0 1px 2px rgba(28,38,30,.035);overflow:hidden;gap:0}
+  .kb-recent-kb-head{padding:10px 12px;border-radius:0;background:#fafaf7;border-bottom:1px solid #f0f0ea}
+  .kb-recent-kb-group.is-collapsed .kb-recent-kb-head{border-bottom:0}
+  .kb-recent-kb-body{margin:0;padding:0;border-left:0;gap:0}
+  .kb-recent-kb-doc{height:auto;min-height:42px;padding:9px 13px;border-radius:0}
+  .kb-recent-kb-doc + .kb-recent-kb-doc{border-top:1px solid #f2f2ec}
+  .kb-recent-kb-more{width:100%;margin:0;padding:9px 13px;border-top:1px solid #f0f0ea;border-radius:0;background:#fafaf7;color:#284638;text-align:center}
   .kb-group-rename-input,.kb-group-inline-input{font-size:16px}
 }
+.todo-topbar-menu-seg{display:flex;gap:4px;padding:4px 6px 6px}
+.todo-topbar-menu-seg button{flex:1;border:1px solid #e2e4dc;border-radius:8px;background:#fafaf7;color:#555d56;padding:6px 4px;font:500 12px/1.15 "Noto Sans SC",sans-serif;cursor:pointer;white-space:nowrap}
+.todo-topbar-menu-seg button.active{background:#eaf0e8;border-color:#98b69d;color:#284638;font-weight:600}
 @media(max-width:700px),(hover:none){body.kb-focus-mode .app-edge-hotzone{display:none!important}}
 
 /* Rich web link inline modes, quick-switch bar, hover bubble & InfoCard link card */
@@ -2170,7 +2246,7 @@ body.kb-lobby-dragging *{cursor:grabbing!important}
   }
   #entry-modal.note-sheet-mode .note-tag-scroll-wrap{
     position:relative;
-    flex:1 1 auto;
+    flex:0 1 auto;
     min-width:0;
     display:flex;
     align-items:center;
@@ -2184,21 +2260,30 @@ body.kb-lobby-dragging *{cursor:grabbing!important}
     bottom:0;
     width:20px;
     background:linear-gradient(90deg,rgba(251,250,246,0),#fbfaf6 92%);
-    pointer-events:none
+    pointer-events:none;
+    opacity:0;
+    transition:opacity 140ms ease
+  }
+  #entry-modal.note-sheet-mode .note-tag-scroll-wrap.has-overflow::after{
+    opacity:1
   }
   #entry-modal.note-sheet-mode .note-tag-scroll{
     display:flex;
     align-items:center;
     gap:6px;
-    width:100%;
+    width:auto;
+    max-width:100%;
     min-width:0;
     overflow-x:auto;
     overflow-y:hidden;
-    padding-right:16px;
+    padding-right:0;
     scrollbar-width:none;
     -ms-overflow-style:none;
     -webkit-overflow-scrolling:touch;
     overscroll-behavior-x:contain
+  }
+  #entry-modal.note-sheet-mode .note-tag-scroll-wrap.has-overflow .note-tag-scroll{
+    padding-right:16px
   }
   #entry-modal.note-sheet-mode .note-tag-scroll::-webkit-scrollbar{
     display:none
@@ -8192,8 +8277,14 @@ form.search-box{
 }
 @media (max-width:700px){
   body.notes-view .note-card.is-c4-focused{
+    padding-top:11px;
     border-color:#496c57;
     box-shadow:0 8px 22px rgba(40,70,56,.11)
+  }
+  body.notes-view .note-card.is-c4-focused .note-card-head{
+    margin-bottom:10px;
+    padding-bottom:8px;
+    border-bottom:1px solid #f0f0ea
   }
   body.notes-view .note-card.is-c4-focused .note-card-meta-mobile,
   body.notes-view .note-card.is-c4-focused .note-menu-wrap{
@@ -8203,11 +8294,11 @@ form.search-box{
     display:flex;
     align-items:center;
     justify-content:space-between;
-    gap:4px;
+    gap:5px;
     width:100%;
     min-width:0;
     min-height:26px;
-    margin:-4px 0;
+    margin:0;
     animation:noteC4MorphIn 160ms cubic-bezier(.22,1,.36,1)
   }
   body.notes-view .note-c4-group{
@@ -8286,9 +8377,12 @@ form.search-box{
 .note-kb-link-body{
   display:flex;
   flex-direction:column;
-  gap:10px
+  gap:10px;
+  min-height:0;
+  overflow:hidden
 }
 .note-kb-link-attached{
+  flex:none;
   display:flex;
   flex-wrap:wrap;
   gap:6px
@@ -8327,6 +8421,7 @@ form.search-box{
   color:#b84a39
 }
 .note-kb-link-search-wrap{
+  flex:none;
   display:flex;
   align-items:center;
   gap:8px;
@@ -8370,12 +8465,30 @@ form.search-box{
   justify-content:center;
   cursor:pointer
 }
+.note-kb-link-create-slot{
+  flex:none
+}
+.note-kb-link-create-slot[hidden]{
+  display:none
+}
 .note-kb-link-content{
+  flex:1;
+  min-height:0;
+  overflow-y:auto;
+  overflow-x:hidden;
+  -webkit-overflow-scrolling:touch;
+  overscroll-behavior:contain;
+  scrollbar-width:none;
+  -ms-overflow-style:none;
   display:flex;
   flex-direction:column;
   gap:10px
 }
+.note-kb-link-content::-webkit-scrollbar{
+  display:none
+}
 .note-kb-link-list{
+  flex:none;
   padding:4px 0!important;
   overflow:hidden
 }
@@ -8452,6 +8565,7 @@ form.search-box{
   background:#f5f9f6
 }
 .note-kb-link-create-card{
+  flex:none;
   display:flex;
   flex-direction:column;
   gap:12px;
@@ -8491,6 +8605,22 @@ form.search-box{
   color:#fff;
   font-weight:500
 }
+.note-kb-link-fill-toggle{
+  display:inline-flex;
+  align-items:center;
+  gap:7px;
+  font:400 12.5px/1.3 "Noto Sans SC",sans-serif;
+  color:#4e564f;
+  cursor:pointer;
+  user-select:none
+}
+.note-kb-link-fill-toggle input{
+  width:15px;
+  height:15px;
+  margin:0;
+  accent-color:#3d5a4b;
+  flex:none
+}
 .note-kb-link-create-actions{
   display:flex;
   align-items:center;
@@ -8502,6 +8632,22 @@ form.search-box{
 .note-kb-link-submit-btn{
   flex:1;
   justify-content:center
+}
+@media(max-width:700px){
+  .note-kb-link-search-input,
+  .note-kb-link-create-title{
+    font-size:16px
+  }
+  html.tz-ime-open .note-kb-link-backdrop{
+    padding-bottom:var(--tz-ime-settled,0px)
+  }
+  html.tz-ime-open .note-kb-link-backdrop .note-kb-link-sheet{
+    max-height:min(88dvh,calc(var(--tz-ime-avail-h,100dvh) - 16px),calc(100dvh - var(--tz-ime-settled,0px) - 16px));
+    height:auto
+  }
+  html.tz-ime-open .note-kb-link-backdrop .note-kb-link-body{
+    padding-bottom:14px
+  }
 }
 
 /* Knowledge Base bottom bidirectional linked notes section */
@@ -8532,12 +8678,14 @@ form.search-box{
   display:flex;
   align-items:center;
   justify-content:space-between;
+  flex-wrap:nowrap;
   gap:8px
 }
 .kb-linked-note-meta{
   font:400 11.5px/1.25 "Noto Sans SC",sans-serif;
   color:#8f958d;
   min-width:0;
+  flex:1 1 0%;
   overflow:hidden;
   text-overflow:ellipsis;
   white-space:nowrap
@@ -8545,7 +8693,9 @@ form.search-box{
 .kb-linked-note-actions{
   display:flex;
   align-items:center;
-  gap:6px;
+  justify-content:flex-end;
+  flex-wrap:nowrap;
+  gap:5px;
   flex:none
 }
 .kb-linked-note-btn{
