@@ -2146,20 +2146,74 @@ body.kb-lobby-dragging *{cursor:grabbing!important}
     padding:0 0 2px;
     border-bottom:0
   }
+  #entry-modal.note-sheet-mode.is-tag-pop-open #modal-note-content{
+    max-height:calc(1.8em * 4);
+    opacity:.7;
+    transition:max-height 200ms cubic-bezier(.22,1,.36,1),opacity 160ms ease
+  }
+  #entry-modal.note-sheet-mode.is-tag-drawer-open #entry-form{
+    display:none!important
+  }
+  #entry-modal.note-sheet-mode.is-tag-drawer-open .modal{
+    padding:10px 18px calc(14px + env(safe-area-inset-bottom));
+    max-height:min(82dvh,calc(100dvh - var(--tz-ime-max-inset,0px) - 24px))
+  }
   #entry-modal.note-sheet-mode .note-tag-picker{
+    display:flex;
+    align-items:center;
     gap:6px;
     min-height:0;
-    align-items:center;
     flex-wrap:nowrap;
+    overflow:visible;
+    width:100%;
+    min-width:0
+  }
+  #entry-modal.note-sheet-mode .note-tag-scroll-wrap{
+    position:relative;
+    flex:1 1 auto;
+    min-width:0;
+    display:flex;
+    align-items:center;
     overflow:hidden
   }
-  #entry-modal.note-sheet-mode .tag-choice,
-  .note-tag-overflow-menu .tag-choice{
+  #entry-modal.note-sheet-mode .note-tag-scroll-wrap::after{
+    content:"";
+    position:absolute;
+    right:0;
+    top:0;
+    bottom:0;
+    width:20px;
+    background:linear-gradient(90deg,rgba(251,250,246,0),#fbfaf6 92%);
+    pointer-events:none
+  }
+  #entry-modal.note-sheet-mode .note-tag-scroll{
+    display:flex;
+    align-items:center;
+    gap:6px;
+    width:100%;
+    min-width:0;
+    overflow-x:auto;
+    overflow-y:hidden;
+    padding-right:16px;
+    scrollbar-width:none;
+    -ms-overflow-style:none;
+    -webkit-overflow-scrolling:touch;
+    overscroll-behavior-x:contain
+  }
+  #entry-modal.note-sheet-mode .note-tag-scroll::-webkit-scrollbar{
+    display:none
+  }
+  #entry-modal.note-sheet-mode .note-tag-input-slot{
     flex:none;
+    display:flex;
+    align-items:center
+  }
+  #entry-modal.note-sheet-mode .tag-choice{
+    flex:none;
+    display:inline-flex;
+    align-items:center;
+    gap:3px;
     max-width:min(176px,52vw);
-    overflow:hidden;
-    text-overflow:ellipsis;
-    white-space:nowrap;
     border:0;
     border-radius:999px;
     padding:4px 10px;
@@ -2168,80 +2222,55 @@ body.kb-lobby-dragging *{cursor:grabbing!important}
     font-size:12px;
     line-height:1.25
   }
-  #entry-modal.note-sheet-mode .tag-choice[hidden],
-  .note-tag-overflow-menu .tag-choice[hidden]{
-    display:none!important
+  #entry-modal.note-sheet-mode .tag-choice .tag-choice-text{
+    overflow:hidden;
+    text-overflow:ellipsis;
+    white-space:nowrap
   }
-  #entry-modal.note-sheet-mode .tag-choice::before,
-  .note-tag-overflow-menu .tag-choice::before{
-    content:"# ";
+  #entry-modal.note-sheet-mode .tag-choice::before{
+    content:"#";
     opacity:.72;
-    font-weight:500
+    font-weight:500;
+    flex:none
   }
-  #entry-modal.note-sheet-mode .tag-choice.selected,
-  .note-tag-overflow-menu .tag-choice.selected{
+  #entry-modal.note-sheet-mode .tag-choice.selected{
     background:#e6eee8;
     color:#31513e;
     font-weight:500
   }
-  #entry-modal.note-sheet-mode .note-tag-more-btn{
-    flex:none;
-    height:24px;
-    padding:0 9px;
-    border:0;
-    border-radius:999px;
-    background:#f0f1ee;
-    color:#5d645d;
-    font-size:12px;
-    font-weight:600;
-    line-height:1;
-    cursor:pointer;
-    white-space:nowrap
-  }
-  #entry-modal.note-sheet-mode .note-tag-more-btn.has-selected{
-    background:#e6eee8;
-    color:var(--green-dark)
-  }
-  .note-tag-overflow-menu{
-    position:fixed;
-    z-index:var(--z-l3-modal);
-    min-width:196px;
-    max-width:min(320px,calc(100vw - 36px));
-    max-height:180px;
-    overflow-y:auto;
-    padding:10px;
-    border:1px solid #e6e7e1;
-    border-radius:14px;
-    background:#fff;
-    box-shadow:0 12px 32px rgba(28,38,30,.14);
-    display:flex;
-    flex-wrap:wrap;
-    gap:7px
+  #entry-modal.note-sheet-mode .tag-choice.is-auto-default{
+    background:#eef2ed;
+    color:#496c57;
+    border:1px dashed #b9ccb9;
+    padding:3px 9px;
+    font-weight:400
   }
   #entry-modal.note-sheet-mode #note-tags-field .note-tag-add-input{
     flex:none;
     width:auto;
-    min-width:66px;
-    max-width:min(176px,52vw);
-    height:auto;
-    min-height:24px;
-    padding:4px 9px;
-    border:1px dashed #c8ccc5;
+    min-width:0;
+    max-width:min(168px,44vw);
+    height:26px;
+    min-height:26px;
+    padding:0 9px;
+    border:1px dashed #c5cac2;
     border-radius:999px;
-    background:transparent;
-    color:#5d645d;
+    background:#fbfaf6;
+    color:var(--green-dark);
     font-size:12px;
     line-height:1.25;
-    field-sizing:content
+    transition:border-color .16s ease,background .16s ease,box-shadow .16s ease
   }
   #entry-modal.note-sheet-mode #note-tags-field .note-tag-add-input::placeholder{
-    color:#7c827b
+    color:#7b827a
   }
-  #entry-modal.note-sheet-mode #note-tags-field .note-tag-add-input:focus{
+  #entry-modal.note-sheet-mode #note-tags-field .note-tag-add-input:focus,
+  #entry-modal.note-sheet-mode #note-tags-field .note-tag-add-input.is-pop-open{
     border-style:solid;
     border-color:var(--green);
     background:#fff;
-    color:var(--green-dark)
+    color:var(--green-dark);
+    box-shadow:0 0 0 2.5px rgba(73,108,87,.1)
   }
   #entry-modal.note-sheet-mode #modal-note-toolbar{
     order:3;
@@ -8543,8 +8572,517 @@ form.search-box{
   -webkit-box-orient:vertical;
   overflow:hidden
 }
-@media (prefers-reduced-motion:reduce){
-  body.notes-view .note-card.is-c4-focused .note-c4-bar{
+
+/* ---------- Redesigned Note Tag Selector (Desktop + Mobile Floating Combobox & Single-Backdrop Drawer) ---------- */
+.note-tag-scroll-wrap,
+.note-tag-scroll,
+.note-tag-input-slot{
+  display:contents
+}
+.tag-choice{
+  display:inline-flex;
+  align-items:center;
+  gap:3px
+}
+.tag-choice .tag-choice-text{
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap
+}
+.tag-choice.is-auto-default{
+  background:#eef2ed;
+  border:1px dashed #b9ccb9;
+  color:#496c57
+}
+.tag-choice-default{
+  font-size:10px;
+  opacity:.68;
+  font-weight:400;
+  flex:none
+}
+.tag-choice-x{
+  font-size:11px;
+  line-height:1;
+  opacity:.62;
+  margin-left:1px;
+  flex:none
+}
+@keyframes note-tag-pill-pop{
+  0%{transform:scale(.86);background:#d5e6d8}
+  100%{transform:scale(1)}
+}
+.tag-choice.is-just-added{
+  animation:note-tag-pill-pop 240ms cubic-bezier(.34,1.56,.64,1)
+}
+.note-tag-add-input{
+  width:auto;
+  min-width:0;
+  max-width:180px;
+  padding:6px 9px;
+  field-sizing:fixed;
+  transition:border-color .16s ease,background .16s ease,box-shadow .16s ease
+}
+.note-tag-add-input.is-pop-open{
+  border-style:solid;
+  border-color:#9eaf9d;
+  background:#fff;
+  box-shadow:0 0 0 3px rgba(116,145,113,.1)
+}
+
+/* Modeless In-Context Combobox Popover (Portal L2 / L3 in-modal) */
+.note-tag-combobox-popover{
+  position:fixed;
+  z-index:var(--z-l2-popover);
+  display:flex;
+  flex-direction:column;
+  background:#fff;
+  border:1px solid #e2e4dc;
+  border-radius:16px;
+  box-shadow:0 12px 34px rgba(24,34,27,.15),0 2px 8px rgba(24,34,27,.05);
+  overflow:hidden;
+  color:var(--ink);
+  animation:note-tag-pop-in 160ms cubic-bezier(.22,1,.36,1)
+}
+@keyframes note-tag-pop-in{
+  from{opacity:0;transform:translateY(5px) scale(.985)}
+  to{opacity:1;transform:translateY(0) scale(1)}
+}
+.note-tag-pop-head{
+  flex:none;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  padding:8px 12px 7px;
+  border-bottom:1px solid #f0f0ea;
+  background:#fbfaf7
+}
+.note-tag-pop-hint{
+  font-size:11px;
+  line-height:1.3;
+  color:#858c84;
+  min-width:0;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap
+}
+.note-tag-pop-head-actions{
+  flex:none;
+  display:flex;
+  align-items:center;
+  gap:6px
+}
+.note-tag-pop-all{
+  border:0;
+  background:transparent;
+  color:var(--green);
+  font-size:12px;
+  font-weight:500;
+  padding:2px 4px;
+  cursor:pointer;
+  white-space:nowrap
+}
+.note-tag-pop-all:hover{
+  color:var(--green-dark)
+}
+.note-tag-pop-close{
+  border:0;
+  background:transparent;
+  color:#939991;
+  font-size:16px;
+  line-height:1;
+  width:22px;
+  height:22px;
+  border-radius:999px;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  cursor:pointer
+}
+.note-tag-pop-close:hover{
+  background:#efefea;
+  color:var(--ink)
+}
+.note-tag-pop-done{
+  border:0;
+  background:#e6eee8;
+  color:#284638;
+  font-size:12px;
+  font-weight:600;
+  padding:3px 10px;
+  border-radius:999px;
+  cursor:pointer;
+  white-space:nowrap
+}
+.note-tag-pop-done:hover{
+  background:#dae8dd
+}
+.note-tag-pop-recs{
+  flex:none;
+  padding:8px 12px 9px;
+  border-bottom:1px solid #f1f1eb;
+  background:#fafbf8
+}
+.note-tag-pop-section-label{
+  font-size:11px;
+  color:#7a837b;
+  margin-bottom:6px
+}
+.note-tag-pop-rec-pills{
+  display:flex;
+  flex-wrap:wrap;
+  gap:6px
+}
+.note-tag-rec-pill{
+  border:0;
+  border-radius:999px;
+  padding:4px 10px;
+  background:#e6eee8;
+  color:#284638;
+  font-size:12.5px;
+  font-weight:500;
+  line-height:1.25;
+  cursor:pointer;
+  max-width:100%;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap
+}
+.note-tag-rec-pill:hover{
+  background:#d8e7dc
+}
+.note-tag-pop-list{
+  flex:1 1 auto;
+  min-height:0;
+  overflow-y:auto;
+  -webkit-overflow-scrolling:touch;
+  overscroll-behavior:contain;
+  scrollbar-width:thin;
+  padding:4px 10px 6px
+}
+.note-tag-combobox-popover.is-mobile-above-sheet .note-tag-pop-list,
+.note-tag-drawer-list{
+  scrollbar-width:none;
+  -ms-overflow-style:none
+}
+.note-tag-combobox-popover.is-mobile-above-sheet .note-tag-pop-list::-webkit-scrollbar,
+.note-tag-drawer-list::-webkit-scrollbar{
+  display:none
+}
+.note-tag-pop-create-foot{
+  flex:none;
+  padding:4px 10px 7px;
+  border-top:1px solid #f0f0ea;
+  background:#fcfcf9
+}
+.note-tag-pop-empty-create{
+  flex:none;
+  padding:10px 10px 11px
+}
+
+/* Unified Option & Create Rows (Left = single-select & go; Right 15px circle = multi-select & stay) */
+.note-tag-opt-row{
+  display:flex;
+  align-items:center;
+  gap:4px;
+  min-height:38px;
+  padding:3px 2px;
+  border-bottom:1px solid #f2f2ec
+}
+.note-tag-opt-row:last-child{
+  border-bottom:0
+}
+.note-tag-opt-row.is-drawer{
+  min-height:44px;
+  padding:5px 2px;
+  border-bottom-color:#ecece5
+}
+.note-tag-opt-main{
+  flex:1;
+  min-width:0;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  padding:5px 7px;
+  border:0;
+  border-radius:8px;
+  background:transparent;
+  text-align:left;
+  cursor:pointer;
+  color:var(--ink)
+}
+.note-tag-opt-main:hover{
+  background:#f2f5f0
+}
+.note-tag-opt-main.is-focused{
+  background:#edf3ec
+}
+.note-tag-opt-label{
+  display:inline-flex;
+  align-items:center;
+  min-width:0;
+  font-size:13px;
+  line-height:1.35;
+  color:var(--ink);
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap
+}
+.note-tag-opt-row.is-drawer .note-tag-opt-label{
+  font-size:14px
+}
+.note-tag-opt-hash{
+  color:#79827a;
+  margin-right:3px;
+  flex:none
+}
+.note-tag-match-hl{
+  background:#e4efe6;
+  color:#284638;
+  font-weight:700;
+  border-radius:3px;
+  padding:0 1px
+}
+.note-tag-opt-exact{
+  flex:none;
+  margin-left:6px;
+  font-size:10.5px;
+  color:var(--green-dark);
+  background:#e6eee8;
+  padding:1px 6px;
+  border-radius:999px;
+  font-weight:500
+}
+.note-tag-opt-meta{
+  flex:none;
+  font-size:11.5px;
+  color:#939991;
+  white-space:nowrap
+}
+.note-tag-opt-check{
+  flex:none;
+  width:30px;
+  height:30px;
+  border:0;
+  border-radius:999px;
+  background:transparent;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  cursor:pointer
+}
+.note-tag-opt-check:hover{
+  background:#eff3ee
+}
+.note-tag-check-circle{
+  width:15px;
+  height:15px;
+  border-radius:999px;
+  border:1.35px solid #c3c9c1;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  background:transparent;
+  transition:background .14s ease,border-color .14s ease
+}
+.note-tag-check-circle.is-checked{
+  background:var(--green-dark);
+  border-color:var(--green-dark);
+  color:#fff
+}
+
+/* Unified Create Row Styling (No-match Hero & Below-match Weak, both with right 15px circle!) */
+.note-tag-create-row.is-create-hero{
+  border-bottom:0;
+  background:#eef4ee;
+  border:1px solid #d5e2d7;
+  border-radius:12px;
+  padding:4px 4px 4px 5px
+}
+.note-tag-create-row.is-create-hero .note-tag-opt-main:hover{
+  background:rgba(49,81,62,.07)
+}
+.note-tag-create-row.is-create-hero .note-tag-create-label{
+  color:#284638;
+  font-weight:500
+}
+.note-tag-create-row.is-create-hero .note-tag-check-circle{
+  border-color:#98b09e
+}
+.note-tag-create-row.is-create-weak{
+  border-bottom:0;
+  padding:2px 0
+}
+.note-tag-create-row.is-create-weak .note-tag-create-label{
+  color:var(--green);
+  font-weight:500
+}
+.note-tag-create-enter{
+  color:#496c57;
+  font-size:12.5px
+}
+
+/* Mobile Single-Backdrop All-Tags Drawer inside #entry-modal .modal */
+.note-tag-all-drawer{
+  display:flex;
+  flex-direction:column;
+  flex:1 1 auto;
+  min-height:0;
+  width:100%
+}
+.note-tag-drawer-handle{
+  display:flex;
+  justify-content:center;
+  padding:0 0 10px;
+  flex:none
+}
+.note-tag-drawer-handle span{
+  width:36px;
+  height:4px;
+  border-radius:999px;
+  background:#d6d8d0
+}
+.note-tag-drawer-head{
+  flex:none;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  margin-bottom:10px
+}
+.note-tag-drawer-title{
+  margin:0;
+  font:700 16px/1.2 "Noto Sans SC",sans-serif;
+  color:#1f2521
+}
+.note-tag-drawer-done{
+  border:0;
+  background:transparent;
+  color:var(--green-dark);
+  font-size:14.5px;
+  font-weight:600;
+  padding:4px 6px;
+  cursor:pointer
+}
+.note-tag-drawer-search{
+  flex:none;
+  display:flex;
+  align-items:center;
+  gap:8px;
+  height:40px;
+  padding:0 12px;
+  border-radius:12px;
+  border:1.5px solid #3d5a4b;
+  background:#fff;
+  color:#6f7770;
+  box-shadow:0 0 0 3px rgba(73,108,87,.08)
+}
+.note-tag-drawer-search input{
+  flex:1;
+  min-width:0;
+  border:0;
+  outline:0;
+  background:transparent;
+  color:var(--ink);
+  font-size:14px
+}
+.note-tag-drawer-search input::placeholder{
+  color:#959c95;
+  font-size:13px
+}
+.note-tag-drawer-clear{
+  border:0;
+  background:transparent;
+  color:#8f958d;
+  font-size:17px;
+  line-height:1;
+  padding:0 2px;
+  cursor:pointer
+}
+.note-tag-drawer-chips{
+  flex:none;
+  display:flex;
+  flex-wrap:wrap;
+  gap:6px;
+  margin-top:10px
+}
+.note-tag-drawer-chip{
+  border:0;
+  border-radius:999px;
+  padding:4px 10px;
+  background:#e6eee8;
+  color:var(--green-dark);
+  font-size:12.5px;
+  font-weight:500;
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  cursor:pointer
+}
+.note-tag-drawer-hint-bar{
+  flex:none;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  margin-top:10px;
+  padding-bottom:6px;
+  border-bottom:1px solid #efefe9;
+  font-size:11.5px;
+  color:#8b918b
+}
+.note-tag-drawer-az{
+  flex:none;
+  font-size:11px;
+  color:#9aa097
+}
+.note-tag-drawer-list{
+  flex:1 1 auto;
+  min-height:180px;
+  max-height:56dvh;
+  overflow-y:auto;
+  -webkit-overflow-scrolling:touch;
+  overscroll-behavior:contain;
+  padding:4px 0 8px
+}
+.note-tag-drawer-recs{
+  padding:8px 0 12px;
+  border-bottom:1px solid #efefe9;
+  margin-bottom:4px
+}
+.note-tag-drawer-create-wrap{
+  padding-top:8px
+}
+.note-tag-combobox-popover.is-mobile-above-sheet{
+  border-radius:20px
+}
+.note-tag-combobox-popover.is-mobile-above-sheet .note-tag-pop-head{
+  padding:9px 18px 8px
+}
+.note-tag-combobox-popover.is-mobile-above-sheet .note-tag-pop-recs{
+  padding:8px 18px 9px
+}
+.note-tag-combobox-popover.is-mobile-above-sheet .note-tag-pop-list{
+  padding:4px 12px 6px
+}
+.note-tag-combobox-popover.is-mobile-above-sheet .note-tag-pop-create-foot,
+.note-tag-combobox-popover.is-mobile-above-sheet .note-tag-pop-empty-create{
+  padding-left:12px;
+  padding-right:12px
+}
+@media(min-width:460px) and (max-width:700px){
+  #entry-modal.note-sheet-mode .tag-choice{
+    max-width:min(280px,56vw)
+  }
+  #entry-modal.note-sheet-mode #note-tags-field .note-tag-add-input{
+    max-width:min(240px,44vw)
+  }
+}
+
+@media(prefers-reduced-motion:reduce){
+  body.notes-view .note-card.is-c4-focused .note-c4-bar,
+  .note-tag-combobox-popover,
+  .tag-choice.is-just-added{
     animation:none!important
   }
 }
