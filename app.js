@@ -18,7 +18,7 @@ import {
   migrateKnowledgeEntries,
   openCreateKnowledgeBaseModal,
   getKnowledgeRootId
-} from "./knowledge.js?v=ui-unify-1";
+} from "./knowledge.js?v=autofill-fix-1";
 import {
   extractPastedLinkData,
   needsLinkTitleHydration,
@@ -44,8 +44,8 @@ import {
   VOICE_CLOUD_PROVIDERS
 } from "./voice-capture.js?v=voice-live-8";
 
-const APP_WEB_VERSION = "2027.01.01.8";
-const APP_WEB_UPDATED_AT = "2027-01-01 12:15";
+const APP_WEB_VERSION = "2027.01.01.9";
+const APP_WEB_UPDATED_AT = "2027-01-01 12:50";
 const DEFAULT_VIEW_KEY = "tianzi.default-view.v1";
 const NAV_ORDER_KEY = "tianzi.nav-order.v1";
 const MOBILE_BOTTOM_NAV_KEY = "tianzi.mobile-bottom-nav.v2";
@@ -1113,7 +1113,7 @@ function renderNotesListMarkup(list) {
   if (list.length) return renderGroupedNoteCards(list);
   activeNoteDateGroups = [];
   currentStickyNoteDateKey = "";
-  if (searchQuery) return `<div class="note-empty">没有找到相关小记。</div>`;
+  if (searchQuery) return `<div class="note-empty note-empty-search"><span>没有找到与「${esc(searchQuery)}」相关的小记。</span><button type="button" class="button quiet" data-clear-search>清空搜索</button></div>`;
   if (activeNoteTagFilter) return `<div class="note-empty">该标签下暂无小记。</div>`;
   return `<div class="note-empty">你的小记会显示在这里。</div>`;
 }
@@ -2269,7 +2269,7 @@ function todoGroupedListMarkup(scopedTasks) {
   else if (todoStatusFilter === "completed") groups = groupCompletedTodos(completedTasks);
   else groups = [...groupPendingTodos(pendingTasks), ...groupCompletedTodos(completedTasks)];
   if (!groups.length) {
-    if (searchQuery) return `<div class="todo-empty">没有找到相关待办。</div>`;
+    if (searchQuery) return `<div class="todo-empty todo-empty-search"><span>没有找到与「${esc(searchQuery)}」相关的待办。</span><button type="button" class="button quiet" data-clear-search>清空搜索</button></div>`;
     if (todoStatusFilter === "completed") return `<div class="todo-empty">暂时没有已完成的待办。</div>`;
     if (todoTagFilterId) return `<div class="todo-empty">「# ${esc(todoTagName(todoTagFilterId))}」下暂无待完成事项。</div>`;
     return `<div class="todo-empty">还没有待办，点击右上角 ＋ 记下要做的事吧。</div>`;
@@ -4494,7 +4494,6 @@ function render() {
   bindNovelWriter();
   document.querySelectorAll("[data-note-trash]").forEach((el) => el.addEventListener("click", openNoteTrashModal));
   document.querySelectorAll("[data-manage-tags]").forEach((el) => el.addEventListener("click", openTagManager));
-  document.querySelectorAll("[data-clear-search]").forEach((el) => el.addEventListener("click", () => { searchQuery = ""; document.querySelector("#global-search").value = ""; render(); }));
   const inlineNoteForm = document.querySelector("#inline-note-form");
   if (inlineNoteForm) {
     const inlineEditor = document.querySelector("#inline-note-content");
@@ -9535,8 +9534,57 @@ document.querySelectorAll(".nav-item").forEach((item) => item.addEventListener("
   if (suppressNextNavClick) { event.preventDefault(); return; }
   setView(item.dataset.view);
 }));
-document.querySelector("#global-search").addEventListener("input", (event) => { searchQuery = event.target.value.trim(); render(); });
-document.querySelector("#global-search").addEventListener("keydown", (event) => { if (event.key === "Escape") { event.target.value = ""; searchQuery = ""; render(); } });
+const globalSearchEl = document.querySelector("#global-search");
+let globalSearchUserInteracted = false;
+if (globalSearchEl) {
+  const markSearchInteracted = () => { globalSearchUserInteracted = true; };
+  globalSearchEl.addEventListener("pointerdown", markSearchInteracted);
+  globalSearchEl.addEventListener("mousedown", markSearchInteracted);
+  globalSearchEl.addEventListener("touchstart", markSearchInteracted, { passive: true });
+  globalSearchEl.addEventListener("focus", markSearchInteracted);
+  globalSearchEl.addEventListener("keydown", (event) => {
+    globalSearchUserInteracted = true;
+    if (event.key === "Escape") {
+      event.target.value = "";
+      searchQuery = "";
+      render();
+    }
+  });
+  globalSearchEl.addEventListener("input", (event) => {
+    if (!globalSearchUserInteracted && document.activeElement !== globalSearchEl) {
+      globalSearchEl.value = "";
+      if (searchQuery) {
+        searchQuery = "";
+        render();
+      }
+      return;
+    }
+    searchQuery = event.target.value.trim();
+    render();
+  });
+  const scrubSilentAutofill = () => {
+    if (globalSearchUserInteracted || document.activeElement === globalSearchEl) return;
+    if (globalSearchEl.value) {
+      globalSearchEl.value = "";
+      if (searchQuery) {
+        searchQuery = "";
+        render();
+      }
+    }
+  };
+  scrubSilentAutofill();
+  window.setTimeout(scrubSilentAutofill, 120);
+  window.setTimeout(scrubSilentAutofill, 600);
+  window.setTimeout(scrubSilentAutofill, 1500);
+}
+content?.addEventListener("click", (event) => {
+  const clearBtn = event.target?.closest?.("[data-clear-search]");
+  if (!clearBtn) return;
+  event.preventDefault();
+  searchQuery = "";
+  if (globalSearchEl) globalSearchEl.value = "";
+  render();
+});
 document.addEventListener("selectionchange", () => {
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed) return;

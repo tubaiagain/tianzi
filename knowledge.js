@@ -2604,7 +2604,7 @@ function renderDashboardBody(bases, allGroups, docsByKb, isListView, q) {
   if (!hasGroups) {
     const inlineRow = renderInlineGroupCreateRow();
     if (!bases.length) {
-      return `${inlineRow}<div class="empty-state"><div class="empty-illustration">▤</div><h3>${isSearching ? "没有找到匹配的知识库" : "还没有知识库"}</h3><p>${isSearching ? "试试更换搜索关键词，或按 ⌘K 搜索全部文档。" : "点击右上角「＋ 新建知识库」创建你的第一个知识库。"}</p>${isSearching ? "" : `<button type="button" class="button primary" data-kb-new-base>＋ 新建知识库</button>`}</div>`;
+      return `${inlineRow}<div class="empty-state"><div class="empty-illustration">▤</div><h3>${isSearching ? "没有找到匹配的知识库" : "还没有知识库"}</h3><p>${isSearching ? "试试更换搜索关键词，或按 ⌘K 搜索全部文档。" : "点击右上角「＋ 新建知识库」创建你的第一个知识库。"}</p>${isSearching ? `<button type="button" class="button quiet" data-clear-search>清空搜索</button>` : `<button type="button" class="button primary" data-kb-new-base>＋ 新建知识库</button>`}</div>`;
     }
     const listHead = isListView ? renderKbBaseListHeader() : "";
     const pinnedBlock = pinned.length
@@ -2622,7 +2622,7 @@ function renderDashboardBody(bases, allGroups, docsByKb, isListView, q) {
   }
 
   if (isSearching && !bases.length) {
-    return `<div class="empty-state"><div class="empty-illustration">▤</div><h3>没有找到匹配的知识库</h3><p>试试更换搜索关键词，或按 ⌘K 搜索全部文档。</p></div>`;
+    return `<div class="empty-state"><div class="empty-illustration">▤</div><h3>没有找到匹配的知识库</h3><p>试试更换搜索关键词，或按 ⌘K 搜索全部文档。</p><button type="button" class="button quiet" data-clear-search>清空搜索</button></div>`;
   }
 
   const listHead = isListView && (bases.length > 0 || allGroups.length > 0) ? renderKbBaseListHeader() : "";
