@@ -7,21 +7,26 @@
 //   supabase secrets set ALIYUN_ASR_API_KEY="sk-..."
 //   # Optional overrides: ALIYUN_ASR_API_URL, ALIYUN_ASR_MODEL="qwen3-asr-flash", ALIYUN_ASR_LANGUAGE="zh"
 //
-//   # 2) Volcengine Doubao Flash ASR (modern X-Api-Key OR legacy AppID + AccessToken)
+//   # 2) Volcengine Doubao ASR 2.0 (supports BOTH Streaming 2.0 WS & Flash File 2.0 HTTP with the SAME key!)
 //   supabase secrets set DOUBAO_ASR_API_KEY="your-doubao-api-key"
 //   # Or legacy pair:
 //   # supabase secrets set DOUBAO_ASR_APP_ID="your-app-id" DOUBAO_ASR_ACCESS_TOKEN="your-access-token"
-//   # Optional overrides: DOUBAO_ASR_RESOURCE_ID="volc.bigasr.auc_turbo", DOUBAO_ASR_API_URL
+//   # Optional overrides:
+//   #   DOUBAO_ASR_RESOURCE_ID="volc.bigasr.auc_turbo"
+//   #   DOUBAO_STREAM_RESOURCE_ID="volc.seedasr.sauc.duration"
+//   #   DOUBAO_ASR_API_URL / DOUBAO_STREAM_URL
 //
 //   # 3) SiliconFlow / OpenAI-compatible (existing default)
 //   supabase secrets set ASR_API_KEY="your-key" ASR_API_URL="https://api.siliconflow.cn/v1/audio/transcriptions" ASR_MODEL="FunAudioLLM/SenseVoiceSmall"
 //
 //   # Optional default when client selects "auto": aliyun | doubao | siliconflow | siliconflow_tele
-//   # supabase secrets set ASR_DEFAULT_PROVIDER="aliyun"
+//   # supabase secrets set ASR_DEFAULT_PROVIDER="doubao"
 //
-//   supabase functions deploy transcribe
+//   supabase functions deploy transcribe --no-verify-jwt
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import WsClient from "npm:ws@^8";
+import { gunzipSync } from "node:zlib";
 
 const ALLOWED_ORIGINS = new Set([
   "https://2633310.xyz",
@@ -35,6 +40,8 @@ const DEFAULT_ALIYUN_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1/ch
 const DEFAULT_ALIYUN_MODEL = "qwen3-asr-flash";
 const DEFAULT_DOUBAO_URL = "https://openspeech.bytedance.com/api/v3/auc/bigmodel/recognize/flash";
 const DEFAULT_DOUBAO_RESOURCE_ID = "volc.bigasr.auc_turbo";
+const DEFAULT_DOUBAO_STREAM_URL = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async";
+const DEFAULT_DOUBAO_STREAM_RESOURCE_ID = "volc.seedasr.sauc.duration";
 const DEFAULT_OPENAI_URL = "https://api.siliconflow.cn/v1/audio/transcriptions";
 const DEFAULT_OPENAI_MODEL = "FunAudioLLM/SenseVoiceSmall";
 const SILICONFLOW_TELE_MODEL = "TeleAI/TeleSpeechASR";
@@ -113,11 +120,14 @@ function getConfiguredFlags() {
   const doubaoToken = (Deno.env.get("DOUBAO_ASR_ACCESS_TOKEN") || "").trim();
   const doubao = Boolean(doubaoKey || (doubaoAppId && doubaoToken));
   const siliconflow = Boolean((Deno.env.get("ASR_API_KEY") || "").trim());
-  return { aliyun, doubao, siliconflow };
+  return { aliyun, doubao, doubao_stream: doubao, siliconflow };
 }
 
 function resolveProvider(requestedRaw: string): ProviderName | null {
   const requested = requestedRaw.trim().toLowerCase();
+  if (requested === "doubao_stream") {
+    return "doubao";
+  }
   if (
     requested === "aliyun" ||
     requested === "doubao" ||
@@ -127,6 +137,7 @@ function resolveProvider(requestedRaw: string): ProviderName | null {
     return requested;
   }
   const envDefault = (Deno.env.get("ASR_DEFAULT_PROVIDER") || "").trim().toLowerCase();
+  if (envDefault === "doubao_stream") return "doubao";
   if (
     envDefault === "aliyun" ||
     envDefault === "doubao" ||
@@ -388,7 +399,440 @@ async function transcribeWithOpenAiCompat(file: File, forceTeleSpeech: boolean):
   return { ok: true, status: 200, text: cleanTranscript(parsed.text || "") };
 }
 
+// ============================================================================
+// Volcengine Doubao Streaming ASR 2.0 (SAUC v3 Binary WebSocket Relay)
+// ============================================================================
+
+const TEXT_ENCODER = new TextEncoder();
+const TEXT_DECODER = new TextDecoder();
+
+function buildDoubaoStreamFullRequestFrame(seq: number, payloadObj: Record<string, unknown>): Uint8Array {
+  const jsonBytes = TEXT_ENCODER.encode(JSON.stringify(payloadObj));
+  const frame = new Uint8Array(12 + jsonBytes.length);
+  const view = new DataView(frame.buffer);
+  // Byte0: v1 (0x1) | headerSize=1*4 (0x1) => 0x11
+  // Byte1: CLIENT_FULL_REQUEST (0x1) | POS_SEQUENCE (0x1) => 0x11
+  // Byte2: JSON (0x1) | NO_COMPRESSION (0x0) => 0x10
+  // Byte3: reserved 0x00
+  frame[0] = 0x11;
+  frame[1] = 0x11;
+  frame[2] = 0x10;
+  frame[3] = 0x00;
+  view.setInt32(4, seq, false);
+  view.setUint32(8, jsonBytes.length, false);
+  frame.set(jsonBytes, 12);
+  return frame;
+}
+
+function buildDoubaoStreamAudioFrame(seq: number, pcmBytes: Uint8Array, isLast = false): Uint8Array {
+  const frame = new Uint8Array(12 + pcmBytes.length);
+  const view = new DataView(frame.buffer);
+  // Byte1: CLIENT_AUDIO_ONLY_REQUEST (0x2) | (NEG_WITH_SEQUENCE 0x3 if last else POS_SEQUENCE 0x1)
+  // Byte2: NO_SERIALIZATION (0x0) | NO_COMPRESSION (0x0) => 0x00
+  frame[0] = 0x11;
+  frame[1] = isLast ? 0x23 : 0x21;
+  frame[2] = 0x00;
+  frame[3] = 0x00;
+  view.setInt32(4, isLast ? -Math.abs(seq) : Math.abs(seq), false);
+  view.setUint32(8, pcmBytes.length, false);
+  if (pcmBytes.length > 0) frame.set(pcmBytes, 12);
+  return frame;
+}
+
+function toUint8Array(raw: unknown): Uint8Array {
+  if (raw instanceof Uint8Array) return raw;
+  if (raw instanceof ArrayBuffer) return new Uint8Array(raw);
+  if (Array.isArray(raw)) {
+    const parts = raw.map((item) => toUint8Array(item));
+    const total = parts.reduce((acc, p) => acc + p.length, 0);
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const p of parts) {
+      merged.set(p, offset);
+      offset += p.length;
+    }
+    return merged;
+  }
+  return new Uint8Array(0);
+}
+
+function parseDoubaoStreamServerFrame(raw: Uint8Array):
+  | { kind: "response"; text: string; isLast: boolean; sequence: number }
+  | { kind: "error"; code: number; error: string }
+  | { kind: "ignore" } {
+  if (raw.length < 4) return { kind: "ignore" };
+  const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+  const headerSize = (raw[0] & 0x0f) * 4;
+  const msgType = (raw[1] >> 4) & 0x0f;
+  const flags = raw[1] & 0x0f;
+  const serialization = (raw[2] >> 4) & 0x0f;
+  const compression = raw[2] & 0x0f;
+
+  let offset = Math.max(4, headerSize);
+
+  if (msgType === 0x09) {
+    let sequence = 0;
+    if ((flags & 0x01) !== 0 && offset + 4 <= raw.length) {
+      sequence = view.getInt32(offset, false);
+      offset += 4;
+    }
+    const isLast = (flags & 0x02) !== 0 || sequence < 0;
+    if (offset + 4 > raw.length) return { kind: "response", text: "", isLast, sequence };
+    const payloadSize = view.getUint32(offset, false);
+    offset += 4;
+    let payload = raw.subarray(offset, Math.min(raw.length, offset + payloadSize));
+    if (compression === 0x01 && payload.length > 0) {
+      try {
+        payload = new Uint8Array(gunzipSync(payload));
+      } catch {
+        return { kind: "error", code: 500, error: "豆包流式响应解压失败" };
+      }
+    }
+    let text = "";
+    if (serialization === 0x01 && payload.length > 0) {
+      try {
+        const parsed = JSON.parse(TEXT_DECODER.decode(payload)) as Record<string, unknown>;
+        const resultObj = (parsed.result && typeof parsed.result === "object")
+          ? parsed.result as { text?: unknown; utterances?: Array<{ text?: unknown }> }
+          : null;
+        if (typeof resultObj?.text === "string" && resultObj.text.trim()) {
+          text = resultObj.text;
+        } else if (typeof parsed.text === "string" && parsed.text.trim()) {
+          text = parsed.text;
+        } else if (Array.isArray(resultObj?.utterances)) {
+          text = resultObj.utterances.map((u) => String(u?.text || "")).join("");
+        }
+      } catch { /* ignore malformed partial */ }
+    }
+    return { kind: "response", text: cleanTranscript(text), isLast, sequence };
+  }
+
+  if (msgType === 0x0f) {
+    const code = offset + 4 <= raw.length ? view.getUint32(offset, false) : 500;
+    offset += 4;
+    const payloadSize = offset + 4 <= raw.length ? view.getUint32(offset, false) : 0;
+    offset += 4;
+    let payload = raw.subarray(offset, Math.min(raw.length, offset + payloadSize));
+    if (compression === 0x01 && payload.length > 0) {
+      try { payload = new Uint8Array(gunzipSync(payload)); } catch { /* ignore */ }
+    }
+    if (code === 20000003) {
+      return { kind: "response", text: "", isLast: true, sequence: -1 };
+    }
+    let msg = "";
+    if (payload.length > 0) {
+      const decoded = TEXT_DECODER.decode(payload).trim();
+      try {
+        const parsed = JSON.parse(decoded) as { message?: unknown; error?: unknown };
+        msg = String(parsed.message || parsed.error || decoded);
+      } catch {
+        msg = decoded;
+      }
+    }
+    return {
+      kind: "error",
+      code,
+      error: msg ? `豆包流式语音识别失败：${msg} (${code})` : `豆包流式语音返回异常 (${code})`
+    };
+  }
+
+  return { kind: "ignore" };
+}
+
+function handleDoubaoStreamWebSocket(req: Request): Response {
+  const { socket: clientWs, response } = Deno.upgradeWebSocket(req);
+  try { clientWs.binaryType = "arraybuffer"; } catch { /* ignore */ }
+
+  const supabaseUrl = Deno.env.get("SUPABASE_URL") || "";
+  const supabaseAnonKey = Deno.env.get("SUPABASE_ANON_KEY") || "";
+
+  let upstreamWs: InstanceType<typeof WsClient> | null = null;
+  let upstreamOpen = false;
+  let started = false;
+  let finishedSent = false;
+  let closed = false;
+  let seq = 1;
+  let lastText = "";
+  let finishTimer: number | null = null;
+  const pendingAudioChunks: Uint8Array[] = [];
+  const MAX_PENDING_CHUNKS = 220;
+
+  const sendClientJson = (payload: Record<string, unknown>) => {
+    if (closed || clientWs.readyState !== WebSocket.OPEN) return;
+    try {
+      clientWs.send(JSON.stringify(payload));
+    } catch { /* ignore */ }
+  };
+
+  const cleanup = (closeClient = false) => {
+    if (finishTimer !== null) {
+      clearTimeout(finishTimer);
+      finishTimer = null;
+    }
+    pendingAudioChunks.length = 0;
+    if (upstreamWs) {
+      const ref = upstreamWs;
+      upstreamWs = null;
+      upstreamOpen = false;
+      try {
+        ref.removeAllListeners();
+        ref.terminate();
+      } catch { /* ignore */ }
+    }
+    if (closeClient && !closed) {
+      closed = true;
+      try {
+        if (clientWs.readyState === WebSocket.OPEN || clientWs.readyState === WebSocket.CONNECTING) {
+          clientWs.close(1000, "done");
+        }
+      } catch { /* ignore */ }
+    }
+  };
+
+  const sendFinalAudioPacket = () => {
+    if (finishedSent || !upstreamWs || !upstreamOpen) return;
+    finishedSent = true;
+    const finalSeq = ++seq;
+    try {
+      upstreamWs.send(buildDoubaoStreamAudioFrame(finalSeq, new Uint8Array(0), true));
+    } catch { /* ignore */ }
+    if (finishTimer !== null) clearTimeout(finishTimer);
+    finishTimer = setTimeout(() => {
+      sendClientJson({ type: "done", text: lastText });
+      cleanup(true);
+    }, 4500);
+  };
+
+  const startUpstream = async (token: string, hotwordsRaw: unknown) => {
+    if (!supabaseUrl || !supabaseAnonKey || !token) {
+      sendClientJson({ type: "error", error: "请先登录天资云端账号后再使用云端语音识别" });
+      cleanup(true);
+      return;
+    }
+
+    const supabase = createClient(supabaseUrl, supabaseAnonKey, {
+      global: { headers: { Authorization: `Bearer ${token}` } }
+    });
+    const { data: userData, error: userErr } = await supabase.auth.getUser();
+    if (closed) return;
+    if (userErr || !userData?.user) {
+      sendClientJson({ type: "error", error: "登录会话已失效，请重新登录后再试" });
+      cleanup(true);
+      return;
+    }
+
+    const apiKey = (Deno.env.get("DOUBAO_ASR_API_KEY") || "").trim();
+    const appId = (Deno.env.get("DOUBAO_ASR_APP_ID") || "").trim();
+    const accessToken = (Deno.env.get("DOUBAO_ASR_ACCESS_TOKEN") || "").trim();
+    if (!apiKey && !(appId && accessToken)) {
+      sendClientJson({
+        type: "error",
+        error: "云端尚未配置豆包语音密钥，请在 Supabase Secrets 中设置 DOUBAO_ASR_API_KEY"
+      });
+      cleanup(true);
+      return;
+    }
+
+    const streamUrl = (Deno.env.get("DOUBAO_STREAM_URL") || DEFAULT_DOUBAO_STREAM_URL).trim();
+    const resourceId = (Deno.env.get("DOUBAO_STREAM_RESOURCE_ID") || DEFAULT_DOUBAO_STREAM_RESOURCE_ID).trim();
+    const hotwords = parseHotwords(hotwordsRaw);
+
+    const headers: Record<string, string> = {
+      "X-Api-Resource-Id": resourceId,
+      "X-Api-Connect-Id": crypto.randomUUID()
+    };
+    if (appId && accessToken) {
+      headers["X-Api-App-Key"] = appId;
+      headers["X-Api-Access-Key"] = accessToken;
+    } else {
+      headers["X-Api-Key"] = apiKey;
+    }
+
+    const reqObj: Record<string, unknown> = {
+      model_name: "bigmodel",
+      enable_itn: true,
+      enable_punc: true,
+      enable_ddc: true,
+      show_utterances: true,
+      result_type: "full",
+      enable_nonstream: true
+    };
+    if (hotwords.length > 0) {
+      reqObj.corpus = {
+        context: JSON.stringify({
+          hotwords: hotwords.map((word) => ({ word }))
+        })
+      };
+    }
+
+    const fullRequestPayload: Record<string, unknown> = {
+      user: { uid: userData.user.id || "tianzi-user" },
+      audio: {
+        format: "pcm",
+        codec: "raw",
+        rate: 16000,
+        bits: 16,
+        channel: 1
+      },
+      request: reqObj
+    };
+
+    try {
+      upstreamWs = new WsClient(streamUrl, { headers });
+    } catch (err) {
+      sendClientJson({
+        type: "error",
+        error: `无法初始化豆包流式连接：${err instanceof Error ? err.message : "连接错误"}`
+      });
+      cleanup(true);
+      return;
+    }
+
+    upstreamWs.on("open", () => {
+      if (closed || !upstreamWs) return;
+      upstreamOpen = true;
+      seq = 1;
+      try {
+        upstreamWs.send(buildDoubaoStreamFullRequestFrame(seq, fullRequestPayload));
+        while (pendingAudioChunks.length > 0) {
+          const chunk = pendingAudioChunks.shift()!;
+          upstreamWs.send(buildDoubaoStreamAudioFrame(++seq, chunk, false));
+        }
+        sendClientJson({ type: "ready", provider: "doubao_stream" });
+        if (finishedSent) {
+          finishedSent = false;
+          sendFinalAudioPacket();
+        }
+      } catch (err) {
+        sendClientJson({
+          type: "error",
+          error: `豆包流式初始化失败：${err instanceof Error ? err.message : "发送错误"}`
+        });
+        cleanup(true);
+      }
+    });
+
+    upstreamWs.on("message", (data: unknown) => {
+      if (closed) return;
+      const parsed = parseDoubaoStreamServerFrame(toUint8Array(data));
+      if (parsed.kind === "response") {
+        if (parsed.text) lastText = parsed.text;
+        sendClientJson({
+          type: "transcript",
+          text: parsed.text || lastText,
+          isFinal: parsed.isLast
+        });
+        if (parsed.isLast) {
+          sendClientJson({ type: "done", text: parsed.text || lastText });
+          cleanup(true);
+        }
+      } else if (parsed.kind === "error") {
+        sendClientJson({ type: "error", code: parsed.code, error: parsed.error });
+        cleanup(true);
+      }
+    });
+
+    upstreamWs.on("unexpected-response", (_req: unknown, res: { statusCode?: number; headers?: Record<string, string | string[] | undefined>; on?: (ev: string, cb: (chunk?: unknown) => void) => void }) => {
+      if (closed) return;
+      const status = res?.statusCode || 502;
+      const apiCode = String(res?.headers?.["x-api-status-code"] || "");
+      const apiMsg = String(res?.headers?.["x-api-message"] || "");
+      let body = "";
+      res?.on?.("data", (chunk: unknown) => { body += String(chunk || ""); });
+      res?.on?.("end", () => {
+        const detail = apiMsg || body.trim().slice(0, 180);
+        const hint = status === 403 || apiCode === "45000030"
+          ? "（请确认已在豆包语音控制台开通「豆包流式语音识别模型2.0」并关联此 API Key）"
+          : "";
+        sendClientJson({
+          type: "error",
+          code: status,
+          error: detail
+            ? `豆包流式握手失败 (${status}${apiCode ? `/${apiCode}` : ""})：${detail}${hint}`
+            : `豆包流式握手失败 (${status})${hint}`
+        });
+        cleanup(true);
+      });
+    });
+
+    upstreamWs.on("error", (err: Error) => {
+      if (closed) return;
+      sendClientJson({
+        type: "error",
+        error: `豆包流式连接异常：${err?.message || "网络错误"}`
+      });
+      cleanup(true);
+    });
+
+    upstreamWs.on("close", () => {
+      if (closed) return;
+      if (finishedSent) {
+        sendClientJson({ type: "done", text: lastText });
+      }
+      cleanup(true);
+    });
+  };
+
+  clientWs.onmessage = (event) => {
+    if (closed) return;
+    if (typeof event.data === "string") {
+      let msg: Record<string, unknown> = {};
+      try {
+        msg = JSON.parse(event.data) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      const type = String(msg.type || "");
+      if (type === "start" && !started) {
+        started = true;
+        void startUpstream(String(msg.token || ""), msg.hotwords);
+      } else if (type === "finish") {
+        if (upstreamOpen) {
+          sendFinalAudioPacket();
+        } else {
+          finishedSent = true;
+        }
+      } else if (type === "cancel") {
+        cleanup(true);
+      }
+      return;
+    }
+
+    if (finishedSent) return;
+    const handleBinaryChunk = (pcmBytes: Uint8Array) => {
+      if (closed || finishedSent || !pcmBytes.length) return;
+      if (upstreamOpen && upstreamWs) {
+        try {
+          upstreamWs.send(buildDoubaoStreamAudioFrame(++seq, pcmBytes, false));
+        } catch { /* ignore */ }
+      } else if (pendingAudioChunks.length < MAX_PENDING_CHUNKS) {
+        pendingAudioChunks.push(pcmBytes);
+      }
+    };
+    if (event.data instanceof Blob) {
+      void event.data.arrayBuffer().then((buf) => handleBinaryChunk(new Uint8Array(buf))).catch(() => {});
+      return;
+    }
+    handleBinaryChunk(toUint8Array(event.data));
+  };
+
+  clientWs.onclose = () => {
+    closed = true;
+    cleanup(false);
+  };
+
+  clientWs.onerror = () => {
+    closed = true;
+    cleanup(false);
+  };
+
+  return response;
+}
+
 Deno.serve(async (req: Request) => {
+  if (req.headers.get("upgrade")?.toLowerCase() === "websocket") {
+    return handleDoubaoStreamWebSocket(req);
+  }
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeadersFor(req) });
   }

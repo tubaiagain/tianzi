@@ -16,8 +16,9 @@ export const VOICE_HINT_SEEN_KEY = "tianzi.voice-hint-seen.v1";
 
 export const VOICE_CLOUD_PROVIDERS = Object.freeze({
   auto: { label: "自动选择（按云端已配置优先）" },
+  doubao_stream: { label: "火山引擎 · 豆包流式 2.0（逐字实时）" },
+  doubao: { label: "火山引擎 · 豆包录音文件 2.0（极速版）" },
   aliyun: { label: "阿里云百炼 · Qwen3-ASR-Flash（推荐）" },
-  doubao: { label: "火山引擎 · 豆包极速版" },
   siliconflow: { label: "硅基流动 · SenseVoiceSmall（免费）" },
   siliconflow_tele: { label: "硅基流动 · TeleSpeechASR（免费中文）" }
 });
@@ -122,6 +123,10 @@ const LOCKED_SOFT_MAX_SEGMENT_MS = 14000;
 const LOCKED_SOFT_DIP_MS = 220;
 const LOCKED_HARD_MAX_SEGMENT_MS = 22000;
 const UNTRIGGERED_BUFFER_MAX_MS = 25000;
+const STREAM_CHUNK_SEND_MS = 160;
+const STREAM_FALLBACK_MAX_MS = 60000;
+const STREAM_ROTATE_MS = 125000;
+const STREAM_FINISH_WAIT_MS = 5000;
 const TRANSCRIBE_TIMEOUT_MS = 25000;
 const FINISH_FLUSH_WAIT_MS = 15000;
 const MIN_AUDIO_BYTES = 500;
@@ -555,6 +560,17 @@ export function prepareWavBlobFromPcmChunks(chunks, inputSampleRate, { trimSilen
   return encodePcm16ToWavBlob(encoded.int16, TARGET_SAMPLE_RATE);
 }
 
+export function encodePcmChunksToStreamBytes(chunks, inputSampleRate) {
+  const downsampled = downsampleToFloat32(chunks, inputSampleRate, TARGET_SAMPLE_RATE);
+  if (!downsampled.length) return null;
+  const int16 = new Int16Array(downsampled.length);
+  for (let i = 0; i < downsampled.length; i += 1) {
+    const s = Math.max(-1, Math.min(1, downsampled[i]));
+    int16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+  }
+  return new Uint8Array(int16.buffer);
+}
+
 function collectTailFrames(frames, sampleRate, tailMs = OVERLAP_TAIL_MS) {
   if (!frames.length || tailMs <= 0) return { frames: [], samples: 0 };
   const targetSamples = Math.round(((sampleRate || 48000) * tailMs) / 1000);
@@ -717,6 +733,23 @@ export function createVoiceCaptureController({
   let idleWaiters = [];
   let shownChunkErrorToastAt = 0;
 
+  // True word-by-word WebSocket streaming state (Doubao Streaming 2.0 via Edge Function)
+  let liveStreamActive = false;
+  let liveStreamWs = null;
+  let liveStreamReady = false;
+  let liveStreamReceivedText = false;
+  let liveStreamEverUsed = false;
+  let liveStreamConfirmedText = "";
+  let liveStreamCurrentText = "";
+  let liveStreamPendingBytes = [];
+  let liveStreamSampleBatch = [];
+  let liveStreamSampleBatchMs = 0;
+  let liveStreamFallbackFrames = [];
+  let liveStreamFallbackSamples = 0;
+  let liveStreamStartedAt = 0;
+  let liveStreamRotating = false;
+  let liveStreamFinishWaiters = [];
+
   // Centered modal DOM helpers
   const centerModalEl = () => document.getElementById("voice-capture-modal");
   const centerCardEl = () => document.getElementById("voice-capture-card");
@@ -860,7 +893,9 @@ export function createVoiceCaptureController({
       }
     }
     if (liveTag) {
-      liveTag.hidden = !(inFlightCount > 0 && !isCanceling);
+      const streamingLive = liveStreamActive && !isPaused && !isCanceling && (phase === "holding" || phase === "locked");
+      liveTag.textContent = streamingLive ? "逐字实时" : "识别中";
+      liveTag.hidden = !((inFlightCount > 0 || streamingLive) && !isCanceling);
     }
     if (box) {
       box.classList.toggle("has-text", hasText);
@@ -979,7 +1014,315 @@ export function createVoiceCaptureController({
     lastLiveRms = 0;
   }
 
+  function resolveLiveStreamWaiters() {
+    if (!liveStreamFinishWaiters.length) return;
+    const list = liveStreamFinishWaiters.splice(0, liveStreamFinishWaiters.length);
+    list.forEach((fn) => {
+      try { fn(); } catch { /* ignore */ }
+    });
+  }
+
+  function closeLiveStreamSocket({ cancel = false } = {}) {
+    const ws = liveStreamWs;
+    liveStreamWs = null;
+    liveStreamReady = false;
+    liveStreamPendingBytes = [];
+    liveStreamSampleBatch = [];
+    liveStreamSampleBatchMs = 0;
+    liveStreamStartedAt = 0;
+    if (ws) {
+      try {
+        if (cancel && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "cancel" }));
+        }
+      } catch { /* ignore */ }
+      try {
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.onclose = null;
+        if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+          ws.close(1000, cancel ? "cancel" : "close");
+        }
+      } catch { /* ignore */ }
+    }
+    resolveLiveStreamWaiters();
+  }
+
+  function resetLiveStreamState({ cancel = true } = {}) {
+    closeLiveStreamSocket({ cancel });
+    liveStreamActive = false;
+    liveStreamReceivedText = false;
+    liveStreamEverUsed = false;
+    liveStreamConfirmedText = "";
+    liveStreamCurrentText = "";
+    liveStreamFallbackFrames = [];
+    liveStreamFallbackSamples = 0;
+    liveStreamRotating = false;
+  }
+
+  function shouldUseLiveStream(avail) {
+    return Boolean(
+      avail?.ok
+      && avail.cfg?.mode === "cloud"
+      && avail.cfg?.cloudProvider === "doubao_stream"
+      && typeof WebSocket !== "undefined"
+    );
+  }
+
+  function buildLiveStreamWsUrl(supaUrl) {
+    return `${String(supaUrl || "").replace(/\/+$/, "").replace(/^http/i, "ws")}/functions/v1/transcribe`;
+  }
+
+  function syncLiveStreamTranscriptUi() {
+    sessionTranscript = joinVoiceTranscriptText(liveStreamConfirmedText, liveStreamCurrentText);
+    updateModalUi();
+  }
+
+  function flushLiveStreamAudioBatch(sampleRate) {
+    if (!liveStreamSampleBatch.length) return false;
+    const batch = liveStreamSampleBatch;
+    liveStreamSampleBatch = [];
+    liveStreamSampleBatchMs = 0;
+    const pcmBytes = encodePcmChunksToStreamBytes(batch, sampleRate || 48000);
+    if (!pcmBytes || !pcmBytes.byteLength) return false;
+    lastSentBytes += pcmBytes.byteLength;
+    lastSentExt = "pcm";
+    lastSentChannel = "云端流式/doubao_stream";
+    if (liveStreamWs && liveStreamReady && liveStreamWs.readyState === WebSocket.OPEN) {
+      try {
+        liveStreamWs.send(pcmBytes);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    if (liveStreamWs && liveStreamPendingBytes.length < 180) {
+      liveStreamPendingBytes.push(pcmBytes);
+      return true;
+    }
+    return false;
+  }
+
+  function fallbackLiveStreamToHttp(reasonError = "") {
+    if (!liveStreamActive) return;
+    closeLiveStreamSocket({ cancel: true });
+    liveStreamActive = false;
+    const fallbackFrames = liveStreamFallbackFrames;
+    liveStreamFallbackFrames = [];
+    liveStreamFallbackSamples = 0;
+    if (fallbackFrames.length > 0 && usingPcmPipeline && sharedAudioCtx) {
+      const sr = sharedAudioCtx.sampleRate || 48000;
+      segmentFrames = [...fallbackFrames, ...segmentFrames];
+      segmentTotalMs = (segmentFrames.reduce((n, f) => n + f.length, 0) / sr) * 1000;
+      if (sessionPeakAmp >= MIN_VALID_PEAK_AMP) {
+        segmentHasSpeech = true;
+        segmentSpeechMs = Math.max(segmentSpeechMs, MIN_SPEECH_ACTIVE_MS);
+        segmentPeakAmp = Math.max(segmentPeakAmp, sessionPeakAmp);
+      }
+      // Clear stream error so HTTP Doubao Flash fallback can succeed cleanly
+      if (reasonError) lastAsrError = "";
+    } else if (reasonError) {
+      lastAsrError = reasonError;
+    }
+    updateModalUi();
+  }
+
+  function openLiveStreamSocket(myToken, avail) {
+    if (!shouldUseLiveStream(avail)) return false;
+    closeLiveStreamSocket({ cancel: false });
+    const wsUrl = buildLiveStreamWsUrl(avail.supaUrl);
+    let ws;
+    try {
+      ws = new WebSocket(wsUrl);
+      ws.binaryType = "arraybuffer";
+    } catch (err) {
+      fallbackLiveStreamToHttp(err?.message || "无法创建流式连接");
+      return false;
+    }
+    liveStreamWs = ws;
+    liveStreamReady = false;
+    liveStreamActive = true;
+    liveStreamEverUsed = true;
+    liveStreamStartedAt = Date.now();
+    lastSentExt = "pcm";
+    lastSentChannel = "云端流式/doubao_stream";
+
+    ws.onopen = () => {
+      if (myToken !== activeSessionToken || ws !== liveStreamWs) {
+        try { ws.close(1000, "stale"); } catch { /* ignore */ }
+        return;
+      }
+      try {
+        ws.send(JSON.stringify({
+          type: "start",
+          token: avail.token,
+          provider: "doubao_stream",
+          hotwords: avail.cfg.hotwords || "",
+          sampleRate: TARGET_SAMPLE_RATE
+        }));
+        liveStreamReady = true;
+        while (liveStreamPendingBytes.length > 0 && ws.readyState === WebSocket.OPEN) {
+          ws.send(liveStreamPendingBytes.shift());
+        }
+        updateModalUi();
+      } catch (err) {
+        fallbackLiveStreamToHttp(err?.message || "流式握手失败");
+      }
+    };
+
+    ws.onmessage = (event) => {
+      if (myToken !== activeSessionToken || ws !== liveStreamWs) return;
+      if (typeof event.data !== "string") return;
+      let msg = {};
+      try { msg = JSON.parse(event.data); } catch { return; }
+      const type = String(msg.type || "");
+      if (type === "ready") {
+        updateModalUi();
+        return;
+      }
+      if (type === "transcript") {
+        const cleaned = cleanAsrTranscript(msg.text || "");
+        if (cleaned) {
+          liveStreamReceivedText = true;
+          liveStreamFallbackFrames = [];
+          liveStreamFallbackSamples = 0;
+        }
+        liveStreamCurrentText = cleaned;
+        syncLiveStreamTranscriptUi();
+        return;
+      }
+      if (type === "done") {
+        const finalPiece = cleanAsrTranscript(msg.text || liveStreamCurrentText);
+        if (finalPiece) {
+          liveStreamReceivedText = true;
+          liveStreamConfirmedText = joinVoiceTranscriptText(liveStreamConfirmedText, finalPiece);
+        }
+        liveStreamCurrentText = "";
+        syncLiveStreamTranscriptUi();
+        closeLiveStreamSocket({ cancel: false });
+        return;
+      }
+      if (type === "error") {
+        const errText = String(msg.error || "豆包流式识别失败");
+        if (!liveStreamReceivedText && (phase === "holding" || phase === "canceling" || phase === "locked")) {
+          fallbackLiveStreamToHttp(errText);
+        } else {
+          lastAsrError = errText;
+          if (liveStreamCurrentText) {
+            liveStreamConfirmedText = joinVoiceTranscriptText(liveStreamConfirmedText, liveStreamCurrentText);
+            liveStreamCurrentText = "";
+            syncLiveStreamTranscriptUi();
+          }
+          closeLiveStreamSocket({ cancel: false });
+          const now = Date.now();
+          if (now - shownChunkErrorToastAt > 4000) {
+            shownChunkErrorToastAt = now;
+            showToast(errText);
+          }
+        }
+      }
+    };
+
+    ws.onerror = () => {
+      if (myToken !== activeSessionToken || ws !== liveStreamWs) return;
+      if (!liveStreamReceivedText && (phase === "holding" || phase === "canceling" || phase === "locked")) {
+        fallbackLiveStreamToHttp("流式连接失败");
+      }
+    };
+
+    ws.onclose = () => {
+      if (ws !== liveStreamWs) return;
+      if (liveStreamCurrentText) {
+        liveStreamConfirmedText = joinVoiceTranscriptText(liveStreamConfirmedText, liveStreamCurrentText);
+        liveStreamCurrentText = "";
+        if (myToken === activeSessionToken) syncLiveStreamTranscriptUi();
+      }
+      liveStreamWs = null;
+      liveStreamReady = false;
+      resolveLiveStreamWaiters();
+      if (myToken === activeSessionToken && liveStreamActive && !isPaused && !liveStreamRotating) {
+        if (!liveStreamReceivedText && (phase === "holding" || phase === "canceling" || phase === "locked")) {
+          fallbackLiveStreamToHttp("流式连接已断开");
+        } else if (phase === "locked" && liveStreamReceivedText) {
+          const nextAvail = checkAsrAvailability();
+          if (shouldUseLiveStream(nextAvail)) {
+            openLiveStreamSocket(myToken, nextAvail);
+          }
+        }
+      }
+    };
+
+    return true;
+  }
+
+  function finalizeLiveStreamTurn({ waitMs = STREAM_FINISH_WAIT_MS } = {}) {
+    if (sharedAudioCtx) {
+      flushLiveStreamAudioBatch(sharedAudioCtx.sampleRate || 48000);
+    }
+    const ws = liveStreamWs;
+    if (!ws || (ws.readyState !== WebSocket.OPEN && ws.readyState !== WebSocket.CONNECTING)) {
+      if (liveStreamCurrentText) {
+        liveStreamConfirmedText = joinVoiceTranscriptText(liveStreamConfirmedText, liveStreamCurrentText);
+        liveStreamCurrentText = "";
+        syncLiveStreamTranscriptUi();
+      }
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(t);
+        if (liveStreamCurrentText) {
+          liveStreamConfirmedText = joinVoiceTranscriptText(liveStreamConfirmedText, liveStreamCurrentText);
+          liveStreamCurrentText = "";
+          syncLiveStreamTranscriptUi();
+        }
+        closeLiveStreamSocket({ cancel: false });
+        resolve();
+      };
+      const t = setTimeout(done, waitMs);
+      liveStreamFinishWaiters.push(done);
+      try {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "finish" }));
+        } else {
+          // If still connecting, send finish right after open
+          const prevOpen = ws.onopen;
+          ws.onopen = (ev) => {
+            prevOpen?.call(ws, ev);
+            try {
+              if (ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ type: "finish" }));
+              }
+            } catch { /* ignore */ }
+          };
+        }
+      } catch {
+        done();
+      }
+    });
+  }
+
+  async function rotateLiveStreamTurn(myToken) {
+    if (liveStreamRotating || !liveStreamActive) return;
+    liveStreamRotating = true;
+    try {
+      await finalizeLiveStreamTurn({ waitMs: 3500 });
+      if (myToken !== activeSessionToken || !liveStreamActive || isPaused || phase !== "locked") return;
+      const nextAvail = checkAsrAvailability();
+      if (shouldUseLiveStream(nextAvail)) {
+        openLiveStreamSocket(myToken, nextAvail);
+      }
+    } finally {
+      liveStreamRotating = false;
+    }
+  }
+
   function abortAllInFlightAsr() {
+    resetLiveStreamState({ cancel: true });
     pendingQueue = [];
     completedMap.clear();
     activeControllers.forEach((ctrl) => {
@@ -1003,6 +1346,7 @@ export function createVoiceCaptureController({
     activeButtonEl = null;
     isPaused = false;
     if (abortAsr) abortAllInFlightAsr();
+    else resetLiveStreamState({ cancel: false });
     stopAudioHardware();
     setCenterGestureProgress(0, 0);
     const modal = centerModalEl();
@@ -1350,6 +1694,35 @@ export function createVoiceCaptureController({
     const continueThreshold = Math.max(0.0018, noiseFloor * 1.35);
     const isSpeech = segmentHasSpeech ? (rms >= continueThreshold) : (rms >= speechThreshold);
 
+    // True word-by-word WebSocket streaming path (Doubao Streaming 2.0)
+    if (liveStreamActive) {
+      if (!isSpeech) updateNoiseFloor(rms);
+      liveStreamSampleBatch.push(frameCopy);
+      liveStreamSampleBatchMs += frameMs;
+      if (!liveStreamReceivedText) {
+        liveStreamFallbackFrames.push(frameCopy);
+        liveStreamFallbackSamples += len;
+        const maxFallbackSamples = Math.round((sr * STREAM_FALLBACK_MAX_MS) / 1000);
+        while (liveStreamFallbackSamples > maxFallbackSamples && liveStreamFallbackFrames.length > 1) {
+          const dropped = liveStreamFallbackFrames.shift();
+          liveStreamFallbackSamples -= dropped.length;
+        }
+      }
+      if (liveStreamSampleBatchMs >= STREAM_CHUNK_SEND_MS) {
+        flushLiveStreamAudioBatch(sr);
+      }
+      if (
+        phase === "locked"
+        && liveStreamStartedAt
+        && !liveStreamRotating
+        && (Date.now() - liveStreamStartedAt >= STREAM_ROTATE_MS)
+        && (!isSpeech || Date.now() - liveStreamStartedAt >= STREAM_ROTATE_MS + 10000)
+      ) {
+        void rotateLiveStreamTurn(activeSessionToken);
+      }
+      return;
+    }
+
     // Hold mode: buffer every frame (never drop soft speech), flush cleanly on natural 1.2s pause or long ceiling.
     if (phase === "holding" || phase === "canceling") {
       segmentFrames.push(frameCopy);
@@ -1518,6 +1891,9 @@ export function createVoiceCaptureController({
             pcmWatchdogTimer = 0;
             if (myToken !== activeSessionToken || !mediaStream || isPaused) return;
             if (pcmAnySignalFrameCount === 0) {
+              if (liveStreamActive) {
+                resetLiveStreamState({ cancel: true });
+              }
               usingPcmPipeline = false;
               disconnectWebAudioNodes();
               startBackupMediaRecorder(mediaStream);
@@ -1595,7 +1971,11 @@ export function createVoiceCaptureController({
   function togglePauseLocked() {
     if (phase !== "locked") return;
     if (!isPaused) {
-      flushPcmSegment({ force: true });
+      if (liveStreamActive) {
+        void finalizeLiveStreamTurn({ waitMs: 3500 });
+      } else {
+        flushPcmSegment({ force: true });
+      }
       isPaused = true;
       if (backupRecorder && backupRecorder.state === "recording") {
         try { backupRecorder.pause?.(); } catch { /* ignore */ }
@@ -1619,6 +1999,13 @@ export function createVoiceCaptureController({
       }
       if (sharedAudioCtx && sharedAudioCtx.state === "suspended") {
         void sharedAudioCtx.resume().catch(() => {});
+      }
+      if (usingPcmPipeline) {
+        const resumeAvail = checkAsrAvailability();
+        if (shouldUseLiveStream(resumeAvail)) {
+          liveStreamActive = true;
+          openLiveStreamSocket(activeSessionToken, resumeAvail);
+        }
       }
       void acquireWakeLock();
       updateModalUi();
@@ -1726,6 +2113,9 @@ export function createVoiceCaptureController({
     }
 
     startAudioPipeline(stream, myToken);
+    if (usingPcmPipeline && shouldUseLiveStream(avail)) {
+      openLiveStreamSocket(myToken, avail);
+    }
 
     recordStartedAt = Date.now();
     lastTickAt = recordStartedAt;
@@ -1772,7 +2162,7 @@ export function createVoiceCaptureController({
       return;
     }
 
-    if (fromHoldRelease && elapsedMs < MIN_HOLD_DURATION_MS && totalEnqueuedSegments === 0 && !segmentHasSpeech) {
+    if (fromHoldRelease && elapsedMs < MIN_HOLD_DURATION_MS && totalEnqueuedSegments === 0 && !segmentHasSpeech && !liveStreamReceivedText) {
       resetAllState({ abortAsr: true, closeCenter: true });
       showToast("说话时间太短，请长按后再开口");
       return;
@@ -1780,18 +2170,43 @@ export function createVoiceCaptureController({
 
     const diagFrames = pcmFrameCount;
     const diagPeakPct = Math.round(sessionPeakAmp * 1000) / 10;
-    const diagPipe = usingPcmPipeline ? "pcm" : (backupRecorder ? "rec" : "none");
+    const diagPipe = liveStreamEverUsed ? "stream" : (usingPcmPipeline ? "pcm" : (backupRecorder ? "rec" : "none"));
 
     let flushedAny = false;
-    if (usingPcmPipeline) {
-      flushedAny = flushPcmSegment({ force: true });
-    }
-    if (!flushedAny && totalEnqueuedSegments === 0 && backupRecorder) {
-      await flushBackupRecorder();
-    }
+    const wasLiveStreaming = liveStreamActive;
+    const fallbackFramesSnapshot = liveStreamFallbackFrames.length ? [...liveStreamFallbackFrames] : [];
+    const fallbackSampleRate = sharedAudioCtx?.sampleRate || 48000;
 
-    stopAudioHardware();
-    if (myToken !== activeSessionToken) return;
+    if (wasLiveStreaming) {
+      if (sharedAudioCtx) {
+        flushLiveStreamAudioBatch(fallbackSampleRate);
+      }
+      stopAudioHardware();
+      if (myToken !== activeSessionToken) return;
+      phase = "finishing";
+      updateModalUi();
+      await finalizeLiveStreamTurn({ waitMs: STREAM_FINISH_WAIT_MS });
+      if (myToken !== activeSessionToken) return;
+
+      // Zero-loss safety net: if WS produced no text (e.g. fast release before handshake or WS blocked),
+      // seamlessly fall back to HTTP Doubao Flash 2.0 using the captured PCM buffer.
+      if (!sessionTranscript.trim() && !liveStreamReceivedText && fallbackFramesSnapshot.length && sessionPeakAmp >= MIN_VALID_PEAK_AMP) {
+        const wavBlob = prepareWavBlobFromPcmChunks(fallbackFramesSnapshot, fallbackSampleRate, { trimSilence: true });
+        if (wavBlob) {
+          lastAsrError = "";
+          flushedAny = enqueueAudioForAsr(wavBlob, "wav");
+        }
+      }
+    } else {
+      if (usingPcmPipeline) {
+        flushedAny = flushPcmSegment({ force: true });
+      }
+      if (!flushedAny && totalEnqueuedSegments === 0 && backupRecorder) {
+        await flushBackupRecorder();
+      }
+      stopAudioHardware();
+      if (myToken !== activeSessionToken) return;
+    }
 
     const hasPendingWork = inFlightCount > 0 || pendingQueue.length > 0;
     if (hasPendingWork) {
@@ -1802,7 +2217,7 @@ export function createVoiceCaptureController({
     }
 
     const finalText = sessionTranscript.trim();
-    const hadAnySegments = totalEnqueuedSegments > 0;
+    const hadAnySegments = totalEnqueuedSegments > 0 || (wasLiveStreaming && lastSentBytes > 0);
     const errMsg = lastAsrError;
     const diagSentKb = Math.max(1, Math.round(lastSentBytes / 1024));
     const diagSentExt = lastSentExt || "wav";

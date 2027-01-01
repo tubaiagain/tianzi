@@ -469,7 +469,7 @@
             <div class="app-sheet-row is-static">
               <div class="app-sheet-row-main">
                 <strong>版本与更新</strong>
-                <small id="settings-version-info">当前网页版本：2027.01.01.9 · 更新时间：2027-01-01 12:50</small>
+                <small id="settings-version-info">当前网页版本：2027.01.01.10 · 更新时间：2027-01-01 13:05</small>
               </div>
               <button type="button" class="app-sheet-pill-btn" id="check-update-button">检查更新</button>
             </div>
@@ -532,8 +532,9 @@
               </button>
               <select id="settings-voice-cloud-provider" hidden>
                 <option value="auto">自动选择（按云端已配置优先）</option>
+                <option value="doubao_stream">火山引擎 · 豆包流式 2.0（逐字实时）</option>
+                <option value="doubao">火山引擎 · 豆包录音文件 2.0（极速版）</option>
                 <option value="aliyun">阿里云百炼 · Qwen3-ASR-Flash（推荐）</option>
-                <option value="doubao">火山引擎 · 豆包极速版</option>
                 <option value="siliconflow">硅基流动 · SenseVoiceSmall（免费）</option>
                 <option value="siliconflow_tele">硅基流动 · TeleSpeechASR（免费中文）</option>
               </select>
@@ -788,6 +789,6 @@
     <div class="toast" id="toast" role="status"></div>
       </div>
     </div>
-    <script type="module" src="./app.js?v=autofill-fix-1"></script>
+    <script type="module" src="./app.js?v=doubao-stream-1"></script>
   </body>
 </html>

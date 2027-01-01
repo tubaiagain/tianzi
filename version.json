@@ -1,7 +1,7 @@
 {
-  "webVersion": "2027.01.01.9",
-  "webUpdatedAt": "2027-01-01 12:50",
-  "webNotes": "修复电脑端浏览器密码管理器因语音 API Key 密码框自动把登录邮箱串填进右上角搜索框导致知识库/小记被清空过滤的问题，并在知识库、小记与待办无匹配搜索结果时补充「清空搜索」按钮。",
+  "webVersion": "2027.01.01.10",
+  "webUpdatedAt": "2027-01-01 13:05",
+  "webNotes": "新增火山引擎「豆包流式 2.0（逐字实时）」云端语音通道：同一 transcribe 云函数与同一豆包 API Key 同时支持真·逐字实时 WebSocket 流式上屏与录音文件 2.0 极速版自动兜底，支持暂停/继续与超长听写自动续连。",
   "androidVersionCode": 2,
   "androidVersionName": "1.1",
   "androidApkUrl": "https://2633310.xyz/downloads/tianzi-latest.apk",

@@ -42,10 +42,10 @@ import {
   getVoicePresetProfile,
   VOICE_ASR_PRESETS,
   VOICE_CLOUD_PROVIDERS
-} from "./voice-capture.js?v=voice-live-8";
+} from "./voice-capture.js?v=doubao-stream-1";
 
-const APP_WEB_VERSION = "2027.01.01.9";
-const APP_WEB_UPDATED_AT = "2027-01-01 12:50";
+const APP_WEB_VERSION = "2027.01.01.10";
+const APP_WEB_UPDATED_AT = "2027-01-01 13:05";
 const DEFAULT_VIEW_KEY = "tianzi.default-view.v1";
 const NAV_ORDER_KEY = "tianzi.nav-order.v1";
 const MOBILE_BOTTOM_NAV_KEY = "tianzi.mobile-bottom-nav.v2";
@@ -10139,8 +10139,9 @@ function applyVoicePresetFieldMeta(presetKey) {
 
 const SETTINGS_VOICE_CLOUD_OPTIONS = [
   { value: "auto", label: "自动选择", shortLabel: "自动选择", desc: "按云端已配置引擎优先级自动识别" },
+  { value: "doubao_stream", label: "火山引擎 · 豆包流式 2.0", shortLabel: "豆包流式 2.0", badge: "逐字实时", badgeKind: "rec", desc: "边说边逐字上屏，停顿精修标点（异常自动降级极速版）" },
+  { value: "doubao", label: "火山引擎 · 豆包录音文件 2.0", shortLabel: "豆包极速版", desc: "极速版按句识别，停顿约 1 秒整句出字、稳定省流" },
   { value: "aliyun", label: "阿里云百炼 · Qwen3-ASR-Flash", shortLabel: "阿里云 Qwen3", badge: "推荐", badgeKind: "rec", desc: "普通话与中英混说最准，支持热词纠偏" },
-  { value: "doubao", label: "火山引擎 · 豆包极速版", shortLabel: "豆包极速版", desc: "响应极快，支持口语润色与自动标点" },
   { value: "siliconflow_tele", label: "硅基流动 · TeleSpeechASR", shortLabel: "TeleSpeech 免费", badge: "免费", badgeKind: "free", desc: "电信星辰中文语音模型，完全免费" },
   { value: "siliconflow", label: "硅基流动 · SenseVoiceSmall", shortLabel: "SenseVoice 免费", badge: "免费", badgeKind: "free", desc: "轻量通用语音模型，完全免费" }
 ];
