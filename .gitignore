@@ -8,3 +8,4 @@ android-app/**/build/
 !downloads/tianzi-latest.apk
 *.keystore
 *.jks
+.wt-port

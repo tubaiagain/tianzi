@@ -37,6 +37,24 @@ python -m http.server 8000
 
 保持该窗口运行，并在同一台电脑的浏览器打开 <http://127.0.0.1:8000/>。停止预览时回到 PowerShell 按 `Ctrl+C`。若电脑未安装 Python，可用其他能提供静态文件服务的工具预览。
 
+### 多 AI / 多对话并行开发（Worktree 隔离）
+
+如需同时使用多个 AI（如 Antigravity、Claude Code、Cursor、Codex 等）或多个并行对话修改不同板块，请使用根目录脚本 [`scripts/wt.ps1`](./scripts/wt.ps1) 为每个并行任务创建独立目录与分支（工作区位于同级目录 `../2026-wt/<任务名>`，不污染主目录和线上站点）：
+
+```powershell
+# 1. 创建并行工作区与分支（自动基于最新 origin/main 并分配 8001+ 专属预览端口写入 .wt-port）
+.\scripts\wt.ps1 new todos-ui
+
+# 2. 查看全部工作区、分支、端口与待归档交接单状态
+.\scripts\wt.ps1 list
+
+# 3. 验收合入 main 并上线后，清理已完成的工作区与本地分支
+.\scripts\wt.ps1 clean todos-ui
+```
+
+- **全自动防冲突约定**：项目已配置统一规范入口 [`AGENTS.md`](./AGENTS.md)（并附 `CLAUDE.md`、`GEMINI.md`、`.cursor/rules/tianzi-agents.mdc`、`.github/copilot-instructions.md` 跨 AI 指针）。任意 AI 打开独立工作区后会自动识别当前为非 `main` 分支并进入**分支隔离模式**：不改 `main`、不直接改 `README.md` / `开发者须知/*` / `?v=` 缓存版本号，改为将变更摘要与 Bug 复盘草稿写入 [`docs/pending/`](./docs/pending/README.md) 下的分支专属交接单，并只推送到自己的远程分支。
+- **串行合入与上线**：在对应预览端口验收满意后，回到主目录（`main`）的 AI 对话里说 **`合并 <分支名>`**（如 `合并 feat/todos-ui`），主干 AI 会依次拉取、安全合入、把交接单归档进 `README.md` 与 `开发者须知/*`、统一刷新 `?v=` 版本号并推送到 `main` 发布至 `https://2633310.xyz/`。
+
 ### GitHub Pages 正式网站
 
 - 正式域名：<https://2633310.xyz>
