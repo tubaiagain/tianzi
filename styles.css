@@ -2232,12 +2232,12 @@ body.kb-lobby-dragging *{cursor:grabbing!important}
   }
   #entry-modal.note-sheet-mode #note-tags-field .note-tag-add-input{
     flex:none;
-    width:78px;
-    min-width:78px;
-    max-width:min(156px,44vw);
+    width:auto;
+    min-width:0;
+    max-width:min(168px,44vw);
     height:26px;
     min-height:26px;
-    padding:0 10px;
+    padding:0 9px;
     border:1px dashed #c5cac2;
     border-radius:999px;
     background:#fbfaf6;
@@ -8160,9 +8160,10 @@ form.search-box{
   animation:note-tag-pill-pop 240ms cubic-bezier(.34,1.56,.64,1)
 }
 .note-tag-add-input{
-  width:82px;
-  min-width:82px;
+  width:auto;
+  min-width:0;
   max-width:180px;
+  padding:6px 9px;
   field-sizing:fixed;
   transition:border-color .16s ease,background .16s ease,box-shadow .16s ease
 }
@@ -8596,6 +8597,31 @@ form.search-box{
 }
 .note-tag-drawer-create-wrap{
   padding-top:8px
+}
+.note-tag-combobox-popover.is-mobile-above-sheet{
+  border-radius:20px
+}
+.note-tag-combobox-popover.is-mobile-above-sheet .note-tag-pop-head{
+  padding:9px 18px 8px
+}
+.note-tag-combobox-popover.is-mobile-above-sheet .note-tag-pop-recs{
+  padding:8px 18px 9px
+}
+.note-tag-combobox-popover.is-mobile-above-sheet .note-tag-pop-list{
+  padding:4px 12px 6px
+}
+.note-tag-combobox-popover.is-mobile-above-sheet .note-tag-pop-create-foot,
+.note-tag-combobox-popover.is-mobile-above-sheet .note-tag-pop-empty-create{
+  padding-left:12px;
+  padding-right:12px
+}
+@media(min-width:460px) and (max-width:700px){
+  #entry-modal.note-sheet-mode .tag-choice{
+    max-width:min(280px,56vw)
+  }
+  #entry-modal.note-sheet-mode #note-tags-field .note-tag-add-input{
+    max-width:min(240px,44vw)
+  }
 }
 
 @media(prefers-reduced-motion:reduce){

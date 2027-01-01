@@ -5108,6 +5108,11 @@ function openEntry(entry = null, kind = "notes", options = {}) {
   showModal("entry-modal");
   if (selectedKind === "notes") {
     const modalEditor = document.querySelector("#modal-note-content");
+    const modalTagInput = document.querySelector("#note-tag-picker .note-tag-add-input");
+    if (modalTagInput) {
+      syncNoteTagComboboxWidth(modalTagInput);
+      requestAnimationFrame(() => syncNoteTagComboboxWidth(modalTagInput));
+    }
     refreshMobileSheetImeMetrics("entry-modal");
     placeCaretAtEnd(modalEditor);
     if (entry) {
@@ -5128,9 +5133,9 @@ function startNoteCapture() {
   requestAnimationFrame(() => document.querySelector("#inline-note-content")?.focus());
 }
 const NOTE_TAG_POPOVER_ID = "note-tag-combobox-popover";
-const NOTE_TAG_HINT_TEXT = "直接点击单选 · 圆点多选";
-const NOTE_TAG_MATCH_HINT_TEXT = "已有匹配 · 直接点击单选，圆点多选";
-const NOTE_TAG_EMPTY_MATCH_HINT_TEXT = "无匹配 · 直接点击单选，圆点多选";
+const NOTE_TAG_HINT_TEXT = "直接点击单选，点击圆点为多选";
+const NOTE_TAG_MATCH_HINT_TEXT = "已有匹配 · 直接点击单选，点击圆点为多选";
+const NOTE_TAG_EMPTY_MATCH_HINT_TEXT = "无匹配 · 直接点击单选，点击圆点为多选";
 const NOTE_TAG_CHECK_SVG = `<svg viewBox="0 0 24 24" width="9" height="9" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg>`;
 const noteTagPickerState = new Map();
 let activeNoteTagComboboxPickerId = "";
@@ -5291,8 +5296,8 @@ function positionNoteTagComboboxPopover(popEl, anchorEl, pickerId) {
   if (isMobileSheet) {
     const modalPanel = document.querySelector("#entry-modal .modal");
     const sheetRect = modalPanel?.getBoundingClientRect();
-    const marginX = 12;
-    const width = Math.min(vw - marginX * 2, 440);
+    const width = sheetRect && sheetRect.width > 0 ? sheetRect.width : vw;
+    const left = sheetRect && sheetRect.width > 0 ? sheetRect.left : 0;
     const gap = 10;
     const topSafe = 12;
     const sheetTop = sheetRect ? sheetRect.top : vh * 0.5;
@@ -5303,9 +5308,9 @@ function positionNoteTagComboboxPopover(popEl, anchorEl, pickerId) {
     popEl.style.position = "fixed";
     popEl.style.width = `${Math.round(width)}px`;
     popEl.style.maxHeight = `${Math.round(maxH)}px`;
-    popEl.style.left = `${Math.round((vw - width) / 2)}px`;
+    popEl.style.left = `${Math.round(left)}px`;
     popEl.style.right = "auto";
-    const actualH = Math.min(maxH, Math.max(88, popEl.scrollHeight || maxH));
+    const actualH = Math.min(maxH, Math.max(88, popEl.offsetHeight || popEl.scrollHeight || maxH));
     const top = Math.max(topSafe, sheetTop - actualH - gap);
     popEl.style.top = `${Math.round(top)}px`;
     popEl.style.bottom = "auto";
@@ -5314,7 +5319,7 @@ function positionNoteTagComboboxPopover(popEl, anchorEl, pickerId) {
 
   popEl.classList.remove("is-mobile-above-sheet");
   const margin = 10;
-  const width = Math.min(360, vw - margin * 2);
+  const width = Math.min(380, vw - margin * 2);
   popEl.style.position = "fixed";
   popEl.style.width = `${Math.round(width)}px`;
 
@@ -5906,8 +5911,8 @@ function closeNoteTagAllDrawerIfOpen() {
 }
 
 let noteTagInputSizer = null;
-function syncNoteTagInputWidth(input) {
-  if (!input) return;
+function measureNoteTagInputTextWidth(input, text) {
+  if (!input) return 0;
   if (!noteTagInputSizer) {
     noteTagInputSizer = document.createElement("span");
     noteTagInputSizer.setAttribute("aria-hidden", "true");
@@ -5920,7 +5925,7 @@ function syncNoteTagInputWidth(input) {
   noteTagInputSizer.style.fontWeight = style.fontWeight;
   noteTagInputSizer.style.fontStyle = style.fontStyle;
   noteTagInputSizer.style.letterSpacing = style.letterSpacing;
-  noteTagInputSizer.textContent = input.value || input.placeholder || "";
+  noteTagInputSizer.textContent = text;
   const textWidth = noteTagInputSizer.getBoundingClientRect().width;
   const chrome =
     (parseFloat(style.paddingLeft) || 0) +
@@ -5928,17 +5933,19 @@ function syncNoteTagInputWidth(input) {
     (parseFloat(style.borderLeftWidth) || 0) +
     (parseFloat(style.borderRightWidth) || 0) +
     2;
-  input.style.width = `${Math.ceil(textWidth + chrome)}px`;
+  return Math.ceil(textWidth + chrome);
+}
+function syncNoteTagInputWidth(input) {
+  if (!input) return;
+  input.style.width = `${measureNoteTagInputTextWidth(input, input.value || input.placeholder || "")}px`;
 }
 
-// Scheme 1 width behavior: compact on idle & empty focus, smoothly widens as user types!
+// Scheme 1 width behavior: tight fit to placeholder on idle/empty focus (zero right dead space), smoothly widens as user types!
 function syncNoteTagComboboxWidth(input) {
   if (!input) return;
-  if (!input.value) {
-    input.style.width = "";
-    return;
-  }
-  syncNoteTagInputWidth(input);
+  const placeholderWidth = measureNoteTagInputTextWidth(input, input.placeholder || "＋ 搜/建");
+  const valueWidth = input.value ? measureNoteTagInputTextWidth(input, input.value) : 0;
+  input.style.width = `${Math.max(placeholderWidth, valueWidth)}px`;
 }
 
 function selectedNoteTags(pickerId = "note-tag-picker") {
@@ -6057,6 +6064,7 @@ function renderNoteTagPicker(selected = [], pickerId = "note-tag-picker", { auto
     input.value = "";
     input.classList.remove("is-pop-open");
     syncNoteTagComboboxWidth(input);
+    requestAnimationFrame(() => syncNoteTagComboboxWidth(input));
   }
   renderNoteTagPillsOnly(pickerId);
   if (promoteSelected && !nextAuto) {
@@ -10573,6 +10581,7 @@ window.addEventListener("resize", () => {
   if (nextWidth === lastNoteLayoutResizeWidth) return;
   lastNoteLayoutResizeWidth = nextWidth;
   const entryModal = document.querySelector("#entry-modal");
+  document.querySelectorAll(".note-tag-add-input").forEach((inp) => syncNoteTagComboboxWidth(inp));
   if (entryModal && !entryModal.hidden && entryModal.classList.contains("note-sheet-mode")) {
     OverlayStore.repositionActivePopover();
     refreshMobileSheetImeMetrics("entry-modal");
