@@ -1,51 +1,84 @@
 # Agent maintenance instructions
 
-## Multi-AI & multi-branch parallel collaboration (mandatory)
+## Multi-AI & multi-branch parallel collaboration (mandatory, Scheme C Hybrid Auto-Isolation)
 
-This repository may be edited concurrently by **multiple AI tools** (Antigravity, Claude Code, Cursor, Codex, Copilot, Gemini CLI, etc.) or **multiple parallel conversations** via isolated `git worktree` directories and feature branches. Every AI MUST follow this protocol automatically without waiting for extra user prompts:
+This repository may be edited concurrently by **multiple AI tools** (Antigravity, Claude Code, Cursor, Codex, Copilot, Gemini CLI, etc.) or **multiple parallel conversations** opened in the same main workspace or separate worktrees. Every AI MUST follow this protocol automatically without waiting for extra user prompts:
 
 ### 1. Mandatory startup check (run BEFORE any edit)
 
-- Before modifying any file, check the current Git branch and status (`git branch --show-current` and `git status --short`).
-- **If the current branch is NOT `main`** (e.g., `feat/*`, `fix/*`, `chore/*`): **automatically enter Feature Branch Mode (`分支隔离模式`)** below.
-- **If the current branch IS `main`**:
-  - If `git status --short` reveals unexpected uncommitted edits unrelated to the user's current request (and `快速模式` is not active in this conversation), **pause and alert the user** before editing or committing—another AI or session may be actively modifying the main folder. Do NOT overwrite or blindly commit unrelated edits.
-  - If the user asks to start a parallel task / open a new branch or worktree (e.g. `开并行分支 <name>` / `新建工作区 <name>`), run `.\scripts\wt.ps1 new <name>` (use `-Prefix fix` for bug fixes) and tell the user the new worktree folder path, branch name, and assigned preview port so they can open it in another AI or conversation.
+Before modifying any file, check three things:
+1. `git branch --show-current`
+2. `git status --short`
+3. Whether any active isolated worktrees already exist under `.worktrees/` (e.g., via `.\scripts\wt.ps1 list` or inspecting `.worktrees/`).
 
-### 2. Feature Branch Mode (`分支隔离模式`, auto-active whenever `branch != main`)
+Then choose the execution mode automatically:
 
-1. **Hard ban on touching `main`**: NEVER `git checkout main`, NEVER `git merge` into `main`, NEVER `git push origin main`, and NEVER force-push to shared branches. Only operate on your current feature branch.
+- **Mode A — Already opened inside a non-`main` worktree/branch (`branch != main`)**:
+  - Automatically enter **Feature Branch Isolation Mode (`分支隔离模式`)** in the current directory.
+- **Mode B — Opened in the main folder (`main`), and ANY parallel-isolation trigger applies**:
+  - Triggers (auto-activate unless the user explicitly says `直接改主干` / `不用隔离`):
+    1. The user asks for parallel / isolated work (e.g., `并行`, `隔离`, `隔离改`, `开并行分支`, `多对话`, `不要影响主干`);
+    2. Another active worktree already exists under `.worktrees/` (meaning another parallel conversation is in progress) and this conversation starts a new coding/fix task;
+    3. `git status --short` on `main` shows unexpected uncommitted edits unrelated to this conversation (another AI is actively editing `main` right now—do NOT touch `main`'s dirty files; alert the user and auto-isolate this conversation).
+  - Action: Automatically enter **In-Main Auto-Isolation Mode (`主目录内自动隔离模式`)**:
+    1. Immediately mint a **conversation-exclusive** worktree by running `.\scripts\wt.ps1 new <short-slug>` (use `-Prefix fix` for bug fixes; the script creates `.worktrees/<slug>`, a unique `--no-track` branch, and an exclusive `8001–8099` port in `.wt-port`).
+    2. Remember your conversation's exclusive `<WT_DIR>` (e.g., `<MainRoot>\.worktrees\<slug>`), `<BRANCH>`, and `<PORT>` for the **entire** conversation.
+    3. Obey all **Feature Branch Isolation Rules** below **plus** the **Strict Path Fence**:
+       - **EVERY file read/edit/write MUST target `<WT_DIR>\...` — NEVER edit files in `<MainRoot>\` root!**
+       - **EVERY Git command MUST use `git -C "<WT_DIR>" ...` — NEVER run bare `git add / commit / checkout / push` in `<MainRoot>`!**
+       - **NEVER touch, read, edit, or delete any OTHER `.worktrees\*` directory** belonging to another conversation.
+       - Serve local preview from `<WT_DIR>` on `<PORT>`: `python -m http.server <PORT> -d "<WT_DIR>"`.
+       - Before committing, check `git status --short` in `<MainRoot>` to confirm zero accidental edits leaked into root `main` (if any leaked, move them into `<WT_DIR>` and revert root before continuing).
+- **Mode C — Opened in the main folder (`main`), clean working tree, no active `.worktrees/`, and no parallel trigger**:
+  - Proceed directly on `main` (normal single-AI mode, or `快速模式` → `同步`) with zero extra overhead.
+
+### 2. Feature Branch Isolation Rules (`分支隔离模式`, applies to BOTH Mode A and Mode B)
+
+1. **Hard ban on touching `main`**: During development, NEVER `git checkout main`, NEVER `git merge` into `main`, NEVER `git push origin main`, and NEVER force-push to shared branches. Only operate on your own isolated `<BRANCH>`.
 2. **Strict module Scope Lock**: Only edit files required for the user's assigned module/task. Do NOT opportunistically refactor unrelated modules or global base styles.
-3. **Shared-infrastructure heads-up**: If the task requires modifying shared foundational files (`overlay-store.js`, `record-integrity.js`, `supabase/schema.sql`, global `index.html` shell/bottom-nav, or core sync/storage pipelines in `app.js`), explicitly note this in the handoff file and final reply so the user merges this branch serially before other branches.
+3. **Shared-infrastructure heads-up**: If the task must modify shared foundational files (`overlay-store.js`, `record-integrity.js`, `supabase/schema.sql`, global `index.html` shell/bottom-nav, or core sync/storage pipelines in `app.js`), explicitly note this in the handoff file and final reply so the user merges this branch serially before other branches.
 4. **Avoid hotspot merge conflicts**:
-   - **Do NOT edit `README.md` or `开发者须知/*` directly on a feature branch.** Instead, create or update a single branch-local handoff file at `docs/pending/<branch-slug>.md` (replace `/` in branch name with `-`, e.g. `feat/todos-ui` → `docs/pending/feat-todos-ui.md`; template in `docs/pending/README.md`) recording:
+   - **Do NOT edit `README.md` or `开发者须知/*` directly on a feature branch.** Instead, create or update a single branch-local handoff file at `<WT_DIR>/docs/pending/<branch-slug>.md` (replace `/` in branch name with `-`, e.g. `feat/todos-ui` → `docs/pending/feat-todos-ui.md`; template in `docs/pending/README.md`) recording:
      - `所属模块`（`总览` / `知识库` / `小记` / `其他模块`）
      - `改动摘要`（用户可见功能 + 技术实现要点 + 改动文件列表）
      - `Bug 复盘草稿`（凡涉及任何 Bug 修复、边界加固或回归修复，必须写明现象、根因与修复/防错措施，合并入 `main` 时由主干统一归入 `开发者须知/天资Bug复盘与防错文档.md`；纯新功能可写「无」）
      - `合并与发布注意事项`（需刷新的 `?v=` 资源、是否涉及 SQL / APK / Edge Function、或与公共文件的冲突提示）
    - **Do NOT bump `?v=...` query strings** in `index.html` / `app.js` / `knowledge.js` and **do NOT bump `APP_WEB_VERSION` / `APP_WEB_UPDATED_AT` / `version.json`** on a feature branch (deferred to the `main` merge step to avoid guaranteed line conflicts). For local preview, rely on browser hard refresh or DevTools `Disable cache`.
-5. **Dedicated local preview port**: When starting a local static server (including in `快速模式`), read `.wt-port` in the worktree root if it exists; otherwise pick an unused port in `8001–8099`. Never hijack port `8000` (reserved for `main`).
+5. **Dedicated local preview port**: When starting a local static server (including in `快速模式`), read `.wt-port` in `<WT_DIR>` if present; otherwise pick an unused port in `8001–8099`. Never hijack port `8000` (reserved for `main`).
 6. **Commit & push ONLY to own branch**:
-   - Outside `快速模式`: after finishing changes and checks, explicitly `git add` only the intended modified files and `docs/pending/<branch-slug>.md`, `git commit`, and `git push -u origin <current-branch>`.
-   - Inside `快速模式` on a feature branch: defer `docs/pending/<branch-slug>.md`, `git commit`, and `git push` until the user says `同步`; on `同步`, write `docs/pending/<branch-slug>.md`, explicitly stage, commit, and push **only to `<current-branch>`** (still never `main`).
-7. **Mandatory closing reminder**: At the end of every finished turn on a feature branch, clearly tell the user:
-   - 当前改动已提交并推送到独立分支 `<current-branch>`（**未合入 `main`**，正式站 `https://2633310.xyz/` 暂不受影响）；
-   - 预览验收满意后，只需回到主目录（`main`）的任意对话中说 **`合并 <current-branch>`** 即可自动完成合入、文档归档、版本号刷新与上线。
+   - Outside `快速模式`: after finishing changes and checks, explicitly stage only the intended modified files and `docs/pending/<branch-slug>.md` (using `git -C "<WT_DIR>"` in Mode B), commit, and `push -u origin <BRANCH>`.
+   - Inside `快速模式` on an isolated branch: defer `docs/pending/<branch-slug>.md`, commit, and push until the user says `同步`; on `同步`, write `docs/pending/<branch-slug>.md`, explicitly stage, commit, and push **only to `<BRANCH>`** (still never `main`).
+7. **Mandatory closing reminder**: At the end of every finished turn in isolation mode, clearly tell the user:
+   - 当前改动已保存在本对话专属隔离目录 `<WT_DIR>` 并推送到独立分支 `<BRANCH>`（**未合入 `main`**，正式站 `https://2633310.xyz/` 暂不受影响）；
+   - 预览地址：`http://127.0.0.1:<PORT>/`；
+   - 验收满意后：
+     - 若本对话是在主目录内自动隔离启动（Mode B），**直接在本对话回复 `合并上线`** 即可自动加锁合入 `main`、归档文档、刷版本号上线并清理该临时目录；
+     - 也可随时在主目录（`main`）的任意对话中说 **`合并 <BRANCH>`** 完成同样的上线流程。
 
-### 3. Serial Merge & Release SOP on `main` (`合并 <branch>` / `合入 <branch>` / `上线 <branch>`)
+### 3. Serial Merge & Release SOP (`合并上线` / `合并 <branch>` / `合入 <branch>` / `上线 <branch>`)
 
-When the user asks to merge a feature branch into `main` (e.g. `合并 feat/todos-ui` or `上线 todos-ui`):
+Triggered when the user says:
+- **`合并上线`** inside a Mode B conversation that owns `.worktrees/<slug>` (automatically targets its own `<BRANCH>` & `<slug>`), OR
+- **`合并 <branch>` / `合入 <branch>` / `上线 <branch>`** inside any conversation opened in the main repo root (`main`).
 
-- **Must run in the main repo on `main`**: If you are currently on a non-`main` branch, do NOT merge into `main`; politely instruct the user to run `合并 <branch>` in a conversation opened on the main repo (`main`).
-- **Execute these steps in order**:
-  1. Run `git fetch origin` and ensure `main` is clean and up to date (`git pull --ff-only origin main`).
-  2. Resolve the target branch (accept full name like `feat/todos-ui` or shorthand like `todos-ui` by checking `origin/<name>`, `origin/feat/<name>`, `origin/fix/<name>`, and local branches). Inspect `git log main..<target> --oneline`, `git diff main...<target> --stat`, and read `docs/pending/<branch-slug>.md` (if present).
-  3. Merge with `git merge --no-ff <target>` (preserving clear branch history). If conflicts appear (especially in `app.js`, `styles.css`, or `index.html`), inspect both sides carefully and preserve **both** branches' valid changes without silently dropping either side.
-  4. Consolidate `docs/pending/<branch-slug>.md` into `README.md` and the affected docs in `开发者须知/` (**strictly passing the Mandatory Bug Postmortem Gate** if any bug fix was included), then remove `docs/pending/<branch-slug>.md` via `git rm` so `main` stays clean.
-  5. Bump the corresponding `?v=...` cache-busting query strings in `index.html` (and ES module import `?v=...` in `app.js` / `knowledge.js` if imported modules changed) so `https://2633310.xyz/` refreshes cleanly.
-  6. Run verification checks (e.g., `node --check` on modified `.js` files, `node tests/integrity.mjs` when applicable, and the overlay/`z-index` audit if UI/CSS changed).
-  7. Explicitly stage only the intended files (never blind `git add .`), commit (finishing the merge or creating the release-sync commit), and `git push origin main` so `https://2633310.xyz/` deploys cleanly.
-  8. Report the merged summary and remind the user they can remove the finished worktree via `.\scripts\wt.ps1 clean <name>` (or offer to run it for them).
+(If currently inside a separate Mode A window whose workspace root is NOT the main repo `main`, do NOT merge into `main`; instruct the user to say `合并 <branch>` in a main-repo conversation.)
+
+**Execute these steps strictly in order (always running Git commands against `<MainRoot>` on `main`):**
+
+1. **Acquire atomic merge mutex**: Run `.\scripts\wt.ps1 lock -Branch <target>` FIRST.
+   - If the command exits non-zero (exit code `2`: another AI/conversation is currently merging into `main`), **STOP immediately**, report who holds the lock, and ask the user to retry in a moment. NEVER bypass an active lock.
+   - **Always guarantee `.\scripts\wt.ps1 unlock`** is executed at the end of the merge (whether it succeeds or is aborted cleanly).
+2. **Ensure `<MainRoot>` is on clean `main` & synced**: Verify `git -C "<MainRoot>" branch --show-current` is `main` and `git -C "<MainRoot>" status --short` has no unexpected uncommitted edits (if dirty, unlock and alert the user—never clobber!). Then run `git -C "<MainRoot>" fetch origin` and `git -C "<MainRoot>" pull --ff-only origin main`.
+3. **Resolve & inspect target branch**: Accept full branch name (`feat/todos-ui`), shorthand (`todos-ui`), or Mode B's own `<BRANCH>`. Inspect `git log main..<target> --oneline`, `git diff main...<target> --stat`, and read `docs/pending/<branch-slug>.md` (if present).
+4. **Merge cleanly**: Run `git -C "<MainRoot>" merge --no-ff <target>`. If conflicts appear (especially in `app.js`, `styles.css`, or `index.html`), inspect both sides carefully and preserve **both** branches' valid changes without silently dropping either side.
+5. **Archive docs & pass Bug Postmortem Gate**: Fold `docs/pending/<branch-slug>.md` into `README.md` and the affected docs in `开发者须知/` (**strictly passing the Mandatory Bug Postmortem Gate** if any bug fix was included), then remove `docs/pending/<branch-slug>.md` via `git rm` so `main` stays clean.
+6. **Bump cache-busting versions**: Bump the corresponding `?v=...` query strings in `index.html` (and ES module import `?v=...` in `app.js` / `knowledge.js` if imported modules changed) so `https://2633310.xyz/` refreshes cleanly.
+7. **Verify**: Run checks (`node --check` on modified `.js` files, `node tests/integrity.mjs` when applicable, and the overlay/`z-index` audit if UI/CSS changed).
+8. **Commit & push `main`**: Explicitly stage only the intended files (never blind `git add .`), commit, and `git -C "<MainRoot>" push origin main` so `https://2633310.xyz/` deploys cleanly.
+9. **Auto-clean temporary worktree & release mutex**:
+   - Stop any preview server started by this conversation for `<WT_DIR>` (if running), then run `.\scripts\wt.ps1 clean <slug>` to remove the finished `.worktrees/<slug>` directory and local branch (if cleanup is blocked by an open handle, report the command for the user to run once closed).
+   - Run `.\scripts\wt.ps1 unlock` to release `.git/tz-merge.lock`.
+10. Report the merged summary, live URL `https://2633310.xyz/`, and confirmation that the temporary worktree and merge lock have been cleaned up.
 
 ## Keep the handoff documentation current
 
@@ -68,8 +101,8 @@ When the user asks to merge a feature branch into `main` (e.g. `合并 feat/todo
 - **Default stays normal**: Unless the user has activated rapid mode (or uncommitted rapid-mode changes are still pending sync), always follow the normal workflow above (sync docs, update bug postmortem when fixing bugs, commit, and push immediately after the change).
 - **Flexible trigger & persistent continuation**: Any clear phrasing asking to enter rapid mode — such as `快速模式`, `打开快速模式`, `进入快速模式`, `快速迭代模式`, `【快速迭代模式】`, etc. (anywhere in the message, not strictly at the beginning) — activates rapid mode. Once activated, **all subsequent turns and follow-up requests stay in rapid mode by default** until the user explicitly says `同步` (or asks to sync / restore normal mode).
 - **On entering rapid mode (auto-start local server & open preview)**:
-  - Determine the preview port: on `main`, use `8000`; on a feature branch (`branch != main`), read `.wt-port` in the worktree root if present, otherwise pick an unused port in `8001–8099`.
-  - Check whether a local preview server is already listening on that port. If not, start `python -m http.server <port>` in the current workspace root as a background daemon so the user can preview immediately at `http://127.0.0.1:<port>/`.
+  - Determine the target directory and preview port: on direct `main` (Mode C), serve the repository root on port `8000`; in any isolated worktree (Mode A or Mode B `.worktrees/<slug>`), read `.wt-port` in `<WT_DIR>` (or pick an unused port in `8001–8099`) and serve `<WT_DIR>`.
+  - Check whether a local preview server is already listening on that port. If not, start `python -m http.server <port> -d "<target-dir>"` as a background daemon so the user can preview immediately at `http://127.0.0.1:<port>/`.
   - Immediately delegate opening `http://127.0.0.1:<port>/` to the `browser` subagent so the preview interface automatically opens in the right-side browser pane (and stays open for the user).
 - **During rapid mode (before the user says `同步`)**:
   1. **Implement fast with minimal overhead**: Make only the code/style changes needed for the request (on `main`, bump `?v=...` in `index.html` if needed to avoid stale cache; on a feature branch, do NOT bump `?v=...` and rely on browser hard refresh / DevTools Disable Cache). Keep the local preview server running on the workspace's preview port (restart it if it stopped).

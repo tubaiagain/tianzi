@@ -9,3 +9,5 @@ android-app/**/build/
 *.keystore
 *.jks
 .wt-port
+.wt-meta.json
+.worktrees/

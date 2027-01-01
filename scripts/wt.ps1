@@ -1,6 +1,6 @@
 ﻿param(
     [Parameter(Position = 0)]
-    [ValidateSet("new", "list", "sync", "clean", "help")]
+    [ValidateSet("new", "list", "sync", "clean", "lock", "unlock", "help")]
     [string]$Action = "help",
 
     [Parameter(Position = 1)]
@@ -11,6 +11,10 @@
 
     [int]$Port = 0,
 
+    [string]$Branch = "",
+
+    [switch]$External,
+
     [switch]$Force,
 
     [switch]$DeleteRemote
@@ -18,21 +22,28 @@
 
 $ErrorActionPreference = "Stop"
 
-function Get-MainRepoRoot {
+function Get-GitCommonDir {
     $commonDir = (& git rev-parse --git-common-dir 2>$null)
     if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($commonDir)) {
         Write-Host "[错误] 当前目录不是 Git 仓库，请在项目目录内运行。" -ForegroundColor Red
         exit 1
     }
-    $resolved = (Resolve-Path $commonDir.Trim()).Path
+    return (Resolve-Path $commonDir.Trim()).Path
+}
+
+function Get-MainRepoRoot {
+    $resolved = Get-GitCommonDir
     return (Split-Path -Parent $resolved)
 }
 
 function Get-WorktreeBaseDir {
-    param([string]$MainRoot)
-    $parent = Split-Path -Parent $MainRoot
-    $repoName = Split-Path -Leaf $MainRoot
-    return (Join-Path $parent ("{0}-wt" -f $repoName))
+    param([string]$MainRoot, [switch]$UseExternal)
+    if ($UseExternal) {
+        $parent = Split-Path -Parent $MainRoot
+        $repoName = Split-Path -Leaf $MainRoot
+        return (Join-Path $parent ("{0}-wt" -f $repoName))
+    }
+    return (Join-Path $MainRoot ".worktrees")
 }
 
 function Normalize-WinPath {
@@ -45,7 +56,12 @@ function Get-DirtyStatusLines {
     param([string]$RepoPath)
     $lines = (& git -C $RepoPath status --short 2>$null)
     if (-not $lines) { return @() }
-    return @($lines | Where-Object { $_ -and ($_ -notmatch '^\?\?\s+\.wt-port$') })
+    return @($lines | Where-Object {
+        $_ -and
+        ($_ -notmatch '^\?\?\s+\.wt-port$') -and
+        ($_ -notmatch '^\?\?\s+\.wt-meta\.json$') -and
+        ($_ -notmatch '^\?\?\s+\.worktrees/?')
+    })
 }
 
 function Get-WorktreeEntries {
@@ -83,6 +99,32 @@ function Get-WorktreeEntries {
         $entries += $current
     }
     return $entries
+}
+
+function Acquire-AtomicFileLock {
+    param(
+        [string]$LockPath,
+        [string]$Content,
+        [int]$RetryMs = 0
+    )
+    $deadline = (Get-Date).AddMilliseconds($RetryMs)
+    while ($true) {
+        try {
+            $fs = [System.IO.File]::Open($LockPath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+            try {
+                $bytes = [System.Text.Encoding]::UTF8.GetBytes($Content)
+                $fs.Write($bytes, 0, $bytes.Length)
+            } finally {
+                $fs.Close()
+            }
+            return $true
+        } catch [System.IO.IOException] {
+            if ((Get-Date) -ge $deadline) {
+                return $false
+            }
+            Start-Sleep -Milliseconds 120
+        }
+    }
 }
 
 function Get-UsedPorts {
@@ -131,35 +173,43 @@ function Get-FreePreviewPort {
     return 8100
 }
 
+function New-ShortRandomSuffix {
+    return ([Guid]::NewGuid().ToString("N").Substring(0, 4))
+}
+
 function Show-Help {
     Write-Host ""
-    Write-Host "天资 · 多 AI / 多分支 Worktree 隔离助手 (scripts/wt.ps1)" -ForegroundColor Cyan
-    Write-Host "---------------------------------------------------------"
+    Write-Host "天资 · 多 AI / 多对话 Worktree 隔离与合并锁助手 (scripts/wt.ps1)" -ForegroundColor Cyan
+    Write-Host "-------------------------------------------------------------------"
     Write-Host "常用命令："
-    Write-Host "  .\scripts\wt.ps1 new <任务名> [-Prefix feat|fix] [-Port 8001]"
-    Write-Host "      基于最新 origin/main 创建独立目录与分支，自动分配专属预览端口"
+    Write-Host "  .\scripts\wt.ps1 new <任务名> [-Prefix feat|fix] [-Port 8001] [-External]"
+    Write-Host "      在 .worktrees/<任务名> 创建独立目录与 --no-track 分支，自动分配专属预览端口"
+    Write-Host "      （若同名目录/分支已存在，自动追加 4 位随机后缀避免并发撞车；加 -External 改放 ../2026-wt/）"
     Write-Host "      示例：.\scripts\wt.ps1 new todos-ui"
     Write-Host "      示例：.\scripts\wt.ps1 new kb-scroll -Prefix fix"
     Write-Host ""
     Write-Host "  .\scripts\wt.ps1 list"
-    Write-Host "      查看全部工作区、分支名、分配端口、改动状态与待归档交接单"
+    Write-Host "      查看全部隔离工作区、分支、端口、改动状态、交接单及当前合并锁状态"
     Write-Host ""
     Write-Host "  .\scripts\wt.ps1 sync [任务名]"
     Write-Host "      在功能分支上拉取最新 origin/main 并执行 rebase 保持同步"
     Write-Host ""
-    Write-Host "  .\scripts\wt.ps1 clean <任务名或分支名> [-Force] [-DeleteRemote]"
-    Write-Host "      合入 main 后清理已完成的 worktree 目录与本地分支（加 -DeleteRemote 同时删远程分支）"
+    Write-Host "  .\scripts\wt.ps1 lock [-Branch <分支名>] / .\scripts\wt.ps1 unlock [-Force]"
+    Write-Host "      合并入 main 前获取/释放原子互斥锁 (.git/tz-merge.lock)，防止多对话同时写 main"
     Write-Host ""
-    Write-Host "标准协作流："
-    Write-Host "  1. 新建工作区：.\scripts\wt.ps1 new todos-ui"
-    Write-Host "  2. 让新 AI / 新对话打开生成的独立目录（AI 会自动读取 AGENTS.md 进入分支隔离模式）"
-    Write-Host "  3. 预览满意后，回主目录 (main) 对话里说：合并 feat/todos-ui"
-    Write-Host "  4. 上线完成后清理：.\scripts\wt.ps1 clean todos-ui"
+    Write-Host "  .\scripts\wt.ps1 clean <任务名或分支名> [-Force] [-DeleteRemote]"
+    Write-Host "      合入 main 后清理已完成的隔离目录与本地分支（加 -DeleteRemote 同时删远程分支）"
+    Write-Host ""
+    Write-Host "方案 C（主目录极简混合模式）标准流："
+    Write-Host "  1. 单 AI 改小需求：直接在主目录 (main) 改，零额外步骤。"
+    Write-Host "  2. 多 AI / 多对话并行：都在主目录里说「并行改 xxx」，AI 自动调本脚本开专属 .worktrees/<slug> 干活。"
+    Write-Host "  3. 预览验收满意后：直接回该对话「合并上线」（或在主目录任意对话说「合并 <分支名>」），"
+    Write-Host "     AI 自动加锁合入 main、归档文档、刷版本号上线并清理该临时目录。"
     Write-Host ""
 }
 
 function Invoke-NewWorktree {
-    param([string]$MainRoot)
+    param([string]$MainRoot, [string]$GitCommonDir)
     if ([string]::IsNullOrWhiteSpace($Name)) {
         Write-Host "[错误] 请提供任务名，例如：.\scripts\wt.ps1 new todos-ui" -ForegroundColor Red
         exit 1
@@ -172,89 +222,124 @@ function Invoke-NewWorktree {
     }
 
     if ($trimmed.Contains("/")) {
-        $branchName = $trimmed
-        $dirSlug = ($trimmed -replace '[^a-zA-Z0-9._-]', '-')
+        $baseBranchName = $trimmed
+        $baseDirSlug = ($trimmed -replace '[^a-zA-Z0-9._-]', '-')
     } else {
-        $branchName = "{0}/{1}" -f $Prefix, $trimmed
-        $dirSlug = $trimmed
+        $baseBranchName = "{0}/{1}" -f $Prefix, $trimmed
+        $baseDirSlug = $trimmed
     }
 
-    if ($branchName -eq "main" -or $branchName -eq "master") {
+    if ($baseBranchName -eq "main" -or $baseBranchName -eq "master") {
         Write-Host "[错误] 不能为 main 创建新的并行 worktree。" -ForegroundColor Red
         exit 1
     }
 
-    $baseDir = Get-WorktreeBaseDir -MainRoot $MainRoot
-    if (-not (Test-Path $baseDir)) {
-        New-Item -ItemType Directory -Path $baseDir -Force | Out-Null
-    }
-    $targetDir = Join-Path $baseDir $dirSlug
-    if (Test-Path $targetDir) {
-        Write-Host "[错误] 目标目录已存在：$targetDir" -ForegroundColor Red
-        Write-Host "       请运行 .\scripts\wt.ps1 list 查看现有工作区，或换一个任务名。" -ForegroundColor Yellow
+    $allocLockPath = Join-Path $GitCommonDir "tz-wt-alloc.lock"
+    $allocPayload = ("pid={0};time={1}" -f $PID, (Get-Date -Format "o"))
+    $gotAllocLock = Acquire-AtomicFileLock -LockPath $allocLockPath -Content $allocPayload -RetryMs 4000
+    if (-not $gotAllocLock) {
+        Write-Host "[错误] 另一个对话正在分配工作区（锁文件：$allocLockPath），请 2 秒后重试。" -ForegroundColor Red
         exit 1
     }
 
-    Write-Host "[1/3] 正在拉取远程最新代码 (git fetch origin)..." -ForegroundColor Cyan
-    $prevPref = $ErrorActionPreference
-    $ErrorActionPreference = "Continue"
-    & git -C $MainRoot fetch origin --prune 2>&1 | ForEach-Object { Write-Host $_ }
-    $fetchExit = $LASTEXITCODE
-    $ErrorActionPreference = $prevPref
-    if ($fetchExit -ne 0) {
-        Write-Host "[提示] 远程拉取未成功（网络波动或离线），将基于本地最新主干创建工作区。" -ForegroundColor Yellow
-    }
+    try {
+        $baseDir = Get-WorktreeBaseDir -MainRoot $MainRoot -UseExternal:$External
+        if (-not (Test-Path $baseDir)) {
+            New-Item -ItemType Directory -Path $baseDir -Force | Out-Null
+        }
 
-    $baseRef = "main"
-    & git -C $MainRoot show-ref --verify --quiet "refs/remotes/origin/main"
-    if ($LASTEXITCODE -eq 0 -and $fetchExit -eq 0) {
-        $baseRef = "origin/main"
-    }
+        Write-Host "[1/3] 正在拉取远程最新代码 (git fetch origin)..." -ForegroundColor Cyan
+        $prevPref = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        & git -C $MainRoot fetch origin --prune 2>&1 | ForEach-Object { Write-Host $_ }
+        $fetchExit = $LASTEXITCODE
+        $ErrorActionPreference = $prevPref
+        if ($fetchExit -ne 0) {
+            Write-Host "[提示] 远程拉取未成功（网络波动或离线），将基于本地最新主干创建工作区。" -ForegroundColor Yellow
+        }
 
-    $worktrees = Get-WorktreeEntries -MainRoot $MainRoot
-    $assignedPort = Get-FreePreviewPort -Worktrees $worktrees -RequestedPort $Port
+        $baseRef = "main"
+        & git -C $MainRoot show-ref --verify --quiet "refs/remotes/origin/main"
+        if ($LASTEXITCODE -eq 0 -and $fetchExit -eq 0) {
+            $baseRef = "origin/main"
+        }
 
-    Write-Host "[2/3] 正在创建独立 Worktree 与分支 $branchName ..." -ForegroundColor Cyan
-    & git -C $MainRoot show-ref --verify --quiet ("refs/heads/{0}" -f $branchName)
-    $localExists = ($LASTEXITCODE -eq 0)
+        # Auto-dedupe slug & branch if already occupied by another parallel task
+        $branchName = $baseBranchName
+        $dirSlug = $baseDirSlug
+        $targetDir = Join-Path $baseDir $dirSlug
 
-    & git -C $MainRoot show-ref --verify --quiet ("refs/remotes/origin/{0}" -f $branchName)
-    $remoteExists = ($LASTEXITCODE -eq 0)
+        $attempt = 0
+        while ($attempt -lt 6) {
+            $dirTaken = (Test-Path $targetDir)
+            & git -C $MainRoot show-ref --verify --quiet ("refs/heads/{0}" -f $branchName)
+            $localTaken = ($LASTEXITCODE -eq 0)
+            & git -C $MainRoot show-ref --verify --quiet ("refs/remotes/origin/{0}" -f $branchName)
+            $remoteTaken = ($LASTEXITCODE -eq 0)
 
-    if ($localExists) {
-        & git -C $MainRoot worktree add $targetDir $branchName
-    } elseif ($remoteExists) {
-        & git -C $MainRoot worktree add --track -b $branchName $targetDir ("origin/{0}" -f $branchName)
-    } else {
+            if (-not $dirTaken -and -not $localTaken -and -not $remoteTaken) {
+                break
+            }
+            $suffix = New-ShortRandomSuffix
+            $branchName = "{0}-{1}" -f $baseBranchName, $suffix
+            $dirSlug = "{0}-{1}" -f $baseDirSlug, $suffix
+            $targetDir = Join-Path $baseDir $dirSlug
+            $attempt++
+        }
+
+        if (Test-Path $targetDir) {
+            Write-Host "[错误] 无法分配唯一目录，请换一个任务名。" -ForegroundColor Red
+            exit 1
+        }
+
+        $worktrees = Get-WorktreeEntries -MainRoot $MainRoot
+        $assignedPort = Get-FreePreviewPort -Worktrees $worktrees -RequestedPort $Port
+
+        Write-Host "[2/3] 正在创建独立 Worktree 与分支 $branchName ..." -ForegroundColor Cyan
         # Use --no-track so the feature branch NEVER tracks origin/main (prevents accidental bare git push to main)
         & git -C $MainRoot worktree add --no-track -b $branchName $targetDir $baseRef
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "[错误] 创建 worktree 失败，请检查上方 Git 报错信息。" -ForegroundColor Red
+            exit 1
+        }
+
+        Write-Host "[3/3] 正在写入专属预览端口与元信息 (.wt-port = $assignedPort)..." -ForegroundColor Cyan
+        Set-Content -Path (Join-Path $targetDir ".wt-port") -Value $assignedPort -Encoding Ascii
+        $metaObj = [PSCustomObject]@{
+            branch    = $branchName
+            slug      = $dirSlug
+            port      = $assignedPort
+            baseRef   = $baseRef
+            createdAt = (Get-Date -Format "yyyy-MM-dd HH:mm:ss")
+        }
+        $metaJson = $metaObj | ConvertTo-Json -Depth 3
+        [System.IO.File]::WriteAllText((Join-Path $targetDir ".wt-meta.json"), $metaJson, (New-Object System.Text.UTF8Encoding($false)))
+
+        $relDir = if ($External) { $targetDir } else { ".worktrees\$dirSlug" }
+
+        Write-Host ""
+        Write-Host "================ 专属隔离工作区已就绪 ================" -ForegroundColor Green
+        Write-Host ("相对路径   : {0}" -f $relDir)
+        Write-Host ("绝对路径   : {0}" -f $targetDir)
+        Write-Host ("独立分支   : {0} (基于 {1})" -f $branchName, $baseRef)
+        Write-Host ("专属端口   : {0}  ->  http://127.0.0.1:{0}/" -f $assignedPort)
+        Write-Host ("预览命令   : python -m http.server {0} -d `"{1}`"" -f $assignedPort, $targetDir)
+        Write-Host ("Git 前缀   : git -C `"{0}`" <子命令>" -f $targetDir)
+        Write-Host "------------------------------------------------------"
+        Write-Host "提示："
+        Write-Host "  - 本对话所有代码读写与 Git 操作均限定在该目录内，绝不触碰主目录根目录与其他 .worktrees/*。"
+        Write-Host ("  - 验收满意后，直接回「合并上线」（或在主目录对话说：合并 {0}）即可自动加锁上线并清理。" -f $branchName)
+        Write-Host "======================================================" -ForegroundColor Green
+        Write-Host ""
+    } finally {
+        if (Test-Path $allocLockPath) {
+            Remove-Item -Path $allocLockPath -Force -ErrorAction SilentlyContinue
+        }
     }
-
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "[错误] 创建 worktree 失败，请检查上方 Git 报错信息。" -ForegroundColor Red
-        exit 1
-    }
-
-    Write-Host "[3/3] 正在写入专属预览端口 (.wt-port = $assignedPort)..." -ForegroundColor Cyan
-    Set-Content -Path (Join-Path $targetDir ".wt-port") -Value $assignedPort -Encoding Ascii
-
-    Write-Host ""
-    Write-Host "================ 并行工作区已就绪 ================" -ForegroundColor Green
-    Write-Host ("工作区目录 : {0}" -f $targetDir)
-    Write-Host ("独立分支   : {0} (基于 {1})" -f $branchName, $baseRef)
-    Write-Host ("专属端口   : {0}  ->  http://127.0.0.1:{0}/" -f $assignedPort)
-    Write-Host ("预览命令   : python -m http.server {0}" -f $assignedPort)
-    Write-Host "--------------------------------------------------"
-    Write-Host "下一步操作："
-    Write-Host "  1. 用任意 AI（或新对话）直接打开上面的「工作区目录」开始改需求（无需再贴防冲突提示词）。"
-    Write-Host ("  2. 预览满意后，回到主目录 (main) 的对话里说：合并 {0}" -f $branchName)
-    Write-Host ("  3. 上线后如需清理该目录，运行：.\scripts\wt.ps1 clean {0}" -f $dirSlug)
-    Write-Host "==================================================" -ForegroundColor Green
-    Write-Host ""
 }
 
 function Invoke-ListWorktrees {
-    param([string]$MainRoot)
+    param([string]$MainRoot, [string]$GitCommonDir)
     $worktrees = Get-WorktreeEntries -MainRoot $MainRoot
     if ($worktrees.Count -eq 0) {
         Write-Host "未找到任何 worktree。" -ForegroundColor Yellow
@@ -262,9 +347,18 @@ function Invoke-ListWorktrees {
     }
 
     Write-Host ""
+    $mergeLockPath = Join-Path $GitCommonDir "tz-merge.lock"
+    if (Test-Path $mergeLockPath) {
+        $lockInfo = (Get-Content -Path $mergeLockPath -Raw -ErrorAction SilentlyContinue)
+        Write-Host ("[合并锁状态] 锁定中！详情：{0}" -f ($lockInfo -replace '\s+', ' ').Trim()) -ForegroundColor Yellow
+    } else {
+        Write-Host "[合并锁状态] 空闲（可安全执行合入 main）" -ForegroundColor Green
+    }
+
+    Write-Host ""
     Write-Host "当前活跃 Worktree 列表：" -ForegroundColor Cyan
-    Write-Host ("{0,-24} {1,-7} {2,-10} {3,-10} {4}" -f "分支", "端口", "状态", "交接单", "目录")
-    Write-Host ("-" * 96)
+    Write-Host ("{0,-28} {1,-7} {2,-10} {3,-10} {4}" -f "分支", "端口", "状态", "交接单", "目录")
+    Write-Host ("-" * 102)
 
     foreach ($wt in $worktrees) {
         $branchLabel = if ($wt.Branch) { $wt.Branch } elseif ($wt.Detached) { "(detached)" } else { "(unknown)" }
@@ -287,19 +381,52 @@ function Invoke-ListWorktrees {
             }
         }
 
-        Write-Host ("{0,-24} {1,-7} {2,-10} {3,-10} {4}" -f $branchLabel, $portLabel, $dirtyLabel, $handoffLabel, $wt.Path)
+        Write-Host ("{0,-28} {1,-7} {2,-10} {3,-10} {4}" -f $branchLabel, $portLabel, $dirtyLabel, $handoffLabel, $wt.Path)
     }
     Write-Host ""
+}
+
+function Invoke-MergeLock {
+    param([string]$GitCommonDir)
+    $lockPath = Join-Path $GitCommonDir "tz-merge.lock"
+    $label = if (-not [string]::IsNullOrWhiteSpace($Branch)) { $Branch.Trim() } elseif (-not [string]::IsNullOrWhiteSpace($Name)) { $Name.Trim() } else { "unknown" }
+    $payloadObj = [PSCustomObject]@{
+        branch    = $label
+        pid       = $PID
+        createdAt = (Get-Date -Format "yyyy-MM-dd HH:mm:ss")
+    }
+    $payload = $payloadObj | ConvertTo-Json -Compress
+    $acquired = Acquire-AtomicFileLock -LockPath $lockPath -Content $payload -RetryMs 0
+    if (-not $acquired) {
+        $existing = (Get-Content -Path $lockPath -Raw -ErrorAction SilentlyContinue)
+        Write-Host "[锁定冲突] 当前已有另一个对话正在向 main 合并，严禁并发合入！" -ForegroundColor Red
+        Write-Host ("           当前持锁信息：{0}" -f ($existing -replace '\s+', ' ').Trim()) -ForegroundColor Yellow
+        Write-Host "           请稍等对方完成后重试；若确认是异常中断遗留的死锁，可运行：.\scripts\wt.ps1 unlock -Force" -ForegroundColor Yellow
+        exit 2
+    }
+    Write-Host ("[已加锁] 成功获取 main 合并互斥锁（分支：$label）。合并完成后请务必执行 .\scripts\wt.ps1 unlock。" ) -ForegroundColor Green
+}
+
+function Invoke-MergeUnlock {
+    param([string]$GitCommonDir)
+    $lockPath = Join-Path $GitCommonDir "tz-merge.lock"
+    if (-not (Test-Path $lockPath)) {
+        Write-Host "[提示] 当前没有活跃的合并锁。" -ForegroundColor Yellow
+        return
+    }
+    Remove-Item -Path $lockPath -Force -ErrorAction Stop
+    Write-Host "[已解锁] 已释放 main 合并互斥锁。" -ForegroundColor Green
 }
 
 function Find-WorktreeMatch {
     param([array]$Worktrees, [string]$MainRoot, [string]$Query)
     $normMain = Normalize-WinPath -P ((Resolve-Path $MainRoot).Path)
+    $qNorm = Normalize-WinPath -P $Query
     foreach ($wt in $Worktrees) {
         $normPath = Normalize-WinPath -P $wt.Path
         if ($normPath -eq $normMain) { continue }
         $leaf = Split-Path -Leaf $wt.Path
-        if ($leaf -eq $Query -or $wt.Branch -eq $Query -or $wt.Branch -eq ("feat/{0}" -f $Query) -or $wt.Branch -eq ("fix/{0}" -f $Query) -or $wt.Branch -eq ("chore/{0}" -f $Query)) {
+        if ($leaf -eq $Query -or $normPath -eq $qNorm -or $wt.Branch -eq $Query -or $wt.Branch -eq ("feat/{0}" -f $Query) -or $wt.Branch -eq ("fix/{0}" -f $Query) -or $wt.Branch -eq ("chore/{0}" -f $Query)) {
             return $wt
         }
     }
@@ -394,9 +521,11 @@ function Invoke-CleanWorktree {
     }
 
     Write-Host "正在移除 worktree：$($matched.Path) ..." -ForegroundColor Cyan
-    $portFile = Join-Path $matched.Path ".wt-port"
-    if (Test-Path $portFile) {
-        Remove-Item -Path $portFile -Force -ErrorAction SilentlyContinue
+    foreach ($metaFile in @(".wt-port", ".wt-meta.json")) {
+        $fp = Join-Path $matched.Path $metaFile
+        if (Test-Path $fp) {
+            Remove-Item -Path $fp -Force -ErrorAction SilentlyContinue
+        }
     }
     if ($Force) {
         & git -C $MainRoot worktree remove --force $matched.Path
@@ -404,11 +533,17 @@ function Invoke-CleanWorktree {
         & git -C $MainRoot worktree remove $matched.Path
     }
     if ($LASTEXITCODE -ne 0) {
-        Write-Host "[错误] 移除 worktree 失败（可能有终端或编辑器正占用该目录，关闭后再试）。" -ForegroundColor Red
+        Write-Host "[错误] 移除 worktree 失败（可能有终端、预览服务或编辑器正占用该目录，关闭后再试）。" -ForegroundColor Red
         exit 1
     }
 
     & git -C $MainRoot worktree prune
+
+    # Clean empty .worktrees container folder cleanly
+    $wtContainer = Join-Path $MainRoot ".worktrees"
+    if ((Test-Path $wtContainer) -and ((Get-ChildItem -Path $wtContainer -Force).Count -eq 0)) {
+        Remove-Item -Path $wtContainer -Force -ErrorAction SilentlyContinue
+    }
 
     if ($matched.Branch) {
         Write-Host "正在删除本地分支：$($matched.Branch) ..." -ForegroundColor Cyan
@@ -424,7 +559,7 @@ function Invoke-CleanWorktree {
         }
     }
 
-    Write-Host "[完成] 已清理工作区与分支：$($matched.Branch)" -ForegroundColor Green
+    Write-Host "[完成] 已清理隔离工作区与分支：$($matched.Branch)" -ForegroundColor Green
 }
 
 switch ($Action) {
@@ -432,16 +567,26 @@ switch ($Action) {
         Show-Help
     }
     "new" {
-        $mainRoot = Get-MainRepoRoot
-        Invoke-NewWorktree -MainRoot $mainRoot
+        $gitCommon = Get-GitCommonDir
+        $mainRoot = Split-Path -Parent $gitCommon
+        Invoke-NewWorktree -MainRoot $mainRoot -GitCommonDir $gitCommon
     }
     "list" {
-        $mainRoot = Get-MainRepoRoot
-        Invoke-ListWorktrees -MainRoot $mainRoot
+        $gitCommon = Get-GitCommonDir
+        $mainRoot = Split-Path -Parent $gitCommon
+        Invoke-ListWorktrees -MainRoot $mainRoot -GitCommonDir $gitCommon
     }
     "sync" {
         $mainRoot = Get-MainRepoRoot
         Invoke-SyncWorktree -MainRoot $mainRoot
+    }
+    "lock" {
+        $gitCommon = Get-GitCommonDir
+        Invoke-MergeLock -GitCommonDir $gitCommon
+    }
+    "unlock" {
+        $gitCommon = Get-GitCommonDir
+        Invoke-MergeUnlock -GitCommonDir $gitCommon
     }
     "clean" {
         $mainRoot = Get-MainRepoRoot

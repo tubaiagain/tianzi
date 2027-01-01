@@ -2,14 +2,16 @@
 
 在执行任何代码修改、文档编辑或 Git 操作前，**必须先完整阅读根目录的 `AGENTS.md`**，并严格遵守其中的全部规范（单一规则源）。
 
-## 核心防冲突硬性红线（摘要，完整细则见 `AGENTS.md`）
+## 核心防冲突硬性红线（方案 C 混合自动隔离摘要，完整细则见 `AGENTS.md`）
 
-1. **开工先查分支**：每次开始任务前先执行 `git branch --show-current` 与 `git status --short`。
-2. **非 `main` 分支自动进入「分支隔离模式」**：
-   - **严禁**切回 `main`、合并进 `main`、推送到 `main` 或对公共分支执行 force-push。
-   - **严禁**在功能分支上直接修改 `README.md`、`开发者须知/*`，也不要改 `index.html`/`app.js`/`knowledge.js` 里的 `?v=` 版本号或 `version.json`。
-   - 将本分支的改动摘要、涉及文件及 Bug 复盘草稿写入 `docs/pending/<branch-slug>.md`（把分支名中的 `/` 替换为 `-`）。
-   - 启动本地预览时读取当前目录 `.wt-port` 中的端口（若无则用 `8001–8099` 空闲端口），不要占用 `8000`。
-   - 完成后仅显式暂存自己改动的文件与 `docs/pending/<branch-slug>.md`，提交并推送到当前远程分支 `origin <current-branch>`，并在回复末尾提醒用户验收后回主目录（`main`）说 `合并 <current-branch>`。
-3. **在 `main` 分支上**：若发现与当前任务无关的未提交改动，先暂停并提醒用户；用户说 `合并 <branch>` 时按 `AGENTS.md` 中的串行合入 SOP 执行。
-4. **UI / 浮层 / 安全红线**：严格遵守 `AGENTS.md` 中的视觉对齐规则、`OverlayStore` 5 级 `z-index` 管控与隐私凭据禁令。
+1. **开工先三查**：先检查 `git branch --show-current`、`git status --short` 及 `.worktrees/` 下是否已有其他活跃并行目录。
+2. **何时自动进入隔离模式**：
+   - 当前已在非 `main` 分支，**或**
+   - 用户提到 `并行 / 隔离 / 多对话`，**或** `.worktrees/` 中已存在其他并行任务，**或** `main` 存在与本次无关的未提交改动（除非用户明确说 `直接改主干`）。
+   - 若在主目录触发隔离：先运行 `.\scripts\wt.ps1 new <任务短名>` 生成本对话专属的 `.worktrees/<slug>`、分支与端口；**本对话后续全部文件读写限定在 `.worktrees/<slug>\...`，全部 Git 命令必须带 `git -C ".worktrees/<slug>"`，严禁改动主目录根目录文件或其他 `.worktrees/*`**。
+   - 若主目录干净、无活跃 `.worktrees/` 且无并行触发：正常单 AI 直接在 `main` 改动。
+3. **隔离模式硬性禁令**：
+   - 开发期**严禁**碰 `main`，**严禁**直接修改 `README.md`、`开发者须知/*`、`?v=` 缓存版本号或 `version.json`。
+   - 将变更摘要与 Bug 复盘草稿写入 `<WT_DIR>/docs/pending/<branch-slug>.md`，完成后仅推送到本分支 `origin <BRANCH>`，并提醒用户预览满意后直接回 **`合并上线`**（或 `合并 <BRANCH>`）。
+4. **合并上线必须加锁**：执行 `合并上线` / `合并 <branch>` 时，先 `.\scripts\wt.ps1 lock -Branch <branch>` 获取互斥锁（被占用立即停止），串行合入 `main`、归档文档、刷 `?v=`、推 `main`、自动 `.\scripts\wt.ps1 clean <slug>`，最后务必 `.\scripts\wt.ps1 unlock`。
+5. **UI / 浮层 / 安全红线**：严格遵守 `AGENTS.md` 中的视觉对齐规则、`OverlayStore` 5 级 `z-index` 管控与隐私凭据禁令。
