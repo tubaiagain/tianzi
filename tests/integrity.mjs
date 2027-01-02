@@ -805,5 +805,282 @@ try {
   assert.equal(await page.locator('[data-kb-card-id="acct"] [data-kb-totp-display="acct"]').count(), 0);
   assert.equal(await page.locator('[data-kb-card-id="acct"] .kb-account-add-2fa-btn').isVisible(), true);
   console.log("PASS account card summary copy fix, button order, 2FA recognizer, copy & export");
+
+  // 移动端豆包流式 2.0 语音识别韧性回归：
+  // 1) 流式实时 AGC 增益（轻声抬升、静音不炸麦、大声不爆音、去直流偏置）与非对称底噪自适应
+  // 2) AudioContext suspended 唤醒 + 首帧静音超过旧 850ms 阈值（1.2s）不误杀流式 WebSocket
+  // 3) 服务端提前返回 20000003 静音 done / 意外断连时自动重连，不掉入“音频黑洞”
+  // 4) 401 会话过期自动刷新 Token 并续连流式，收尾完整产出转写文本
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.evaluate(() => check.setView("notes"));
+  const voiceResilience = await page.evaluate(async () => {
+    const vc = await import("./voice-capture.js?v=voice-a1a-1");
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+    // (1) Pure DSP: streaming AGC + DC bias removal + adaptive noise floor
+    const makeSine = (len, amp, dc = 0) => {
+      const out = new Float32Array(len);
+      for (let i = 0; i < len; i += 1) out[i] = dc + Math.sin(i * 0.25) * amp;
+      return out;
+    };
+    const int16Peak = (bytes) => {
+      const arr = new Int16Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 2);
+      let p = 0;
+      for (let i = 0; i < arr.length; i += 1) {
+        const a = Math.abs(arr[i]);
+        if (a > p) p = a;
+      }
+      return p;
+    };
+    const rawQuietPeak = int16Peak(vc.encodePcmChunksToStreamBytes([makeSine(2560, 0.015)], 16000));
+    const gainState = vc.createStreamGainState();
+    const agcQuietPeak1 = int16Peak(vc.encodePcmChunksToStreamBytes([makeSine(2560, 0.015)], 16000, gainState));
+    const agcQuietPeak2 = int16Peak(vc.encodePcmChunksToStreamBytes([makeSine(2560, 0.015)], 16000, gainState));
+    const silenceState = vc.createStreamGainState();
+    vc.encodePcmChunksToStreamBytes([makeSine(2560, 0.0004)], 16000, silenceState);
+    const loudPeak = int16Peak(vc.encodePcmChunksToStreamBytes([makeSine(2560, 0.85)], 16000, gainState));
+    const loudGainAfter = gainState.gain;
+    const dcZeroPeak = int16Peak(vc.encodePcmChunksToStreamBytes([makeSine(2560, 0, 0.025)], 16000, vc.createStreamGainState()));
+
+    let nf = 0.002;
+    for (let i = 0; i < 12; i += 1) nf = vc.updateAdaptiveNoiseFloor(nf, 0.0006);
+    const nfAfterQuiet = nf;
+    for (let i = 0; i < 30; i += 1) nf = vc.updateAdaptiveNoiseFloor(nf, 0.012);
+    const nfAfterSoftSpeech = nf;
+
+    // (2) Full controller streaming lifecycle with mocked AudioContext, getUserMedia & WebSocket
+    const origGUM = navigator.mediaDevices?.getUserMedia?.bind(navigator.mediaDevices);
+    const origAudioCtx = window.AudioContext;
+    const origWebSocket = window.WebSocket;
+    const origMediaRecorder = window.MediaRecorder;
+    const prevCfgRaw = localStorage.getItem(vc.VOICE_ASR_SETTINGS_KEY);
+
+    const sockets = [];
+    const processors = [];
+    const toasts = [];
+    const transcripts = [];
+    let backupRecorderCreated = 0;
+    let currentToken = "tok-initial";
+    let refreshCalls = 0;
+
+    class MockWebSocket {
+      static CONNECTING = 0;
+      static OPEN = 1;
+      static CLOSING = 2;
+      static CLOSED = 3;
+      constructor(url) {
+        this.url = url;
+        this.readyState = MockWebSocket.CONNECTING;
+        this.binaryType = "arraybuffer";
+        this.sentJson = [];
+        this.binaryCount = 0;
+        this.id = sockets.length + 1;
+        sockets.push(this);
+        setTimeout(() => {
+          if (this.readyState !== MockWebSocket.CONNECTING) return;
+          this.readyState = MockWebSocket.OPEN;
+          this.onopen?.({});
+        }, 10);
+      }
+      send(data) {
+        if (typeof data === "string") {
+          const parsed = JSON.parse(data);
+          this.sentJson.push(parsed);
+          if (parsed.type === "finish") {
+            setTimeout(() => {
+              if (this.readyState !== MockWebSocket.OPEN) return;
+              this.onmessage?.({ data: JSON.stringify({ type: "done", text: "第三句收尾" }) });
+            }, 15);
+          }
+        } else {
+          this.binaryCount += 1;
+        }
+      }
+      close() {
+        if (this.readyState === MockWebSocket.CLOSED) return;
+        this.readyState = MockWebSocket.CLOSED;
+        this.onclose?.({});
+      }
+      emitServer(obj) {
+        if (this.readyState !== MockWebSocket.OPEN) return;
+        this.onmessage?.({ data: JSON.stringify(obj) });
+      }
+    }
+
+    class MockAudioContext {
+      constructor() {
+        this.sampleRate = 16000;
+        this.state = "suspended";
+        this.destination = {};
+      }
+      async resume() {
+        await wait(20);
+        this.state = "running";
+      }
+      async suspend() {
+        this.state = "suspended";
+      }
+      async close() {
+        this.state = "closed";
+      }
+      createMediaStreamSource() {
+        return { connect() {}, disconnect() {} };
+      }
+      createAnalyser() {
+        return { fftSize: 256, frequencyBinCount: 128, getByteTimeDomainData(arr) { arr.fill(128); } };
+      }
+      createGain() {
+        return { gain: { value: 0 }, connect() {}, disconnect() {} };
+      }
+      createScriptProcessor() {
+        const proc = { onaudioprocess: null, connect() {}, disconnect() {} };
+        processors.push(proc);
+        return proc;
+      }
+    }
+
+    class MockMediaRecorder {
+      static isTypeSupported() { return true; }
+      constructor() {
+        backupRecorderCreated += 1;
+        this.state = "inactive";
+      }
+      start() { this.state = "recording"; }
+      stop() { this.state = "inactive"; this.onstop?.(); }
+    }
+
+    const pushFrames = (frame, count = 3) => {
+      const proc = processors.at(-1);
+      for (let i = 0; i < count; i += 1) {
+        proc?.onaudioprocess?.({ inputBuffer: { getChannelData: () => frame } });
+      }
+    };
+
+    try {
+      vc.saveVoiceAsrConfig({ mode: "cloud", cloudProvider: "doubao_stream" });
+      Object.defineProperty(navigator, "mediaDevices", {
+        configurable: true,
+        value: {
+          getUserMedia: async () => ({
+            getTracks: () => [{ stop() {} }],
+            getAudioTracks: () => [{ enabled: true, stop() {} }]
+          })
+        }
+      });
+      window.AudioContext = MockAudioContext;
+      window.WebSocket = MockWebSocket;
+      window.MediaRecorder = MockMediaRecorder;
+
+      const btn = document.createElement("button");
+      btn.type = "button";
+      document.body.appendChild(btn);
+
+      const ctrl = vc.createVoiceCaptureController({
+        getView: () => "notes",
+        getSupabaseUrl: () => "https://demo.supabase.co",
+        getSupabaseKey: () => "anon-key",
+        getAccessToken: () => currentToken,
+        refreshAccessToken: async () => {
+          refreshCalls += 1;
+          currentToken = "fresh-tok-2";
+          return currentToken;
+        },
+        onTranscript: (view, text, meta) => transcripts.push({ view, text, meta }),
+        onOpenSettings: () => {},
+        showToast: (msg) => toasts.push(msg)
+      });
+      ctrl.attachLongPress(btn);
+
+      btn.dispatchEvent(new PointerEvent("pointerdown", { pointerId: 1, pointerType: "mouse", button: 0, clientX: 100, clientY: 600, bubbles: true }));
+      await wait(440); // past LONG_PRESS_MS (340) + getUserMedia + AudioContext resume
+
+      // Push pure zero frames for 1150ms (well past old 850ms killer!)
+      const zeroFrame = new Float32Array(2048);
+      for (let i = 0; i < 6; i += 1) {
+        pushFrames(zeroFrame, 1);
+        await wait(190);
+      }
+      const ws1AliveAfter1150ms = Boolean(sockets[0] && sockets[0].readyState === MockWebSocket.OPEN);
+      const backupCountAfter1150ms = backupRecorderCreated;
+
+      // Now speak sentence 1
+      const speechFrame = makeSine(2048, 0.02);
+      pushFrames(speechFrame, 3);
+      const ws1BinaryCount = sockets[0]?.binaryCount || 0;
+      sockets[0].emitServer({ type: "transcript", text: "第一句终于听到了" });
+
+      // Server prematurely ends turn with 20000003 silence done while user is STILL holding!
+      sockets[0].emitServer({ type: "done", text: "", reason: "silence" });
+      await wait(260);
+      const ws2Opened = Boolean(sockets[1] && sockets[1].readyState === MockWebSocket.OPEN);
+
+      // Keep speaking on WS #2 -> must NOT enter audio black hole
+      pushFrames(speechFrame, 3);
+      const ws2BinaryCount = sockets[1]?.binaryCount || 0;
+      sockets[1].emitServer({ type: "transcript", text: "第二句也识别出来了" });
+
+      // Simulate 401 expired session on WS #2 -> must refresh token and reconnect WS #3
+      sockets[1].emitServer({ type: "error", code: 401, error: "登录会话已失效，请重新登录后再试" });
+      await wait(60);
+      const ws3Opened = Boolean(sockets[2] && sockets[2].readyState === MockWebSocket.OPEN);
+      const ws3Token = sockets[2]?.sentJson?.find((m) => m.type === "start")?.token || "";
+
+      // Push final speech & release pointer to finish
+      pushFrames(speechFrame, 3);
+      window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1, pointerType: "mouse", clientX: 100, clientY: 600 }));
+      await wait(120);
+
+      btn.remove();
+      return {
+        rawQuietPeak,
+        agcQuietPeak1,
+        agcQuietPeak2,
+        silenceGain: silenceState.gain,
+        loudPeak,
+        loudGainAfter,
+        dcZeroPeak,
+        nfAfterQuiet,
+        nfAfterSoftSpeech,
+        ws1AliveAfter1150ms,
+        backupCountAfter1150ms,
+        ws1BinaryCount,
+        ws2Opened,
+        ws2BinaryCount,
+        refreshCalls,
+        ws3Opened,
+        ws3Token,
+        transcripts,
+        toasts
+      };
+    } finally {
+      window.AudioContext = origAudioCtx;
+      window.WebSocket = origWebSocket;
+      window.MediaRecorder = origMediaRecorder;
+      if (origGUM) {
+        Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia: origGUM } });
+      }
+      if (prevCfgRaw === null) localStorage.removeItem(vc.VOICE_ASR_SETTINGS_KEY);
+      else localStorage.setItem(vc.VOICE_ASR_SETTINGS_KEY, prevCfgRaw);
+    }
+  });
+  assert.ok(voiceResilience.rawQuietPeak < 600);
+  assert.ok(voiceResilience.agcQuietPeak1 > voiceResilience.rawQuietPeak * 2.5);
+  assert.ok(voiceResilience.agcQuietPeak2 > 3000 && voiceResilience.agcQuietPeak2 <= 32767);
+  assert.ok(voiceResilience.silenceGain <= 2.1);
+  assert.ok(voiceResilience.loudPeak <= 32767 && voiceResilience.loudGainAfter <= 1.2);
+  assert.ok(voiceResilience.dcZeroPeak < 5);
+  assert.ok(voiceResilience.nfAfterQuiet < 0.0012);
+  assert.ok(voiceResilience.nfAfterSoftSpeech < 0.003);
+  assert.equal(voiceResilience.ws1AliveAfter1150ms, true);
+  assert.equal(voiceResilience.backupCountAfter1150ms, 0);
+  assert.ok(voiceResilience.ws1BinaryCount > 0);
+  assert.equal(voiceResilience.ws2Opened, true);
+  assert.ok(voiceResilience.ws2BinaryCount > 0);
+  assert.equal(voiceResilience.refreshCalls, 1);
+  assert.equal(voiceResilience.ws3Opened, true);
+  assert.equal(voiceResilience.ws3Token, "fresh-tok-2");
+  assert.equal(voiceResilience.transcripts.length, 1);
+  assert.equal(voiceResilience.transcripts[0].text, "第一句终于听到了第二句也识别出来了第三句收尾");
+  console.log("PASS Doubao 2.0 streaming resilience: AGC, adaptive noise floor, 1.15s warmup, silence reconnect & 401 refresh");
   assert.deepEqual(errors, []);
 } finally { await browser.close(); }

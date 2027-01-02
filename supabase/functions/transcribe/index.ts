@@ -548,7 +548,7 @@ function toUint8Array(raw: unknown): Uint8Array {
 }
 
 function parseDoubaoStreamServerFrame(raw: Uint8Array):
-  | { kind: "response"; text: string; isLast: boolean; sequence: number }
+  | { kind: "response"; text: string; isLast: boolean; sequence: number; reason?: string }
   | { kind: "error"; code: number; error: string }
   | { kind: "ignore" } {
   if (raw.length < 4) return { kind: "ignore" };
@@ -608,7 +608,7 @@ function parseDoubaoStreamServerFrame(raw: Uint8Array):
       try { payload = new Uint8Array(gunzipSync(payload)); } catch { /* ignore */ }
     }
     if (code === 20000003) {
-      return { kind: "response", text: "", isLast: true, sequence: -1 };
+      return { kind: "response", text: "", isLast: true, sequence: -1, reason: "silence" };
     }
     let msg = "";
     if (payload.length > 0) {
@@ -696,7 +696,7 @@ function handleDoubaoStreamWebSocket(req: Request): Response {
 
   const startUpstream = async (token: string, hotwordsRaw: unknown) => {
     if (!supabaseUrl || !supabaseAnonKey || !token) {
-      sendClientJson({ type: "error", error: "请先登录天资云端账号后再使用云端语音识别" });
+      sendClientJson({ type: "error", code: 401, error: "请先登录天资云端账号后再使用云端语音识别" });
       cleanup(true);
       return;
     }
@@ -707,7 +707,7 @@ function handleDoubaoStreamWebSocket(req: Request): Response {
     const { data: userData, error: userErr } = await supabase.auth.getUser();
     if (closed) return;
     if (userErr || !userData?.user) {
-      sendClientJson({ type: "error", error: "登录会话已失效，请重新登录后再试" });
+      sendClientJson({ type: "error", code: 401, error: "登录会话已失效，请重新登录后再试" });
       cleanup(true);
       return;
     }
@@ -731,6 +731,7 @@ function handleDoubaoStreamWebSocket(req: Request): Response {
     if (!apiKey && !(appId && accessToken)) {
       sendClientJson({
         type: "error",
+        code: 503,
         error: "云端尚未配置豆包语音密钥，请在 Supabase Secrets 中设置 DOUBAO_ASR_API_KEY"
       });
       cleanup(true);
@@ -827,7 +828,11 @@ function handleDoubaoStreamWebSocket(req: Request): Response {
           isFinal: parsed.isLast
         });
         if (parsed.isLast) {
-          sendClientJson({ type: "done", text: parsed.text || lastText });
+          sendClientJson({
+            type: "done",
+            text: parsed.text || lastText,
+            ...(parsed.reason ? { reason: parsed.reason } : {})
+          });
           cleanup(true);
         }
       } else if (parsed.kind === "error") {
