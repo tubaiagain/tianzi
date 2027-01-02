@@ -390,7 +390,9 @@ export function renderCardBlockMarkup(block, ctx = {}) {
   return renderSingleCardMarkup(block, ctx);
 }
 
-export function openCardEditorPopover(card, { allEntries = [], onSave, anchorEl = null }) {
+const MEDIA_UPLOAD_BLOCKED_MSG = "内测阶段暂不支持上传本地图片或音频，请改用外链地址";
+
+export function openCardEditorPopover(card, { allEntries = [], onSave, anchorEl = null, allowMediaUpload = true, showToast = null }) {
   let pop = document.getElementById("kb-picker-popover");
   if (!pop) {
     pop = document.createElement("div");
@@ -430,10 +432,12 @@ export function openCardEditorPopover(card, { allEntries = [], onSave, anchorEl 
         ${(style === "info" || style === "account") ? `<div class="kb-ce-field"><span>卡片底色</span><div class="kb-color-swatches">
           ${Object.entries(NOTE_CARD_TONES).map(([k, t]) => `<button type="button" class="kb-color-dot${(draft.noteTone || (style === "account" ? "white" : "green")) === k ? " active" : ""}" style="background:${t.bg};border:1px solid ${t.border}" data-kb-ce-tone="${k}" title="${t.label}"></button>`).join("")}
         </div></div>` : ""}
-        ${(style === "cover" || style === "info" || style === "audio") ? `<label class="kb-ce-field"><span>${style === "info" ? "圆角配图链接（或上传本地图）" : "封面图片链接（或上传本地图）"}</span>
+        ${(style === "cover" || style === "info" || style === "audio") ? `<label class="kb-ce-field"><span>${style === "info" ? (allowMediaUpload ? "圆角配图链接（或上传本地图）" : "圆角配图链接（仅支持外链）") : (allowMediaUpload ? "封面图片链接（或上传本地图）" : "封面图片链接（仅支持外链）")}</span>
           <div style="display:flex;gap:6px">
             <input type="url" value="${esc(draft.coverUrl || "")}" data-kb-ce-cover placeholder="https://..." />
-            <label class="button quiet kb-upload-btn">上传<input type="file" accept="image/*" hidden data-kb-ce-cover-file /></label>
+            ${allowMediaUpload
+              ? `<label class="button quiet kb-upload-btn">上传<input type="file" accept="image/*" hidden data-kb-ce-cover-file /></label>`
+              : `<button type="button" class="button quiet kb-upload-btn is-disabled" data-kb-ce-upload-blocked title="${esc(MEDIA_UPLOAD_BLOCKED_MSG)}">仅外链</button>`}
             ${style === "info" ? `<select style="width:76px" data-kb-ce-mediaside><option value="left"${draft.mediaSide === "left" ? " selected" : ""}>左侧</option><option value="right"${draft.mediaSide !== "left" ? " selected" : ""}>右侧</option></select>` : ""}
           </div>
         </label>` : ""}
@@ -443,10 +447,12 @@ export function openCardEditorPopover(card, { allEntries = [], onSave, anchorEl 
             ${linkCandidates.map((e) => `<option value="${esc(e.id)}"${draft.linkedEntryId === e.id ? " selected" : ""}>[${e.kind === "knowledge" ? "知识库" : "小记"}] ${esc(e.title || "无标题")}</option>`).join("")}
           </select>
         </label>` : ""}
-        ${style === "audio" ? `<label class="kb-ce-field"><span>音频链接（或上传本地音频）</span>
+        ${style === "audio" ? `<label class="kb-ce-field"><span>${allowMediaUpload ? "音频链接（或上传本地音频）" : "音频链接（仅支持外链）"}</span>
           <div style="display:flex;gap:6px">
             <input type="url" value="${esc(draft.audioUrl || "")}" data-kb-ce-audio placeholder="https://...mp3" />
-            <label class="button quiet kb-upload-btn">上传<input type="file" accept="audio/*" hidden data-kb-ce-audio-file /></label>
+            ${allowMediaUpload
+              ? `<label class="button quiet kb-upload-btn">上传<input type="file" accept="audio/*" hidden data-kb-ce-audio-file /></label>`
+              : `<button type="button" class="button quiet kb-upload-btn is-disabled" data-kb-ce-upload-blocked title="${esc(MEDIA_UPLOAD_BLOCKED_MSG)}">仅外链</button>`}
           </div>
         </label>` : ""}
         ${style === "nav" ? `<div class="kb-ce-field">
@@ -525,7 +531,13 @@ export function openCardEditorPopover(card, { allEntries = [], onSave, anchorEl 
       draft.noteTone = b.dataset.kbCeTone;
       renderForm();
     }));
+    pop.querySelectorAll("[data-kb-ce-upload-blocked]").forEach((btn) => btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      showToast?.(MEDIA_UPLOAD_BLOCKED_MSG);
+    }));
     pop.querySelector("[data-kb-ce-cover-file]")?.addEventListener("change", async (e) => {
+      if (!allowMediaUpload) { showToast?.(MEDIA_UPLOAD_BLOCKED_MSG); return; }
       const f = e.target.files?.[0];
       if (!f) return;
       syncDraftFromInputs();
@@ -533,6 +545,7 @@ export function openCardEditorPopover(card, { allEntries = [], onSave, anchorEl 
       renderForm();
     });
     pop.querySelector("[data-kb-ce-audio-file]")?.addEventListener("change", (e) => {
+      if (!allowMediaUpload) { showToast?.(MEDIA_UPLOAD_BLOCKED_MSG); return; }
       const f = e.target.files?.[0];
       if (!f) return;
       const reader = new FileReader();
@@ -557,6 +570,16 @@ export function openCardEditorPopover(card, { allEntries = [], onSave, anchorEl 
     pop.querySelector("[data-kb-ce-form]")?.addEventListener("submit", (e) => {
       e.preventDefault();
       syncDraftFromInputs();
+      if (!allowMediaUpload) {
+        const nextCover = String(draft.coverUrl || "").trim();
+        const nextAudio = String(draft.audioUrl || "").trim();
+        const hasNewDataCover = /^data:/i.test(nextCover) && nextCover !== String(card.coverUrl || "").trim();
+        const hasNewDataAudio = /^data:/i.test(nextAudio) && nextAudio !== String(card.audioUrl || "").trim();
+        if (hasNewDataCover || hasNewDataAudio) {
+          showToast?.(MEDIA_UPLOAD_BLOCKED_MSG);
+          return;
+        }
+      }
       OverlayStore.closePopoverIf("kb-card-editor");
       onSave(draft);
     });

@@ -21,6 +21,10 @@
 //
 //   # Optional default when client selects "auto": aliyun | doubao | siliconflow | siliconflow_tele
 //   # supabase secrets set ASR_DEFAULT_PROVIDER="doubao"
+//   # Optional free default for non-admin users: siliconflow | siliconflow_tele
+//   # supabase secrets set ASR_FREE_DEFAULT_PROVIDER="siliconflow_tele"
+//   # Paid-provider allowlist (in addition to public.app_admins via is_app_admin() RPC):
+//   # supabase secrets set VOICE_PAID_ALLOWLIST="owner@example.com"
 //
 //   supabase functions deploy transcribe --no-verify-jwt
 
@@ -50,7 +54,8 @@ type ProviderName = "aliyun" | "doubao" | "siliconflow" | "siliconflow_tele";
 
 function corsHeadersFor(req: Request): Record<string, string> {
   const origin = req.headers.get("origin") || "";
-  const allowOrigin = ALLOWED_ORIGINS.has(origin) ? origin : "https://2633310.xyz";
+  const isLocalDev = /^http:\/\/(127\.0\.0\.1|localhost):80\d\d$/.test(origin);
+  const allowOrigin = (ALLOWED_ORIGINS.has(origin) || isLocalDev) ? origin : "https://2633310.xyz";
   return {
     "Access-Control-Allow-Origin": allowOrigin,
     "Access-Control-Allow-Methods": "POST, GET, OPTIONS",
@@ -121,6 +126,92 @@ function getConfiguredFlags() {
   const doubao = Boolean(doubaoKey || (doubaoAppId && doubaoToken));
   const siliconflow = Boolean((Deno.env.get("ASR_API_KEY") || "").trim());
   return { aliyun, doubao, doubao_stream: doubao, siliconflow };
+}
+
+const PAID_PROVIDERS = new Set(["aliyun", "doubao", "doubao_stream"]);
+
+function parseVoicePaidAllowlist(): Set<string> {
+  const raw = (Deno.env.get("VOICE_PAID_ALLOWLIST") || "").trim();
+  if (!raw) return new Set();
+  return new Set(
+    raw
+      .split(/[,;\s]+/)
+      .map((item) => item.trim().toLowerCase())
+      .filter(Boolean)
+  );
+}
+
+async function checkUserPaidVoiceAccess(
+  supabase: ReturnType<typeof createClient>,
+  user: { id?: string | null; email?: string | null }
+): Promise<boolean> {
+  const allowlist = parseVoicePaidAllowlist();
+  const email = String(user?.email || "").trim().toLowerCase();
+  const uid = String(user?.id || "").trim().toLowerCase();
+  if ((email && allowlist.has(email)) || (uid && allowlist.has(uid))) {
+    return true;
+  }
+  try {
+    const { data, error } = await supabase.rpc("is_app_admin");
+    if (!error && data === true) return true;
+  } catch {
+    // Fail closed if RPC is unavailable
+  }
+  return false;
+}
+
+function resolveDefaultFreeProvider(): ProviderName {
+  const freePref = (Deno.env.get("ASR_FREE_DEFAULT_PROVIDER") || "").trim().toLowerCase();
+  if (freePref === "siliconflow_tele") return "siliconflow_tele";
+  if (freePref === "siliconflow") return "siliconflow";
+  const envDefault = (Deno.env.get("ASR_DEFAULT_PROVIDER") || "").trim().toLowerCase();
+  if (envDefault === "siliconflow_tele") return "siliconflow_tele";
+  return "siliconflow";
+}
+
+function resolveProviderForUser(
+  requestedRaw: string,
+  canUsePaid: boolean
+): { ok: true; provider: ProviderName } | { ok: false; status: number; errorCode: string; error: string } {
+  const requested = requestedRaw.trim().toLowerCase();
+  const flags = getConfiguredFlags();
+
+  if (canUsePaid) {
+    const provider = resolveProvider(requestedRaw);
+    if (!provider) {
+      return {
+        ok: false,
+        status: 503,
+        errorCode: "VOICE_UNCONFIGURED",
+        error: "云端尚未配置任何语音识别密钥，请在 Supabase Secrets 中配置 ALIYUN_ASR_API_KEY、DOUBAO_ASR_API_KEY 或 ASR_API_KEY"
+      };
+    }
+    return { ok: true, provider };
+  }
+
+  if (PAID_PROVIDERS.has(requested)) {
+    return {
+      ok: false,
+      status: 403,
+      errorCode: "PAID_VOICE_RESTRICTED",
+      error: "此为收费语音识别服务，当前账号暂不支持；请使用免费语音引擎或在「设置 → 语音识别」切换本机直连填写自己的 API Key"
+    };
+  }
+
+  if (!flags.siliconflow) {
+    return {
+      ok: false,
+      status: 403,
+      errorCode: "PAID_VOICE_RESTRICTED",
+      error: "云端 AI 语音识别为收费服务，当前账号暂不支持（暂未配置免费模型，可前往「设置 → 语音识别」切换本机直连填写自己的 Key）"
+    };
+  }
+
+  if (requested === "siliconflow" || requested === "siliconflow_tele") {
+    return { ok: true, provider: requested };
+  }
+
+  return { ok: true, provider: resolveDefaultFreeProvider() };
 }
 
 function resolveProvider(requestedRaw: string): ProviderName | null {
@@ -621,6 +712,19 @@ function handleDoubaoStreamWebSocket(req: Request): Response {
       return;
     }
 
+    const canUsePaid = await checkUserPaidVoiceAccess(supabase, userData.user);
+    if (closed) return;
+    if (!canUsePaid) {
+      sendClientJson({
+        type: "error",
+        code: 403,
+        errorCode: "PAID_VOICE_RESTRICTED",
+        error: "豆包流式 2.0 为收费语音识别服务，当前账号暂不支持；请使用免费语音模型"
+      });
+      cleanup(true);
+      return;
+    }
+
     const apiKey = (Deno.env.get("DOUBAO_ASR_API_KEY") || "").trim();
     const appId = (Deno.env.get("DOUBAO_ASR_APP_ID") || "").trim();
     const accessToken = (Deno.env.get("DOUBAO_ASR_ACCESS_TOKEN") || "").trim();
@@ -855,10 +959,21 @@ Deno.serve(async (req: Request) => {
     return jsonResponse(req, 401, { error: "登录会话已失效，请重新登录后再试" });
   }
 
+  const canUsePaid = await checkUserPaidVoiceAccess(supabase, userData.user);
+  const flags = getConfiguredFlags();
+
   if (req.method === "GET") {
+    const resolved = resolveProviderForUser("auto", canUsePaid);
     return jsonResponse(req, 200, {
-      configured: getConfiguredFlags(),
-      defaultProvider: resolveProvider("auto")
+      configured: canUsePaid
+        ? flags
+        : { aliyun: false, doubao: false, doubao_stream: false, siliconflow: flags.siliconflow },
+      defaultProvider: resolved.ok ? resolved.provider : null,
+      canUsePaidVoice: canUsePaid,
+      freeConfigured: flags.siliconflow,
+      allowedProviders: canUsePaid
+        ? ["doubao_stream", "doubao", "aliyun", "siliconflow_tele", "siliconflow"]
+        : (flags.siliconflow ? ["siliconflow_tele", "siliconflow"] : [])
     });
   }
 
@@ -878,12 +993,14 @@ Deno.serve(async (req: Request) => {
   }
 
   const requestedProvider = String(form.get("provider") || "auto");
-  const provider = resolveProvider(requestedProvider);
-  if (!provider) {
-    return jsonResponse(req, 503, {
-      error: "云端尚未配置任何语音识别密钥，请在 Supabase Secrets 中配置 ALIYUN_ASR_API_KEY、DOUBAO_ASR_API_KEY 或 ASR_API_KEY"
+  const resolved = resolveProviderForUser(requestedProvider, canUsePaid);
+  if (!resolved.ok) {
+    return jsonResponse(req, resolved.status, {
+      error: resolved.error,
+      errorCode: resolved.errorCode
     });
   }
+  const provider = resolved.provider;
 
   const hotwords = parseHotwords(form.get("hotwords"));
 

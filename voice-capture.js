@@ -22,6 +22,12 @@ export const VOICE_CLOUD_PROVIDERS = Object.freeze({
   siliconflow_tele: { label: "硅基流动 · TeleSpeechASR（免费中文）" }
 });
 
+export const PAID_VOICE_CLOUD_PROVIDERS = Object.freeze(["doubao_stream", "doubao", "aliyun"]);
+
+export function isPaidVoiceCloudProvider(provider = "") {
+  return PAID_VOICE_CLOUD_PROVIDERS.includes(String(provider || "").trim().toLowerCase());
+}
+
 export const VOICE_ASR_PRESETS = Object.freeze({
   aliyun: {
     label: "阿里云百炼 Qwen3-ASR-Flash（推荐）",
@@ -653,6 +659,7 @@ export function createVoiceCaptureController({
   getSupabaseUrl,
   getSupabaseKey,
   getAccessToken,
+  getVoiceEntitlement,
   onTranscript,
   onOpenSettings,
   showToast
@@ -1091,7 +1098,8 @@ export function createVoiceCaptureController({
     return Boolean(
       avail?.ok
       && avail.cfg?.mode === "cloud"
-      && avail.cfg?.cloudProvider === "doubao_stream"
+      && avail.canUsePaidVoice !== false
+      && avail.effectiveProvider === "doubao_stream"
       && typeof WebSocket !== "undefined"
     );
   }
@@ -1234,7 +1242,8 @@ export function createVoiceCaptureController({
       }
       if (type === "error") {
         const errText = String(msg.error || "豆包流式识别失败");
-        if (!liveStreamReceivedText && (phase === "preparing" || phase === "holding" || phase === "canceling" || phase === "locked")) {
+        const isEntitlementBlocked = Number(msg.code) === 403 || msg.errorCode === "PAID_VOICE_RESTRICTED";
+        if (!isEntitlementBlocked && !liveStreamReceivedText && (phase === "preparing" || phase === "holding" || phase === "canceling" || phase === "locked")) {
           fallbackLiveStreamToHttp(errText);
         } else {
           lastAsrError = errText;
@@ -1452,7 +1461,18 @@ export function createVoiceCaptureController({
     if (!supaUrl || !token) {
       return { ok: false, reason: "请先登录云端账号，或在「设置 → 语音识别」切换本机直连", openSettings: true };
     }
-    return { ok: true, cfg, token, supaUrl };
+    const ent = getVoiceEntitlement?.() || null;
+    const canUsePaidVoice = ent ? Boolean(ent.canUsePaidVoice) : true;
+    if (ent && !canUsePaidVoice && ent.freeVoiceConfigured === false) {
+      return {
+        ok: false,
+        reason: "云端 AI 语音识别为收费服务，当前账号暂不支持；可在「设置 → 语音识别」切至本机直连填写自己的 API Key",
+        openSettings: true
+      };
+    }
+    const rawProvider = cfg.cloudProvider || "auto";
+    const effectiveProvider = (!canUsePaidVoice && isPaidVoiceCloudProvider(rawProvider)) ? "auto" : rawProvider;
+    return { ok: true, cfg, token, supaUrl, effectiveProvider, canUsePaidVoice };
   }
 
   async function transcribeAudioBlob(blob, ext) {
@@ -1466,9 +1486,10 @@ export function createVoiceCaptureController({
     const hotwordsList = parseVoiceHotwords(cfg.hotwords);
     lastSentBytes = blob.size || 0;
     lastSentExt = safeExt;
+    const cloudProviderToSend = avail.effectiveProvider || cfg.cloudProvider || "auto";
     lastSentChannel = cfg.mode === "direct"
       ? `直连/${cfg.preset || "custom"}`
-      : `云端/${cfg.cloudProvider || "auto"}`;
+      : `云端/${cloudProviderToSend}`;
 
     let url = "";
     let headers = { Accept: "application/json" };
@@ -1517,8 +1538,8 @@ export function createVoiceCaptureController({
     } else {
       const formData = new FormData();
       formData.append("file", blob, filename);
-      if (cfg.cloudProvider && cfg.cloudProvider !== "auto") {
-        formData.append("provider", cfg.cloudProvider);
+      if (cloudProviderToSend && cloudProviderToSend !== "auto") {
+        formData.append("provider", cloudProviderToSend);
       }
       if (hotwordsList.length) {
         formData.append("hotwords", hotwordsList.join(","));

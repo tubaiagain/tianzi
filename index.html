@@ -581,7 +581,7 @@
               <button type="button" class="app-sheet-row" id="settings-voice-cloud-provider-btn" aria-haspopup="dialog">
                 <span class="app-sheet-row-main">
                   <strong>云端识别引擎</strong>
-                  <small>可在阿里云与豆包之间随时一键切换</small>
+                  <small id="settings-voice-cloud-provider-desc">可在阿里云与豆包之间随时一键切换</small>
                 </span>
                 <span class="app-sheet-row-right">
                   <span class="app-sheet-row-val is-accent" id="settings-voice-cloud-provider-label">自动选择</span>
@@ -597,7 +597,7 @@
                 <option value="siliconflow_tele">硅基流动 · TeleSpeechASR（免费中文）</option>
               </select>
               <div class="app-sheet-field-group">
-                <label class="field"><span>常用词 / 热词 <small>逗号分隔 · 阿里云与豆包均支持纠偏</small></span>
+                <label class="field"><span>常用词 / 热词 <small id="settings-voice-cloud-hotwords-hint">逗号分隔 · 阿里云与豆包均支持纠偏</small></span>
                   <input id="settings-voice-cloud-hotwords" type="text" placeholder="例如：天资, 小记, 知识库, 硅基流动" autocomplete="off" data-lpignore="true" data-1p-ignore="true" />
                 </label>
               </div>
@@ -664,6 +664,126 @@
               <span class="app-sheet-row-right"><span class="app-sheet-chev" aria-hidden="true">›</span></span>
             </button>
           </section>
+
+          <div class="app-sheet-group-label settings-sa-group-label" id="settings-admin-storage-label" hidden>
+            <span>超级管理员权限</span>
+            <span class="settings-sa-role-note">仅本人账号可见</span>
+          </div>
+          <section class="app-sheet-card settings-sa-entry-card" id="settings-admin-storage-card" hidden>
+            <button type="button" class="app-sheet-row" id="settings-open-super-admin" aria-haspopup="dialog">
+              <span class="settings-sa-shield" id="settings-sa-entry-shield" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 6v6c0 5 3.2 8.4 7 9.5 3.8-1.1 7-4.5 7-9.5V6l-7-3Z"/><path d="m9.2 12.2 1.9 1.9 3.8-4.1"/></svg></span>
+              <span class="app-sheet-row-main">
+                <strong class="settings-sa-entry-title">
+                  <span>超级管理员控制台</span>
+                  <span class="settings-sa-pill" id="settings-sa-entry-pill"><span class="settings-sa-pill-dot" aria-hidden="true"></span><span id="settings-sa-entry-pill-text">检测中</span></span>
+                </strong>
+                <small id="settings-sa-entry-sub">数据库额度预警 · 正在读取账号统计</small>
+              </span>
+              <span class="app-sheet-row-right"><span class="app-sheet-chev" aria-hidden="true">›</span></span>
+            </button>
+            <div class="settings-sa-entry-bar-wrap">
+              <div class="settings-storage-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="settings-sa-entry-bar">
+                <span class="settings-storage-bar-fill" id="settings-sa-entry-bar-fill"></span>
+                <span class="settings-storage-bar-mark" aria-hidden="true"></span>
+              </div>
+              <span class="settings-sa-entry-pct" id="settings-sa-entry-pct">--%</span>
+            </div>
+          </section>
+        </div>
+
+        <div class="settings-sa-pane" id="settings-super-admin-pane" aria-hidden="true" hidden>
+          <div class="app-sheet-handle" aria-hidden="true"><span></span></div>
+          <header class="app-sheet-head settings-sa-pane-head">
+            <div class="app-sheet-title-wrap settings-sa-pane-title-wrap">
+              <button type="button" class="settings-sa-back-btn" id="settings-sa-back">‹ 返回设置</button>
+              <h2>超级管理员</h2>
+            </div>
+            <button type="button" class="settings-storage-refresh-btn" id="settings-storage-refresh" aria-label="刷新容量与账号统计">刷新</button>
+          </header>
+          <div class="app-sheet-body settings-sa-pane-body">
+            <section class="app-sheet-card settings-storage-card">
+              <div class="settings-storage-head">
+                <div class="settings-storage-title-wrap">
+                  <strong>数据库占用额度</strong>
+                  <span class="settings-sa-pill" id="settings-storage-badge"><span class="settings-sa-pill-dot" aria-hidden="true"></span><span id="settings-storage-badge-text">检测中</span></span>
+                </div>
+              </div>
+              <div class="settings-storage-metric-row">
+                <span class="settings-storage-used" id="settings-storage-used">-- / 500 MB</span>
+                <span class="settings-storage-pct" id="settings-storage-pct">--%</span>
+              </div>
+              <div class="settings-storage-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="settings-storage-bar">
+                <span class="settings-storage-bar-fill" id="settings-storage-bar-fill"></span>
+                <span class="settings-storage-bar-mark" aria-hidden="true"></span>
+              </div>
+              <div class="settings-sa-action-guide" id="settings-storage-alert" hidden>
+                <div class="settings-sa-action-guide-head">
+                  <strong>立即登录 Supabase 处理</strong>
+                  <a class="settings-sa-supa-link" href="https://supabase.com/dashboard" target="_blank" rel="noopener noreferrer">打开控制台 ↗</a>
+                </div>
+                <ol class="settings-sa-action-steps">
+                  <li>先在设置「数据与维护」点击 <b>导出 JSON 备份</b> 保存个人数据；</li>
+                  <li>登录 <b>supabase.com/dashboard</b> → <b>Usage / Table Editor</b> 清理冗余记录，或升级 Pro 扩容。</li>
+                </ol>
+              </div>
+            </section>
+
+            <section class="app-sheet-card settings-storage-card">
+              <div class="settings-storage-head">
+                <div class="settings-storage-title-wrap">
+                  <strong>账号统计与使用情况</strong>
+                </div>
+              </div>
+              <div class="settings-sa-kpi-grid">
+                <div class="settings-sa-kpi-box">
+                  <span>已注册</span>
+                  <b id="settings-sa-kpi-registered">--</b>
+                  <small>云端总账号</small>
+                </div>
+                <div class="settings-sa-kpi-box">
+                  <span>已使用</span>
+                  <b class="is-green" id="settings-sa-kpi-used">--</b>
+                  <small>已写入云端记录</small>
+                </div>
+              </div>
+              <div class="settings-sa-acc-head">
+                <span>账号使用明细</span>
+                <small>仅统计有云端记录的账号</small>
+              </div>
+              <div class="settings-sa-acc-list" id="settings-storage-users"></div>
+            </section>
+
+            <section class="app-sheet-card settings-storage-card settings-sa-guards-card">
+              <div class="settings-storage-head">
+                <div class="settings-storage-title-wrap">
+                  <strong>内测权限护栏</strong>
+                </div>
+              </div>
+              <div class="settings-sa-guard-list">
+                <div class="settings-sa-acc-row is-guard-row">
+                  <div class="settings-sa-acc-left">
+                    <div class="settings-sa-acc-email"><span class="is-guard-title">✓ 收费 AI 语音白名单</span></div>
+                    <div class="settings-sa-acc-sub">豆包流式/阿里云仅超管可用，内测账号自动走免费模型</div>
+                  </div>
+                  <span class="settings-sa-role-chip is-admin">已生效</span>
+                </div>
+                <div class="settings-sa-acc-row is-guard-row">
+                  <div class="settings-sa-acc-left">
+                    <div class="settings-sa-acc-email"><span class="is-guard-title">✓ 本地图片 / 音频禁传</span></div>
+                    <div class="settings-sa-acc-sub">拦截内测账号本地上传与截图粘贴，保留外链图与渐变封面</div>
+                  </div>
+                  <span class="settings-sa-role-chip is-admin">已生效</span>
+                </div>
+                <div class="settings-sa-acc-row is-guard-row">
+                  <div class="settings-sa-acc-left">
+                    <div class="settings-sa-acc-email"><span class="is-guard-title">✓ 单条记录 512KB 硬上限</span></div>
+                    <div class="settings-sa-acc-sub">数据库触发器兜底，防止绕过前端写入超大内容刷爆免费额度</div>
+                  </div>
+                  <span class="settings-sa-role-chip is-admin">已生效</span>
+                </div>
+              </div>
+            </section>
+          </div>
         </div>
       </section>
     </div>
