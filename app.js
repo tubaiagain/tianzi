@@ -78,10 +78,10 @@ import {
   saveAiOrganizeConfig,
   buildLocalIsoFromYmdHm,
   organizeWithAI
-} from "./ai-organize.js?v=sync-20270103-2";
+} from "./ai-organize.js?v=sync-20270103-3";
 
-const APP_WEB_VERSION = "2027.01.03.2";
-const APP_WEB_UPDATED_AT = "2027-01-03 00:30";
+const APP_WEB_VERSION = "2027.01.03.3";
+const APP_WEB_UPDATED_AT = "2027-01-03 01:00";
 const DEFAULT_VIEW_KEY = "tianzi.default-view.v1";
 const NAV_ORDER_KEY = "tianzi.nav-order.v1";
 const MOBILE_BOTTOM_NAV_KEY = "tianzi.mobile-bottom-nav.v2";
@@ -216,7 +216,17 @@ function resetAccountEntitlements() {
 let entries = readLocal();
 if (migrateKnowledgeEntries(entries)) persistLocal();
 const _initTodoMig = migrateTodoEntries(entries);
-if (_initTodoMig.changed) persistLocal();
+if (_initTodoMig.changed) {
+  persistLocal();
+  if (localStorage.getItem(MODE_KEY) === "cloud") {
+    try {
+      const prevIds = JSON.parse(localStorage.getItem(NOTE_PENDING_SYNC_KEY) || "[]");
+      const nextIds = new Set(Array.isArray(prevIds) ? prevIds : []);
+      _initTodoMig.mutated.forEach((item) => { if (item?.id) nextIds.add(item.id); });
+      localStorage.setItem(NOTE_PENDING_SYNC_KEY, JSON.stringify([...nextIds]));
+    } catch {}
+  }
+}
 let noteTags = readNoteTags();
 let pinnedNoteTags = readPinnedNoteTags();
 function getDefaultInitialView() {
@@ -2591,6 +2601,31 @@ function migrateTodoEntries(list = entries) {
       nextTagIds.push(clean);
     });
     const nextTags = [...new Set(nextTagIds.map((id) => validTagMap.get(id)?.title).filter(Boolean))];
+    const fallbackRawTag = Array.isArray(task.tags)
+      ? task.tags.map((s) => String(s || "").trim()).find(Boolean) || ""
+      : "";
+    const resolvedGroup = String(prevData.group || "").trim() || nextTags[0] || fallbackRawTag || TODO_DEFAULT_GROUP;
+    const isLegacyBeforeScheduleModel = !prevData.scheduleModelMigratedAt && typeof prevData.inList !== "boolean";
+    const nextInList = isLegacyBeforeScheduleModel ? true : Boolean(prevData.inList);
+    if (resolvedGroup && !todoPresetGroupByKey(resolvedGroup)) {
+      const gKey = resolvedGroup.toLocaleLowerCase();
+      if (!canonicalByName.has(gKey)) {
+        const autoTag = {
+          id: crypto.randomUUID(),
+          kind: "todos",
+          title: resolvedGroup.slice(0, 40),
+          content: "",
+          tags: [],
+          data: { entityType: "tag", pinned: false },
+          createdAt: task.createdAt || now,
+          updatedAt: now
+        };
+        list.push(autoTag);
+        canonicalByName.set(gKey, autoTag);
+        validTagMap.set(autoTag.id, autoTag);
+        mutated.push(autoTag);
+      }
+    }
     const nextPriority = [0, 1, 2, 3].includes(Number(prevData.priority)) ? Number(prevData.priority) : 0;
     const isCompleted = prevData.status === "completed";
     const nextCompletedAt = isCompleted ? (prevData.completedAt || task.updatedAt || task.createdAt || now) : "";
@@ -2602,6 +2637,9 @@ function migrateTodoEntries(list = entries) {
       || Number(prevData.priority ?? -1) !== nextPriority
       || (isCompleted && !prevData.completedAt)
       || (!prevData.listMigratedAt)
+      || (!prevData.scheduleModelMigratedAt)
+      || (typeof prevData.inList !== "boolean")
+      || (String(prevData.group || "").trim() !== resolvedGroup)
       || (prevData.tagId || "") !== (nextTagIds[0] || "")
     );
     if (needsUpdate) {
@@ -2609,11 +2647,14 @@ function migrateTodoEntries(list = entries) {
       task.data = {
         ...prevData,
         entityType: "task",
+        inList: nextInList,
+        group: resolvedGroup,
         tagIds: nextTagIds,
         tagId: nextTagIds[0] || "",
         priority: nextPriority,
         completedAt: nextCompletedAt,
-        listMigratedAt: prevData.listMigratedAt || now
+        listMigratedAt: prevData.listMigratedAt || now,
+        scheduleModelMigratedAt: prevData.scheduleModelMigratedAt || now
       };
       task.updatedAt = now;
       mutated.push(task);
@@ -4487,8 +4528,8 @@ function renderTodoTagManager() {
   listEl.querySelector("[data-todo-clean-empty-tags]")?.addEventListener("click", async () => {
     if (!emptyTags.length) return;
     const confirmed = await showConfirmDialog({
-      title: `清理 ${emptyTags.length} 个空标签？`,
-      desc: "以下标签当前没有任何待办使用：",
+      title: `清理 ${emptyTags.length} 个空分组？`,
+      desc: "以下自定义分组当前没有任何待办使用：",
       tags: emptyTags.map((t) => t.title),
       confirmText: "确认清理",
       cancelText: "取消",
@@ -4508,7 +4549,7 @@ function renderTodoTagManager() {
     todoTagManagerEditingId = "";
     renderTodoTagManager();
     if (currentView === "todos") refreshTodoListRegion();
-    showToast(`已清理 ${emptyTags.length} 个空标签`);
+    showToast(`已清理 ${emptyTags.length} 个空分组`);
   });
   listEl.querySelectorAll("[data-todo-pin-tag]").forEach((btn) => btn.addEventListener("click", () => {
     const tag = todoTagById(btn.dataset.todoPinTag || "");
@@ -4536,8 +4577,8 @@ function renderTodoTagManager() {
       renderTodoTagManager();
       return;
     }
-    if (todoAllTags().some((item) => item.id !== tagId && item.title.toLocaleLowerCase() === nextTitle.toLocaleLowerCase())) {
-      showToast("这个标签已经存在");
+    if (todoAllTags().some((item) => item.id !== tagId && item.title.toLocaleLowerCase() === nextTitle.toLocaleLowerCase()) || todoPresetGroupByKey(nextTitle)) {
+      showToast("这个分组已经存在");
       input?.focus();
       return;
     }
@@ -4548,9 +4589,10 @@ function renderTodoTagManager() {
     todoLabelNameCache.set(tag.id, nextTitle);
     const changed = [tag];
     todoTasks().forEach((task) => {
-      if (todoTaskGroupName(task) === oldTitle || todoTaskTagIds(task).includes(tag.id)) {
+      const matchedGroup = todoTaskGroupName(task) === oldTitle;
+      if (matchedGroup || todoTaskTagIds(task).includes(tag.id)) {
         const nextData = { ...(task.data || {}) };
-        if (nextData.group === oldTitle) nextData.group = nextTitle;
+        if (matchedGroup || nextData.group === oldTitle) nextData.group = nextTitle;
         task.data = nextData;
         task.tags = [...new Set(todoTaskTagIds(task).map((id) => (id === tag.id ? nextTitle : todoLabelName(id))).filter(Boolean))];
         task.updatedAt = now;
@@ -4585,9 +4627,9 @@ function renderTodoTagManager() {
     const tag = todoTagById(tagId);
     if (!tag) return;
     const confirmed = await showConfirmDialog({
-      title: `删除标签「${tag.title}」？`,
-      desc: "删除后，关联任务仅移除此标签，任务本身不会被删除。",
-      confirmText: "删除标签",
+      title: `删除分组「${tag.title}」？`,
+      desc: "删除后，该分组下的待办将自动归入默认「杂项」，待办本身不会被删除。",
+      confirmText: "删除分组",
       cancelText: "取消",
       danger: true
     });
@@ -4596,7 +4638,7 @@ function renderTodoTagManager() {
     const changed = [];
     todoTasks().forEach((task) => {
       const ids = todoTaskTagIds(task);
-      const usesGroup = task.data?.group === tag.title;
+      const usesGroup = task.data?.group === tag.title || todoTaskGroupName(task) === tag.title;
       if (!ids.includes(tagId) && !usesGroup) return;
       const nextIds = ids.filter((id) => id !== tagId);
       task.data = {
@@ -4623,7 +4665,7 @@ function renderTodoTagManager() {
     todoTagManagerEditingId = "";
     renderTodoTagManager();
     if (currentView === "todos") refreshTodoListRegion();
-    showToast(`已删除标签「${tag.title}」`);
+    showToast(`已删除分组「${tag.title}」`);
   }));
 }
 function bindTodoTagManagerEvents() {
@@ -4636,7 +4678,7 @@ function bindTodoTagManagerEvents() {
     if (!title) return;
     const { created } = findOrCreateGlobalTodoTag(title);
     if (!created) {
-      showToast("这个标签已经存在");
+      showToast("这个分组已经存在");
       return;
     }
     input.value = "";
@@ -5217,7 +5259,8 @@ function bindTodo() {
           dueEnd: "",
           remindAt: "",
           subtasks: [],
-          listMigratedAt: now
+          listMigratedAt: now,
+          scheduleModelMigratedAt: now
         },
         createdAt: now,
         updatedAt: now
@@ -5577,7 +5620,8 @@ function bindTodo() {
             dueEnd: nextInList ? "" : (todoDialogDraft.dueEnd || ""),
             remindAt: todoDialogDraft.remindAt || "",
             subtasks: cleanSubtasks,
-            listMigratedAt: old?.data?.listMigratedAt || now
+            listMigratedAt: old?.data?.listMigratedAt || now,
+            scheduleModelMigratedAt: old?.data?.scheduleModelMigratedAt || now
           },
           createdAt: old?.createdAt || now,
           updatedAt: now
@@ -7514,38 +7558,77 @@ function undoNoteModalAiOrganize() {
 async function convertNoteAiSuggestionToTodo() {
   const sug = noteModalAiState.todoSuggestion;
   if (!sug || !sug.title) return;
-  const dueStart = sug.dueDateYmd
-    ? buildLocalIsoFromYmdHm(sug.dueDateYmd, sug.dueTimeHm || "", Boolean(sug.allDay))
-    : "";
   const now = new Date().toISOString();
+  const hasDate = Boolean(sug.dueDateYmd);
+  const inList = !hasDate;
+  let dueStart = "";
+  let scheduleKind = "";
+  const allDay = Boolean(hasDate && (sug.allDay || !sug.dueTimeHm));
+  if (hasDate) {
+    if (!allDay && sug.dueTimeHm) {
+      dueStart = buildLocalIsoFromYmdHm(sug.dueDateYmd, sug.dueTimeHm, false);
+      scheduleKind = "manual";
+    } else {
+      const d = todoParseYmd(sug.dueDateYmd);
+      if (sug.dueDateYmd === todoTodayKey()) {
+        const cur = new Date();
+        d.setHours(cur.getHours(), cur.getMinutes(), 0, 0);
+      } else {
+        d.setHours(9, 0, 0, 0);
+      }
+      dueStart = d.toISOString();
+      scheduleKind = "auto";
+    }
+  }
+  const notePickerTags = getNoteTagPickerState("note-tag-picker")?.selected || [];
+  const firstCustomTag = notePickerTags.find((t) => t && !DEFAULT_NOTE_TAGS.includes(t)) || "";
+  let groupName = TODO_DEFAULT_GROUP;
+  const tagIds = [];
+  const tagNames = [];
+  if (firstCustomTag) {
+    groupName = firstCustomTag.slice(0, 40);
+    if (!todoPresetGroupByKey(groupName)) {
+      const { entry: gEntry } = findOrCreateGlobalTodoTag(groupName);
+      if (gEntry) {
+        tagIds.push(gEntry.id);
+        tagNames.push(gEntry.title);
+      }
+    }
+  }
   const entry = {
     id: crypto.randomUUID(),
     kind: "todos",
-    title: sug.title,
+    title: String(sug.title).slice(0, 120),
     content: "来自小记 AI 识别",
-    tags: [],
+    tags: tagNames,
     data: {
       entityType: "task",
       status: "pending",
-      priority: [0, 1, 2, 3].includes(Number(sug.priority)) ? Number(sug.priority) : 0,
-      tagIds: [],
-      tagId: "",
+      priority: Number(sug.priority) >= 2 ? 3 : 0,
+      inList,
+      group: groupName,
+      scheduleKind,
+      tagIds,
+      tagId: tagIds[0] || "",
       completedAt: "",
       dueStart,
-      allDay: Boolean(dueStart && sug.allDay),
+      allDay,
       dueEnd: "",
       remindAt: "",
       subtasks: [],
-      listMigratedAt: now
+      fromNoteId: editingId || "",
+      listMigratedAt: now,
+      scheduleModelMigratedAt: now
     },
     createdAt: now,
     updatedAt: now
   };
-  await saveTodoEntry(entry, { renderBoard: false });
+  await saveTodoEntry(entry, { renderBoard: currentView === "todos" });
+  updateCounts();
   noteModalAiState.todoSuggestion = null;
   const toTodoBtn = document.getElementById("note-ai-to-todo-btn");
   if (toTodoBtn) toTodoBtn.hidden = true;
-  showToast(`已添加到待办：${sug.title}`);
+  showToast(inList ? `已加入待办清单「${groupName}」：${sug.title}` : `已加入待办日程：${sug.title}`);
 }
 
 async function runInlineNoteAiOrganize(inlineEditor, btn) {
@@ -7568,7 +7651,18 @@ async function runInlineNoteAiOrganize(inlineEditor, btn) {
       existingList: noteTags,
       supabaseUrl: SUPABASE_URL,
       supabaseKey: SUPABASE_PUBLISHABLE_KEY,
-      getAccessToken: () => session?.access_token || ""
+      getAccessToken: () => session?.access_token || "",
+      refreshAccessToken: async () => {
+        try {
+          if (!cloud?.auth) return session?.access_token || "";
+          const refreshed = await cloud.auth.refreshSession();
+          if (refreshed?.data?.session?.access_token) {
+            session = refreshed.data.session;
+            return session.access_token;
+          }
+        } catch {}
+        return session?.access_token || "";
+      }
     });
     const r = res.result || {};
     if (r.body) inlineEditor.innerHTML = formatAiPolishedNoteHtml(r.body);
@@ -11444,7 +11538,8 @@ async function convertNoteToTodo(id, { deleteOriginal = false, splitPlainLines =
       remindAt: "",
       subtasks,
       fromNoteId: entry.id,
-      listMigratedAt: now
+      listMigratedAt: now,
+      scheduleModelMigratedAt: now
     },
     createdAt: now,
     updatedAt: now
@@ -11967,6 +12062,8 @@ async function createQuickVoiceNote(rawText) {
   if (willAutoAi) {
     const origHtml = html;
     const origTags = [...tags];
+    const dailyProtectedTags = new Set(["体重", "睡眠", "步数", "喝水", "专注", "娱乐", "咖啡", "奶茶"]);
+    const preservedDailyTags = origTags.filter((t) => dailyProtectedTags.has(t));
     void (async () => {
       try {
         const res = await organizeWithAI({
@@ -11975,13 +12072,27 @@ async function createQuickVoiceNote(rawText) {
           existingList: noteTags,
           supabaseUrl: SUPABASE_URL,
           supabaseKey: SUPABASE_PUBLISHABLE_KEY,
-          getAccessToken: () => session?.access_token || ""
+          getAccessToken: () => session?.access_token || "",
+          refreshAccessToken: async () => {
+            try {
+              if (!cloud?.auth) return session?.access_token || "";
+              const refreshed = await cloud.auth.refreshSession();
+              if (refreshed?.data?.session?.access_token) {
+                session = refreshed.data.session;
+                return session.access_token;
+              }
+            } catch {}
+            return session?.access_token || "";
+          }
         });
         const current = entries.find((item) => item.id === saved.id && !item.data?.trashedAt);
         if (!current) return;
         const r = res.result || {};
         const nextHtml = r.body ? formatAiPolishedNoteHtml(r.body) : origHtml;
-        const nextTags = Array.isArray(r.tags) && r.tags.length ? r.tags : origTags;
+        let nextTags = Array.isArray(r.tags) && r.tags.length ? r.tags : origTags;
+        if (preservedDailyTags.length) {
+          nextTags = [...new Set([...preservedDailyTags, ...nextTags.filter((t) => !DEFAULT_NOTE_TAGS.includes(t))])];
+        }
         ensureNoteTagsRegistered(nextTags);
         await saveNoteRecord(nextHtml, nextTags, saved.id, { silent: true, immediatePersist: true });
         showToast(`✦ ${res.providerLabel || "AI"} 已自动整理小记`, {
@@ -12030,7 +12141,8 @@ async function createQuickVoiceTodo(rawText) {
       dueEnd: "",
       remindAt: "",
       subtasks: [],
-      listMigratedAt: now
+      listMigratedAt: now,
+      scheduleModelMigratedAt: now
     },
     createdAt: now,
     updatedAt: now
@@ -12055,7 +12167,18 @@ async function createQuickVoiceTodo(rawText) {
           existingList: todoAllGroupMeta().map((g) => g.key).filter(Boolean),
           supabaseUrl: SUPABASE_URL,
           supabaseKey: SUPABASE_PUBLISHABLE_KEY,
-          getAccessToken: () => session?.access_token || ""
+          getAccessToken: () => session?.access_token || "",
+          refreshAccessToken: async () => {
+            try {
+              if (!cloud?.auth) return session?.access_token || "";
+              const refreshed = await cloud.auth.refreshSession();
+              if (refreshed?.data?.session?.access_token) {
+                session = refreshed.data.session;
+                return session.access_token;
+              }
+            } catch {}
+            return session?.access_token || "";
+          }
         });
         const current = entries.find((item) => item.id === entry.id && !item.data?.trashedAt);
         if (!current) return;
@@ -12216,7 +12339,7 @@ function getCustomBindableViews() {
 }
 
 function normalizeMobileNavConfig(raw) {
-  const showCenterPlus = raw?.showCenterPlus !== false;
+  const showCenterPlus = true;
   const hand = raw?.hand === "left" ? "left" : "right";
   const collapsed = Boolean(raw?.collapsed);
   const rawSlots = Array.isArray(raw?.slots) ? raw.slots : null;
@@ -12384,7 +12507,17 @@ let mobileNavFanOpen = false;
 let mobileNavScrollTucked = false;
 let mobileNavScrollIdleTimer = 0;
 let mobileNavScrollListenerBound = false;
+let mobileNavBarClickGuardUntil = 0;
 const mobileNavLastScrollTopMap = new WeakMap();
+
+function armMobileNavClickGuard(ms = 450) {
+  const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+  mobileNavBarClickGuardUntil = Math.max(mobileNavBarClickGuardUntil, now + ms);
+}
+function isMobileNavClickGuarded() {
+  const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+  return now < mobileNavBarClickGuardUntil;
+}
 
 function getMobileBottomNavVisibleSlotEntries() {
   const indices = mobileNavConfig.showCenterPlus ? [0, 1, 3, 4] : [0, 1, 2, 3, 4];
@@ -12433,6 +12566,7 @@ function setMobileBottomNavScrollTucked(tucked) {
 }
 
 function setMobileBottomNavCollapsed(nextCollapsed, { persist = true } = {}) {
+  armMobileNavClickGuard(450);
   mobileNavConfig.collapsed = Boolean(nextCollapsed);
   mobileNavFanOpen = false;
   mobileNavScrollTucked = false;
@@ -12589,7 +12723,12 @@ function renderMobileBottomNav() {
   });
 
   nav.querySelectorAll(".mobile-bottom-nav-item").forEach((btn) => {
-    btn.addEventListener("click", () => {
+    btn.addEventListener("click", (event) => {
+      if (isMobileNavClickGuarded() || mobileNavConfig.collapsed) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       const slotIndex = Number(btn.dataset.bnavSlotIndex);
       const view = btn.dataset.bnavView;
       if (!view) {
@@ -12604,12 +12743,23 @@ function renderMobileBottomNav() {
   const collapseBtn = nav.querySelector("#mobile-bnav-collapse-btn");
   collapseBtn?.addEventListener("click", (event) => {
     event.stopPropagation();
+    if (isMobileNavClickGuarded()) {
+      event.preventDefault();
+      return;
+    }
     setMobileBottomNavCollapsed(true);
   });
 
   // Outward horizontal swipe on expanded capsule collapses smoothly
   const barShell = nav.querySelector("#mobile-bnav-bar-shell");
   if (barShell) {
+    // Capture-phase ghost-click guard: prevents synthetic click after orb tap / swipe from hitting newly revealed tabs (e.g. 知识库)
+    barShell.addEventListener("click", (event) => {
+      if (isMobileNavClickGuarded()) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    }, true);
     let swipeStart = null;
     barShell.addEventListener("pointerdown", (event) => {
       if (mobileNavConfig.collapsed || event.target?.closest?.("#mobile-bnav-collapse-btn")) return;
@@ -12704,6 +12854,7 @@ function renderMobileBottomNav() {
       nav.querySelectorAll(".mobile-bnav-fan-item.is-hovered").forEach((el) => el.classList.remove("is-hovered"));
 
       if (finished.dragged) {
+        armMobileNavClickGuard(450);
         mobileNavFanOpen = false;
         syncMobileBottomNavStateClasses();
         if (committed && finished.hoveredEl) {
@@ -12717,12 +12868,19 @@ function renderMobileBottomNav() {
           }
         }
       } else if (committed) {
+        armMobileNavClickGuard(450);
         setMobileBottomNavCollapsed(false);
       }
     };
 
+    orbBtn.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    });
     orbBtn.addEventListener("pointerup", (event) => {
       if (!dragState || event.pointerId !== dragState.pointerId) return;
+      event.preventDefault();
+      event.stopPropagation();
       finishOrbDrag(true);
     });
     orbBtn.addEventListener("pointercancel", (event) => {
@@ -13079,9 +13237,7 @@ function pulseHandModeValue() {
 
 function renderMobileBottomNavSettings() {
   const listEl = document.querySelector("#mobile-bnav-order-list");
-  const centerPlusToggle = document.querySelector("#mobile-bnav-center-plus-toggle");
   const handTextEl = document.querySelector("#mobile-bnav-hand-text");
-  if (centerPlusToggle) centerPlusToggle.checked = Boolean(mobileNavConfig.showCenterPlus);
   if (handTextEl) handTextEl.textContent = mobileNavConfig.hand === "left" ? "左手（左下）" : "右手（右下）";
   syncDefaultViewUI();
   if (listEl) {
@@ -13230,26 +13386,9 @@ function bindMobileBottomNavOrderDrag(listEl) {
 }
 
 function initMobileBottomNavSettings() {
-  const centerPlusToggle = document.querySelector("#mobile-bnav-center-plus-toggle");
   const handBtn = document.querySelector("#mobile-bnav-hand-btn");
   const defaultViewBtn = document.querySelector("#mobile-bnav-default-view-btn");
   const resetBtn = document.querySelector("#mobile-bnav-reset-btn");
-  centerPlusToggle?.addEventListener("change", (event) => {
-    const nextShowPlus = Boolean(event.target.checked);
-    const nextSlots = [...mobileNavConfig.slots];
-    if (nextShowPlus && !mobileNavConfig.showCenterPlus) {
-      const unboundIdx = nextSlots.findIndex((v, idx) => idx !== 2 && !v);
-      if (unboundIdx >= 0 && nextSlots[2]) {
-        nextSlots[unboundIdx] = nextSlots[2];
-        nextSlots[2] = "";
-      }
-    }
-    mobileNavConfig = normalizeMobileNavConfig({ ...mobileNavConfig, slots: nextSlots, showCenterPlus: nextShowPlus });
-    persistMobileNavConfig();
-    ensureDefaultViewInBottomNav();
-    renderMobileBottomNav();
-    renderMobileBottomNavSettings();
-  });
   handBtn?.addEventListener("click", () => {
     const nextHand = mobileNavConfig.hand === "left" ? "right" : "left";
     mobileNavConfig = normalizeMobileNavConfig({ ...mobileNavConfig, hand: nextHand });

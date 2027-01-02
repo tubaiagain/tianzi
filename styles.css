@@ -12622,11 +12622,6 @@ form.search-box{
   gap:8px;
   flex:none
 }
-.todo-sheet-meta-chip.is-group{
-  background:#f1f2ec;
-  color:#36473c;
-  border:1px solid #dfe4dc
-}
 
 /* Single-Row Priority Popover ("高 · 中 · 低") */
 .todo-prio-inline-popover{
