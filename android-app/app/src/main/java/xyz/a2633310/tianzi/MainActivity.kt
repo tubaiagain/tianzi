@@ -2,11 +2,15 @@ package xyz.a2633310.tianzi
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.AppOpsManager
 import android.app.DownloadManager
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -14,7 +18,9 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Process
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.ActionMode
 import android.view.HapticFeedbackConstants
 import android.view.View
@@ -39,7 +45,10 @@ import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.WindowInsetsCompat
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
+import java.util.Calendar
 
 class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
@@ -64,6 +73,178 @@ class MainActivity : AppCompatActivity() {
             this,
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun hasUsageStatsAccess(): Boolean {
+        return try {
+            val appOps = getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return false
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                appOps.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName)
+            } else {
+                @Suppress("DEPRECATION")
+                appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName)
+            }
+            mode == AppOpsManager.MODE_ALLOWED
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun parseYmdRangeMs(dateYmd: String?): Pair<Long, Long> {
+        val cal = Calendar.getInstance()
+        val parts = dateYmd?.trim()?.split("-")
+        if (parts != null && parts.size == 3) {
+            val y = parts[0].toIntOrNull()
+            val m = parts[1].toIntOrNull()
+            val d = parts[2].toIntOrNull()
+            if (y != null && m != null && d != null) {
+                cal.set(Calendar.YEAR, y)
+                cal.set(Calendar.MONTH, (m - 1).coerceIn(0, 11))
+                cal.set(Calendar.DAY_OF_MONTH, d.coerceIn(1, 31))
+            }
+        }
+        cal.set(Calendar.HOUR_OF_DAY, 0)
+        cal.set(Calendar.MINUTE, 0)
+        cal.set(Calendar.SECOND, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+        val startMs = cal.timeInMillis
+        cal.add(Calendar.DAY_OF_MONTH, 1)
+        val endOfDayMs = cal.timeInMillis - 1L
+        val nowMs = System.currentTimeMillis()
+        val endMs = if (startMs <= nowMs && nowMs < endOfDayMs) nowMs else endOfDayMs
+        return startMs to endMs.coerceAtLeast(startMs)
+    }
+
+    private fun classifyAppCategory(pkg: String, label: String, appInfo: ApplicationInfo?): Pair<String, String> {
+        val lowerPkg = pkg.lowercase()
+        val lowerLbl = label.lowercase()
+        val shortVideoPkgs = setOf(
+            "com.ss.android.ugc.aweme",
+            "com.ss.android.ugc.aweme.lite",
+            "com.smile.gifmaker",
+            "com.kuaishou.nebula",
+            "tv.danmaku.bili",
+            "com.bilibili.app.in",
+            "com.ss.android.article.video",
+            "com.tencent.weishi",
+            "com.zhiliaoapp.musically",
+            "com.google.android.youtube"
+        )
+        if (lowerPkg in shortVideoPkgs || lowerLbl.contains("抖音") || lowerLbl.contains("快手") || lowerLbl.contains("哔哩") || lowerLbl.contains("短视频")) {
+            return "短视频" to "video"
+        }
+        val isGameApi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && appInfo != null) {
+            appInfo.category == ApplicationInfo.CATEGORY_GAME
+        } else {
+            @Suppress("DEPRECATION")
+            appInfo != null && (appInfo.flags and ApplicationInfo.FLAG_IS_GAME) != 0
+        }
+        if (
+            isGameApi ||
+            lowerPkg.contains("tmgp") ||
+            lowerPkg.contains("mihoyo") ||
+            lowerPkg.contains("game") ||
+            lowerPkg.contains("netease.dwrg") ||
+            lowerPkg.contains("netease.hyxd") ||
+            lowerLbl.contains("游戏") ||
+            lowerLbl.contains("荣耀") ||
+            lowerLbl.contains("原神") ||
+            lowerLbl.contains("精英") ||
+            lowerLbl.contains("金铲铲")
+        ) {
+            return "游戏" to "game"
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && appInfo != null) {
+            if (appInfo.category == ApplicationInfo.CATEGORY_VIDEO) {
+                return "短视频" to "video"
+            }
+            if (appInfo.category == ApplicationInfo.CATEGORY_SOCIAL || appInfo.category == ApplicationInfo.CATEGORY_NEWS) {
+                return "社交影音" to "social"
+            }
+        }
+        return "社交影音" to "social"
+    }
+
+    private fun queryDailyUsageJson(dateYmd: String?): String {
+        if (!hasUsageStatsAccess()) return "[]"
+        return try {
+            val usm = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return "[]"
+            val (startMs, endMs) = parseYmdRangeMs(dateYmd)
+            val usageMsByPkg = HashMap<String, Long>()
+
+            // Prefer UsageEvents for crisp local-day boundaries (zero background polling)
+            val activeStarts = HashMap<String, Long>()
+            val events = usm.queryEvents(startMs, endMs)
+            val evt = UsageEvents.Event()
+            while (events.hasNextEvent()) {
+                events.getNextEvent(evt)
+                val p = evt.packageName ?: continue
+                @Suppress("DEPRECATION")
+                when (evt.eventType) {
+                    UsageEvents.Event.ACTIVITY_RESUMED,
+                    UsageEvents.Event.MOVE_TO_FOREGROUND -> {
+                        activeStarts[p] = evt.timeStamp
+                    }
+                    UsageEvents.Event.ACTIVITY_PAUSED,
+                    UsageEvents.Event.MOVE_TO_BACKGROUND -> {
+                        val s = activeStarts.remove(p)
+                        if (s != null && evt.timeStamp > s) {
+                            usageMsByPkg[p] = (usageMsByPkg[p] ?: 0L) + (evt.timeStamp - s)
+                        }
+                    }
+                }
+            }
+            activeStarts.forEach { (p, s) ->
+                if (endMs > s) {
+                    usageMsByPkg[p] = (usageMsByPkg[p] ?: 0L) + (endMs - s)
+                }
+            }
+
+            if (usageMsByPkg.isEmpty()) {
+                val stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, startMs, endMs)
+                stats?.forEach { st ->
+                    if (st.totalTimeInForeground > 0) {
+                        usageMsByPkg[st.packageName] = (usageMsByPkg[st.packageName] ?: 0L) + st.totalTimeInForeground
+                    }
+                }
+            }
+
+            val launcherIntent = Intent(Intent.ACTION_MAIN, null).apply {
+                addCategory(Intent.CATEGORY_LAUNCHER)
+            }
+            val launchables = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.queryIntentActivities(launcherIntent, PackageManager.ResolveInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.queryIntentActivities(launcherIntent, 0)
+            }
+
+            val seen = HashSet<String>()
+            val items = ArrayList<JSONObject>()
+            for (ri in launchables) {
+                val pkg = ri.activityInfo?.packageName ?: continue
+                if (pkg == packageName || !seen.add(pkg)) continue
+                val appInfo = ri.activityInfo?.applicationInfo
+                val label = ri.loadLabel(packageManager)?.toString()?.trim().orEmpty().ifEmpty { pkg }
+                val (catLabel, catKey) = classifyAppCategory(pkg, label, appInfo)
+                val mins = ((usageMsByPkg[pkg] ?: 0L) / 60000L).toInt().coerceAtLeast(0)
+                items.add(
+                    JSONObject().apply {
+                        put("packageName", pkg)
+                        put("name", label)
+                        put("category", catLabel)
+                        put("categoryKey", catKey)
+                        put("minutes", mins)
+                    }
+                )
+            }
+            items.sortWith(compareByDescending<JSONObject> { it.optInt("minutes", 0) }.thenBy { it.optString("name") })
+            val arr = JSONArray()
+            items.forEach { arr.put(it) }
+            arr.toString()
+        } catch (_: Exception) {
+            "[]"
+        }
     }
 
     private val micPermissionLauncher = registerForActivityResult(
@@ -417,6 +598,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (::webView.isInitialized) {
+            webView.evaluateJavascript(
+                "window.__tzNativeUsageResume&&window.__tzNativeUsageResume()",
+                null
+            )
+        }
+    }
+
     override fun onDestroy() {
         pendingAudioPermissionRequest?.deny()
         pendingAudioPermissionRequest = null
@@ -488,6 +679,35 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             return true
+        }
+
+        @JavascriptInterface
+        fun hasUsageStatsPermission(): Boolean {
+            return hasUsageStatsAccess()
+        }
+
+        @JavascriptInterface
+        fun openUsageStatsSettings(): Boolean {
+            runOnUiThread {
+                try {
+                    val intent = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply {
+                        data = Uri.parse("package:$packageName")
+                    }
+                    startActivity(intent)
+                } catch (_: Exception) {
+                    try {
+                        startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                    } catch (_: Exception) {
+                        Toast.makeText(this@MainActivity, "请在系统设置中手动开启「使用情况访问权限」", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+            return true
+        }
+
+        @JavascriptInterface
+        fun getAppUsageForDate(dateYmd: String?): String {
+            return queryDailyUsageJson(dateYmd)
         }
 
         @JavascriptInterface
