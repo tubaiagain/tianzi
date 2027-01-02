@@ -274,10 +274,20 @@
         <div class="app-sheet-handle" aria-hidden="true"><span></span></div>
         <header class="app-sheet-head">
           <div class="app-sheet-title-wrap">
-            <h2 id="auth-title">连接云端同步</h2>
+            <div class="app-sheet-title-inline">
+              <h2 id="auth-title">连接云端同步</h2>
+              <span class="app-sheet-count" id="auth-device-count" hidden></span>
+            </div>
             <p class="app-sheet-subtitle" id="auth-subtitle">登录后在电脑网页与手机端自动实时同步</p>
+            <div class="auth-head-meta" id="auth-head-meta" hidden>
+              <span class="auth-head-email" id="auth-signed-email"></span>
+              <span class="auth-head-sync-chip" id="auth-head-sync-chip"><i class="auth-sync-dot" aria-hidden="true"></i><span id="auth-head-sync-text">实时同步中</span></span>
+            </div>
           </div>
-          <button type="button" class="app-sheet-close" data-close="auth-modal" aria-label="关闭">×</button>
+          <div class="auth-head-actions">
+            <button type="button" class="auth-head-icon-btn" id="auth-devices-refresh-btn" title="刷新设备状态" aria-label="刷新设备状态" hidden><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>
+            <button type="button" class="app-sheet-close" data-close="auth-modal" aria-label="关闭">×</button>
+          </div>
         </header>
         <div class="app-sheet-body">
           <div id="auth-config-warning" class="notice" hidden>还没有配置云端服务。你可以先在本机使用；配置说明请查看项目 README。</div>
@@ -292,22 +302,17 @@
             <p class="auth-error reset-status" id="reset-status" role="status" aria-live="polite"></p>
             <p class="auth-footnote">私人空间不开放公开注册 · 首次使用请在云端后台创建账号</p>
           </form>
-          <div class="app-sheet-card auth-signed-card" id="auth-signed-card" hidden>
-            <div class="app-sheet-row is-static">
-              <div class="app-sheet-row-main">
-                <strong id="auth-signed-email">已登录云端</strong>
-                <small>记录已开启多设备实时云同步</small>
+          <div class="auth-signed-panel" id="auth-signed-card" hidden>
+            <div class="auth-devices-notice" id="auth-devices-notice" hidden></div>
+            <div class="auth-devices-container" id="auth-devices-container"></div>
+            <div class="auth-sec-bottom">
+              <div class="auth-sec-links-row">
+                <button type="button" class="auth-sec-link password-change-button" id="password-change-button" hidden><svg viewBox="0 0 24 24" width="14.5" height="14.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg><span>修改登录密码</span></button>
+                <span class="auth-sec-dot" aria-hidden="true">·</span>
+                <button type="button" class="auth-sec-link is-danger signout-link" id="signout-button" hidden><svg viewBox="0 0 24 24" width="14.5" height="14.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg><span>退出当前设备</span></button>
               </div>
-              <span class="app-sheet-status-pill">已连接</span>
+              <p class="auth-sec-hint">退出将把当前账号数据从本设备全部移除，适用于临时登录</p>
             </div>
-            <button type="button" class="app-sheet-row password-change-button" id="password-change-button" hidden>
-              <span class="app-sheet-row-title">设置 / 修改登录密码</span>
-              <span class="app-sheet-row-right"><span class="app-sheet-chev" aria-hidden="true">›</span></span>
-            </button>
-            <button type="button" class="app-sheet-row is-danger signout-link" id="signout-button" hidden>
-              <span class="app-sheet-row-title">退出云端账号</span>
-              <span class="app-sheet-row-right"><span class="app-sheet-chev" aria-hidden="true">›</span></span>
-            </button>
           </div>
         </div>
       </section>
@@ -944,6 +949,24 @@
         </header>
         <div class="kb-trash-action-body" id="kb-trash-action-body"></div>
         <div class="modal-actions app-sheet-btn-pair" id="kb-trash-action-footer"></div>
+      </section>
+    </div>
+    <div class="modal-backdrop is-confirm-layer app-unified-confirm-backdrop" id="device-rename-modal" hidden>
+      <section class="modal app-unified-confirm-card device-rename-card" role="dialog" aria-modal="true" aria-labelledby="device-rename-title">
+        <header class="modal-header">
+          <div>
+            <h2 id="device-rename-title">自定义设备备注名</h2>
+          </div>
+          <button type="button" class="app-sheet-close" data-close="device-rename-modal" aria-label="关闭">×</button>
+        </header>
+        <p class="note-action-desc" id="device-rename-desc">为这台设备设置易辨认的备注名称，留空将恢复默认名称。</p>
+        <form id="device-rename-form" class="device-rename-form">
+          <input type="text" class="device-rename-input" id="device-rename-input" maxlength="40" autocomplete="off" placeholder="例如：家里电脑、主力安卓机" aria-label="设备备注名" data-lpignore="true" data-1p-ignore="true" />
+          <div class="modal-actions app-sheet-btn-pair">
+            <button type="button" class="button quiet" id="device-rename-cancel" data-close="device-rename-modal">取消</button>
+            <button type="submit" class="button primary" id="device-rename-save">保存名称</button>
+          </div>
+        </form>
       </section>
     </div>
     <div class="modal-backdrop is-confirm-layer app-confirm-backdrop app-unified-confirm-backdrop" id="app-confirm-modal" hidden>
