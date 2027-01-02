@@ -769,6 +769,12 @@ function setActivePane(paneId) {
 
 let kbCtx = null;
 
+const KB_MEDIA_UPLOAD_RESTRICTED_MSG = "内测阶段暂不支持上传本地图片或音频，请使用外链图片、渐变封面或矢量图标";
+
+function isLocalMediaUploadAllowed() {
+  return kbCtx?.canUploadLocalMedia ? Boolean(kbCtx.canUploadLocalMedia()) : true;
+}
+
 export function setKnowledgeContext(ctx) {
   kbCtx = ctx;
 }
@@ -2340,10 +2346,23 @@ function mountIconPickerPopover(pop, anchorEl, initialData, onApply, { allowRemo
           ${filtered.map((n) => `<button type="button" class="kb-lucide-cell" data-kb-pick-lucide="${esc(n)}" title="${esc(n)}">${renderLucideSvg(n, selectedColor, 18)}</button>`).join("") || `<div class="kb-tree-empty">未找到匹配图标</div>`}
         </div>`;
     } else {
-      bodyHtml = `
+      const canUpload = isLocalMediaUploadAllowed();
+      bodyHtml = canUpload
+        ? `
         <div class="kb-upload-pane">
           <p>上传本地图片，自动居中裁剪并压缩为 64×64 图标</p>
           <label class="button primary kb-upload-btn">选择图片文件<input type="file" accept="image/*" hidden data-kb-ip-file /></label>
+        </div>`
+        : `
+        <div class="kb-upload-pane">
+          <div class="kb-upload-restricted-box">
+            <span class="kb-upload-restricted-badge">内测阶段暂未开放</span>
+            <p>为保障免费云端空间稳定，现阶段暂不支持上传本地图片图标，请使用 Emoji 或 1000+ 矢量图标。</p>
+            <div class="kb-upload-restricted-actions">
+              <button type="button" class="button quiet" data-kb-ip-jump="emoji">选择 Emoji</button>
+              <button type="button" class="button primary" data-kb-ip-jump="lucide">选择矢量图标</button>
+            </div>
+          </div>
         </div>`;
     }
 
@@ -2404,7 +2423,18 @@ function mountIconPickerPopover(pop, anchorEl, initialData, onApply, { allowRemo
       onApply({ icon: { type: "lucide", name: b.dataset.kbPickLucide, color: selectedColor } });
       OverlayStore.closePopoverIf(popoverId);
     }));
+    pop.querySelectorAll("[data-kb-ip-jump]").forEach((b) => b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      activeTab = b.dataset.kbIpJump;
+      query = "";
+      renderBody();
+      if (activeTab === "lucide") void ensureAllLucideIcons().then(() => { if (OverlayStore.isPopoverOpen(popoverId) && activeTab === "lucide") renderBody(); });
+    }));
     pop.querySelector("[data-kb-ip-file]")?.addEventListener("change", async (e) => {
+      if (!isLocalMediaUploadAllowed()) {
+        kbCtx.showToast(KB_MEDIA_UPLOAD_RESTRICTED_MSG);
+        return;
+      }
       const file = e.target.files?.[0];
       if (!file) return;
       try {
@@ -3328,8 +3358,11 @@ function renderBlockMarkup(block, index, blocks, hiddenCount = 0) {
       <button type="button" data-kb-table-op="del-col" data-block-id="${esc(block.id)}">－ 列</button>
     </div>`;
   } else if (block.type === "image") {
+    const imgPlaceholder = isLocalMediaUploadAllowed()
+      ? "粘贴图片链接 (https://...) 或直接在编辑器粘贴截图"
+      : "粘贴外链图片链接 (https://...)";
     body = `<div class="kb-image-block">
-      ${block.url ? `<img src="${esc(block.url)}" alt="${esc(block.text || "图片")}" loading="lazy" />` : `<div class="kb-image-empty"><input type="url" class="kb-image-url-input" data-kb-image-url="${esc(block.id)}" placeholder="粘贴图片链接 (https://...) 或直接在编辑器粘贴截图"${isReadMode ? " readonly" : ""} /><button type="button" class="button quiet" data-kb-image-apply="${esc(block.id)}">嵌入</button></div>`}
+      ${block.url ? `<img src="${esc(block.url)}" alt="${esc(block.text || "图片")}" loading="lazy" />` : `<div class="kb-image-empty"><input type="url" class="kb-image-url-input" data-kb-image-url="${esc(block.id)}" placeholder="${imgPlaceholder}"${isReadMode ? " readonly" : ""} /><button type="button" class="button quiet" data-kb-image-apply="${esc(block.id)}">嵌入</button></div>`}
       ${block.url ? `<input type="text" class="kb-image-caption" data-kb-image-caption="${esc(block.id)}" value="${esc(block.text || "")}" placeholder="${isReadMode ? "" : "添加图片说明（可选）"}"${isReadMode ? " readonly" : ""} />` : ""}
     </div>`;
   } else if (block.type === "todo") {
@@ -6639,6 +6672,11 @@ export function bindKnowledgeWorkspace() {
       const imgItem = items.find((item) => item.type.startsWith("image/"));
       const isPureImagePaste = Boolean(imgItem && !plainData.trim() && (!htmlData || /^(\s|<meta[^>]*>|<!--[^>]*-->|<img\b[^>]*>|<\/?(html|body)>)+$/i.test(htmlData)));
       if (isPureImagePaste) {
+        if (!isLocalMediaUploadAllowed()) {
+          event.preventDefault();
+          kbCtx.showToast("内测阶段暂不支持粘贴本地截图，请改用外链图片链接");
+          return;
+        }
         const file = imgItem.getAsFile();
         if (file) {
           if (file.size > 350 * 1024) {
@@ -6694,7 +6732,10 @@ export function bindKnowledgeWorkspace() {
 
       let parsed = null;
       if (htmlData) {
-        parsed = parseClipboardHtmlToBlocks(htmlData);
+        parsed = parseClipboardHtmlToBlocks(htmlData, { allowDataImages: isLocalMediaUploadAllowed() });
+        if (parsed?.strippedDataMedia) {
+          kbCtx.showToast("已忽略本地图片/音频（内测阶段仅支持外链图片）");
+        }
       } else if (plainData.includes("\n")) {
         const lines = plainData.replace(/\r\n/g, "\n").split("\n");
         while (lines.length > 1 && !lines[lines.length - 1]) lines.pop();
@@ -8630,10 +8671,23 @@ function openCoverPicker(page, anchorEl) {
           ${photos.map((p) => `<button type="button" class="kb-cover-photo-cell" data-kb-cp-url="${esc(p.url)}" title="${esc(p.title || "")}"><img src="${esc(p.thumb || p.url)}" alt="" loading="lazy" /></button>`).join("")}
         </div>`}`;
     } else {
-      bodyHtml = `
+      const canUpload = isLocalMediaUploadAllowed();
+      bodyHtml = canUpload
+        ? `
         <div class="kb-upload-pane">
           <p>上传本地图片作为页面封面，自动优化体积并支持上下拖拽调整位置</p>
           <label class="button primary kb-upload-btn">选择封面图片<input type="file" accept="image/*" hidden data-kb-cp-file /></label>
+        </div>`
+        : `
+        <div class="kb-upload-pane">
+          <div class="kb-upload-restricted-box">
+            <span class="kb-upload-restricted-badge">内测阶段暂未开放</span>
+            <p>为保障免费云端空间稳定，现阶段暂不支持上传本地封面图片，可使用「渐变与纹理」或「在线图库」外链封面。</p>
+            <div class="kb-upload-restricted-actions">
+              <button type="button" class="button quiet" data-kb-cp-jump="presets">渐变与纹理</button>
+              <button type="button" class="button primary" data-kb-cp-jump="online">在线图库</button>
+            </div>
+          </div>
         </div>`;
     }
 
@@ -8691,7 +8745,16 @@ function openCoverPicker(page, anchorEl) {
       e.stopPropagation();
       applyCover(b.dataset.kbCpUrl);
     }));
+    pop.querySelectorAll("[data-kb-cp-jump]").forEach((b) => b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      activeTab = b.dataset.kbCpJump;
+      renderBody();
+    }));
     pop.querySelector("[data-kb-cp-file]")?.addEventListener("change", async (e) => {
+      if (!isLocalMediaUploadAllowed()) {
+        kbCtx.showToast(KB_MEDIA_UPLOAD_RESTRICTED_MSG);
+        return;
+      }
       const file = e.target.files?.[0];
       if (!file) return;
       try {
@@ -8878,16 +8941,57 @@ function placeCaretAtMarker(container, markerSelector = "[data-kb-caret]") {
   sel?.addRange(range);
 }
 
-function parseClipboardHtmlToBlocks(html = "") {
+function stripDataMediaFromBlock(block) {
+  let stripped = false;
+  if (!block || typeof block !== "object") return { block, stripped };
+  if (block.type === "image" && /^(data|blob):/i.test(String(block.url || "").trim())) {
+    return { block: null, stripped: true };
+  }
+  if (block.type === "card") {
+    if (/^(data|blob):/i.test(String(block.coverUrl || "").trim())) {
+      block.coverUrl = "";
+      stripped = true;
+    }
+    if (/^(data|blob):/i.test(String(block.audioUrl || "").trim())) {
+      block.audioUrl = "";
+      stripped = true;
+    }
+  } else if (block.type === "cardRow" && Array.isArray(block.columns)) {
+    block.columns.forEach((col) => {
+      if (/^(data|blob):/i.test(String(col?.coverUrl || "").trim())) {
+        col.coverUrl = "";
+        stripped = true;
+      }
+      if (/^(data|blob):/i.test(String(col?.audioUrl || "").trim())) {
+        col.audioUrl = "";
+        stripped = true;
+      }
+    });
+  }
+  return { block, stripped };
+}
+
+function parseClipboardHtmlToBlocks(html = "", { allowDataImages = true } = {}) {
   const doc = new DOMParser().parseFromString(html, "text/html");
   const root = doc.body;
-  if (!root) return { isMultiBlock: false, inlineHtml: "" };
+  if (!root) return { isMultiBlock: false, inlineHtml: "", strippedDataMedia: false };
+  let strippedDataMedia = false;
   const jsonHost = root.querySelector("[data-kb-blocks]");
   if (jsonHost?.dataset?.kbBlocks) {
     try {
       const rawBlocks = JSON.parse(jsonHost.dataset.kbBlocks);
       if (Array.isArray(rawBlocks) && rawBlocks.length) {
-        return { isMultiBlock: true, blocks: rawBlocks.map(cloneBlockDeep) };
+        let cloned = rawBlocks.map(cloneBlockDeep);
+        if (!allowDataImages) {
+          const cleaned = [];
+          for (const b of cloned) {
+            const res = stripDataMediaFromBlock(b);
+            if (res.stripped) strippedDataMedia = true;
+            if (res.block) cleaned.push(res.block);
+          }
+          cloned = cleaned;
+        }
+        return { isMultiBlock: true, blocks: cloned, strippedDataMedia };
       }
     } catch { /* fallback to HTML parsing */ }
   }
@@ -9010,7 +9114,12 @@ function parseClipboardHtmlToBlocks(html = "") {
       }
       if (tag === "IMG" && node.getAttribute("src")) {
         flushInline();
-        parsedBlocks.push(createBlock("image", { url: node.getAttribute("src"), text: node.getAttribute("alt") || "" }));
+        const src = String(node.getAttribute("src") || "").trim();
+        if (!allowDataImages && /^(data|blob):/i.test(src)) {
+          strippedDataMedia = true;
+          return;
+        }
+        parsedBlocks.push(createBlock("image", { url: src, text: node.getAttribute("alt") || "" }));
         return;
       }
       if (tag === "P" || tag === "DIV") {
@@ -9028,12 +9137,12 @@ function parseClipboardHtmlToBlocks(html = "") {
   flushInline();
 
   if (!isKbClipboard && parsedBlocks.length === 1 && parsedBlocks[0].type === "paragraph") {
-    return { isMultiBlock: false, inlineHtml: parsedBlocks[0].html || "" };
+    return { isMultiBlock: false, inlineHtml: parsedBlocks[0].html || "", strippedDataMedia };
   }
   if (!parsedBlocks.length) {
-    return { isMultiBlock: false, inlineHtml: sanitizeInlineHtml(html) };
+    return { isMultiBlock: false, inlineHtml: sanitizeInlineHtml(html), strippedDataMedia };
   }
-  return { isMultiBlock: true, blocks: parsedBlocks };
+  return { isMultiBlock: true, blocks: parsedBlocks, strippedDataMedia };
 }
 
 export function htmlToKnowledgeBlocks(html = "") {
@@ -9843,14 +9952,17 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
       return;
     }
     OverlayStore.togglePopover(`kb-info-media:${loc.card.id}:${side}`, () => {
+      const canUpload = isLocalMediaUploadAllowed();
       const pop = getKbPickerPopoverEl();
       pop.innerHTML = `<form class="kb-card-editor-form" data-kb-im-form>
         <div class="kb-picker-head"><strong>添加${side === "left" ? "左侧" : "右侧"}圆角图片</strong><button type="button" class="kb-picker-clear" data-kb-im-close>关闭</button></div>
         <div class="kb-picker-body">
-          <label class="kb-ce-field"><span>图片链接或本地上传</span>
+          <label class="kb-ce-field"><span>${canUpload ? "图片链接或本地上传" : "图片外链地址（内测阶段暂不支持本地上传）"}</span>
             <div style="display:flex;gap:6px">
               <input type="url" placeholder="https://..." data-kb-im-url />
-              <label class="button quiet kb-upload-btn">上传<input type="file" accept="image/*" hidden data-kb-im-file /></label>
+              ${canUpload
+                ? `<label class="button quiet kb-upload-btn">上传<input type="file" accept="image/*" hidden data-kb-im-file /></label>`
+                : `<button type="button" class="button quiet kb-upload-btn is-disabled" data-kb-im-blocked title="${esc(KB_MEDIA_UPLOAD_RESTRICTED_MSG)}">仅外链</button>`}
             </div>
           </label>
           <div style="display:flex;justify-content:flex-end"><button type="submit" class="button primary">确认添加</button></div>
@@ -9865,7 +9977,16 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
         offset: 6
       });
       pop.querySelector("[data-kb-im-close]")?.addEventListener("click", () => { OverlayStore.closePopover("close"); });
+      pop.querySelector("[data-kb-im-blocked]")?.addEventListener("click", (fe) => {
+        fe.preventDefault();
+        fe.stopPropagation();
+        kbCtx.showToast(KB_MEDIA_UPLOAD_RESTRICTED_MSG);
+      });
       pop.querySelector("[data-kb-im-file]")?.addEventListener("change", async (fe) => {
+        if (!isLocalMediaUploadAllowed()) {
+          kbCtx.showToast(KB_MEDIA_UPLOAD_RESTRICTED_MSG);
+          return;
+        }
         const f = fe.target.files?.[0];
         if (!f) return;
         const dataUrl = await compressFileToCoverImage(f);
@@ -9881,6 +10002,10 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
         fe.preventDefault();
         const url = pop.querySelector("[data-kb-im-url]")?.value?.trim() || "";
         if (!url) return;
+        if (!canUpload && !/^https?:\/\//i.test(url)) {
+          kbCtx.showToast("内测阶段仅支持输入 http/https 外链图片地址");
+          return;
+        }
         OverlayStore.closePopover("action");
         pushUndoSnapshot(page);
         loc.card.coverUrl = url;
@@ -9936,6 +10061,8 @@ function bindBlocksScope(scopeRoot, page, blocks, workspace, { singleRow = null 
     openCardEditorPopover(loc.card, {
       allEntries: kbCtx.getEntries(),
       anchorEl: btn,
+      allowMediaUpload: isLocalMediaUploadAllowed(),
+      showToast: kbCtx.showToast,
       onSave: (updated) => {
         pushUndoSnapshot(page);
         Object.assign(loc.card, updated);

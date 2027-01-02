@@ -9394,3 +9394,482 @@ form.search-box{
   .kb-kh-card-add{opacity:.88}
   .kb-kh-empty{background:#fbfaf6;padding:24px 14px}
 }
+
+/* Entitlements, paid-voice restriction badges & Super Admin v3-A console */
+.app-select-opt-badge.is-paid{
+  background:#f7efe2;
+  color:#9c6018
+}
+.kb-upload-btn.is-disabled{
+  opacity:.62;
+  color:#878c84;
+  cursor:not-allowed
+}
+.kb-upload-restricted-box{
+  display:grid;
+  gap:10px;
+  justify-items:center;
+  padding:4px 6px
+}
+.kb-upload-restricted-badge{
+  display:inline-flex;
+  align-items:center;
+  padding:3px 10px;
+  border-radius:999px;
+  background:#f5efe4;
+  color:#945e1c;
+  font:600 11px/1.3 "Noto Sans SC",sans-serif
+}
+.kb-upload-restricted-actions{
+  display:flex;
+  flex-wrap:wrap;
+  justify-content:center;
+  gap:8px
+}
+.settings-button{
+  position:relative
+}
+.settings-button.has-storage-warn::after{
+  content:"";
+  position:absolute;
+  top:5px;
+  right:5px;
+  width:7px;
+  height:7px;
+  border-radius:50%;
+  background:#c87a19;
+  box-shadow:0 0 0 2px #fbfaf7
+}
+.settings-button.has-storage-danger::after{
+  background:#c24136
+}
+.settings-modal.app-sheet{
+  position:relative
+}
+.settings-sa-group-label{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px
+}
+.settings-sa-group-label[hidden],
+.settings-sa-entry-card[hidden],
+.settings-sa-pane[hidden],
+.settings-sa-action-guide[hidden]{
+  display:none!important
+}
+.settings-sa-role-note{
+  font:500 10.5px/1.3 "Noto Sans SC",sans-serif;
+  padding:2px 7.5px;
+  border-radius:999px;
+  background:#e9ece6;
+  color:#546458
+}
+.settings-sa-shield{
+  width:36px;
+  height:36px;
+  border-radius:11px;
+  background:#edf3ee;
+  color:#284638;
+  display:grid;
+  place-items:center;
+  flex:none
+}
+.settings-sa-shield.is-warn{
+  background:#fbf3e4;
+  color:#8f5310
+}
+.settings-sa-shield.is-danger{
+  background:#fceceb;
+  color:#a82e25
+}
+.settings-sa-entry-title{
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:6px
+}
+.settings-sa-pill{
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+  padding:2px 7.5px;
+  border-radius:999px;
+  font:600 10.5px/1.3 "Noto Sans SC",sans-serif;
+  background:#edf3ee;
+  color:#284638;
+  white-space:nowrap
+}
+.settings-sa-pill.is-warn{
+  background:#fbf3e4;
+  color:#8f5310
+}
+.settings-sa-pill.is-danger{
+  background:#fceceb;
+  color:#a82e25
+}
+.settings-sa-pill-dot{
+  width:6px;
+  height:6px;
+  border-radius:50%;
+  background:currentColor
+}
+.settings-sa-entry-bar-wrap{
+  padding:0 15px 12px;
+  display:flex;
+  align-items:center;
+  gap:8px
+}
+.settings-sa-entry-pct{
+  flex:none;
+  font:600 11.5px/1.2 "DM Sans","Noto Sans SC",sans-serif;
+  color:#7e857d;
+  font-variant-numeric:tabular-nums
+}
+.settings-sa-entry-pct.is-warn{color:#8f5310}
+.settings-sa-entry-pct.is-danger{color:#a82e25}
+
+/* Level-2 Super Admin sliding sub-pane inside Settings sheet */
+.settings-sa-pane{
+  position:absolute;
+  inset:0;
+  display:flex;
+  flex-direction:column;
+  background:#f5f4f0;
+  transform:translate3d(100%,0,0);
+  opacity:0;
+  pointer-events:none;
+  transition:transform 240ms cubic-bezier(.22,1,.36,1),opacity 180ms ease
+}
+.settings-sa-pane.is-open{
+  transform:translate3d(0,0,0);
+  opacity:1;
+  pointer-events:auto
+}
+.settings-sa-pane-head{
+  align-items:center
+}
+.settings-sa-pane-title-wrap{
+  display:flex;
+  align-items:center;
+  gap:9px;
+  min-width:0
+}
+.settings-sa-pane-title-wrap h2{
+  font-size:16.5px
+}
+.settings-sa-back-btn{
+  border:0;
+  background:#eaeae2;
+  color:#1f2421;
+  height:30px;
+  padding:0 11px 0 9px;
+  border-radius:999px;
+  font:500 12.5px/1 "Noto Sans SC",sans-serif;
+  cursor:pointer;
+  display:inline-flex;
+  align-items:center;
+  gap:3px;
+  flex:none;
+  transition:background-color 140ms ease
+}
+.settings-sa-back-btn:hover{
+  background:#e0e2d8
+}
+.settings-sa-pane-body{
+  display:flex;
+  flex-direction:column;
+  gap:11px
+}
+.settings-storage-card{
+  padding:14px 15px 15px;
+  display:grid;
+  gap:11px
+}
+.settings-storage-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px
+}
+.settings-storage-title-wrap{
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:7px;
+  min-width:0
+}
+.settings-storage-title-wrap strong{
+  font:600 14px/1.35 "Noto Sans SC",sans-serif;
+  color:#1f2421
+}
+.settings-storage-refresh-btn{
+  border:1px solid #e1e2da;
+  background:#fafaf7;
+  color:#4c554e;
+  border-radius:8px;
+  padding:4.5px 10px;
+  font:500 12px/1.3 "Noto Sans SC",sans-serif;
+  cursor:pointer;
+  flex:none;
+  transition:background-color 140ms ease,color 140ms ease
+}
+.settings-storage-refresh-btn:hover{
+  background:#edf3ee;
+  color:#284638
+}
+.settings-storage-refresh-btn:disabled{
+  opacity:.55;
+  cursor:default
+}
+.settings-storage-metric-row{
+  display:flex;
+  align-items:baseline;
+  justify-content:space-between;
+  gap:10px
+}
+.settings-storage-used{
+  font:700 18px/1.25 "DM Sans","Noto Sans SC",sans-serif;
+  color:#1f2421;
+  font-variant-numeric:tabular-nums
+}
+.settings-storage-used small{
+  font:500 13px/1.25 "DM Sans","Noto Sans SC",sans-serif;
+  color:#848b83
+}
+.settings-storage-pct{
+  font:700 13.5px/1.25 "DM Sans","Noto Sans SC",sans-serif;
+  color:#284638;
+  font-variant-numeric:tabular-nums
+}
+.settings-storage-pct.is-warn{color:#8f5310}
+.settings-storage-pct.is-danger{color:#a82e25}
+.settings-storage-bar{
+  position:relative;
+  flex:1;
+  height:7px;
+  border-radius:999px;
+  background:#ecece5;
+  overflow:hidden
+}
+.settings-storage-bar-fill{
+  display:block;
+  height:100%;
+  width:0%;
+  border-radius:999px;
+  background:#284638;
+  transition:width 260ms cubic-bezier(.22,1,.36,1),background-color 200ms ease
+}
+.settings-storage-bar-fill.is-warn{background:#c87a19}
+.settings-storage-bar-fill.is-danger{background:#c24136}
+.settings-storage-bar-mark{
+  position:absolute;
+  top:0;
+  bottom:0;
+  left:75%;
+  width:1.5px;
+  background:rgba(165,98,18,.42);
+  pointer-events:none
+}
+.settings-sa-action-guide{
+  border-radius:11px;
+  padding:10px 11px;
+  background:#fbf3e4;
+  border:1px solid #efdcb9;
+  color:#8f5310;
+  display:grid;
+  gap:7px;
+  font:400 12px/1.48 "Noto Sans SC",sans-serif
+}
+.settings-sa-action-guide.is-danger{
+  background:#fceceb;
+  border-color:#f2ccc8;
+  color:#a82e25
+}
+.settings-sa-action-guide-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px
+}
+.settings-sa-action-guide-head strong{
+  font:600 12.5px/1.3 "Noto Sans SC",sans-serif;
+  white-space:nowrap
+}
+.settings-sa-supa-link{
+  flex:none;
+  display:inline-flex;
+  align-items:center;
+  gap:3px;
+  padding:3.5px 9px;
+  border-radius:8px;
+  background:#fff;
+  border:1px solid currentColor;
+  color:inherit;
+  font:600 11px/1.25 "Noto Sans SC",sans-serif;
+  text-decoration:none
+}
+.settings-sa-supa-link:hover{
+  opacity:.86
+}
+.settings-sa-action-steps{
+  margin:0;
+  padding-left:16px;
+  display:grid;
+  gap:2.5px;
+  font-size:11.5px;
+  opacity:.95
+}
+.settings-sa-kpi-grid{
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:8px
+}
+.settings-sa-kpi-box{
+  background:#f8f8f4;
+  border:1px solid #ebece4;
+  border-radius:12px;
+  padding:9px 12px;
+  display:grid;
+  gap:2px
+}
+.settings-sa-kpi-box span{
+  font:400 11px/1.3 "Noto Sans SC",sans-serif;
+  color:#848b83
+}
+.settings-sa-kpi-box b{
+  font:700 19px/1.2 "DM Sans","Noto Sans SC",sans-serif;
+  color:#1f2421;
+  font-variant-numeric:tabular-nums
+}
+.settings-sa-kpi-box b.is-green{
+  color:#284638
+}
+.settings-sa-kpi-box small{
+  font:400 10.5px/1.3 "Noto Sans SC",sans-serif;
+  color:#8f968e
+}
+.settings-sa-acc-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  font:600 11.5px/1.3 "Noto Sans SC",sans-serif;
+  color:#6f776f
+}
+.settings-sa-acc-head small{
+  font-weight:400;
+  font-size:11px;
+  color:#8a9189
+}
+.settings-sa-acc-list,
+.settings-sa-guard-list{
+  display:grid;
+  gap:6.5px
+}
+.settings-sa-acc-row{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  padding:9px 11px;
+  border-radius:12px;
+  background:#fafaf7;
+  border:1px solid #ecece5
+}
+.settings-sa-acc-row.is-guard-row{
+  align-items:flex-start
+}
+.settings-sa-acc-row.is-admin-inverted{
+  background:#284638;
+  border-color:#213b2f;
+  color:#fff;
+  box-shadow:0 3px 10px rgba(40,70,56,.16)
+}
+.settings-sa-acc-row.is-admin-inverted .settings-sa-acc-email{
+  color:#fff
+}
+.settings-sa-acc-row.is-admin-inverted .settings-sa-acc-sub{
+  color:rgba(242,245,241,.72)
+}
+.settings-sa-acc-row.is-admin-inverted .settings-sa-acc-right b{
+  color:#fff
+}
+.settings-sa-acc-row.is-admin-inverted .settings-sa-acc-right small{
+  color:rgba(242,245,241,.72)
+}
+.settings-sa-acc-row.is-admin-inverted .settings-sa-role-chip.is-admin{
+  background:rgba(255,255,255,.18);
+  color:#fff;
+  border:1px solid rgba(255,255,255,.24)
+}
+.settings-sa-acc-left{
+  min-width:0;
+  display:grid;
+  gap:2px
+}
+.settings-sa-acc-email{
+  font:500 12.5px/1.35 "DM Sans","Noto Sans SC",sans-serif;
+  color:#1f2421;
+  display:flex;
+  align-items:center;
+  gap:5px;
+  min-width:0
+}
+.settings-sa-acc-email>span:first-child{
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap
+}
+.settings-sa-acc-email .is-guard-title{
+  color:#284638;
+  font-weight:600
+}
+.settings-sa-acc-sub{
+  font:400 11px/1.4 "Noto Sans SC",sans-serif;
+  color:#848b83
+}
+.settings-sa-acc-right{
+  flex:none;
+  text-align:right;
+  display:grid;
+  gap:1px
+}
+.settings-sa-acc-right b{
+  font:600 12px/1.3 "DM Sans","Noto Sans SC",sans-serif;
+  color:#434b43;
+  font-variant-numeric:tabular-nums
+}
+.settings-sa-acc-right small{
+  font:400 10.5px/1.3 "DM Sans","Noto Sans SC",sans-serif;
+  color:#848b83;
+  font-variant-numeric:tabular-nums
+}
+.settings-sa-role-chip{
+  flex:none;
+  padding:1.5px 6.5px;
+  border-radius:999px;
+  font:600 10px/1.3 "Noto Sans SC",sans-serif
+}
+.settings-sa-role-chip.is-admin{
+  background:#edf3ee;
+  color:#284638
+}
+.settings-sa-role-chip.is-tester{
+  background:#f0f0ea;
+  color:#6c746c
+}
+.settings-sa-empty{
+  padding:12px;
+  border-radius:11px;
+  border:1px dashed #dcded5;
+  text-align:center;
+  font:400 11.5px/1.45 "Noto Sans SC",sans-serif;
+  color:#878e86;
+  background:#fafaf7
+}
+@media(prefers-reduced-motion:reduce){
+  .settings-sa-pane{
+    transition:none
+  }
+}

@@ -53,6 +53,7 @@ import {
   readVoiceAsrConfig,
   saveVoiceAsrConfig,
   getVoicePresetProfile,
+  isPaidVoiceCloudProvider,
   VOICE_ASR_PRESETS,
   VOICE_CLOUD_PROVIDERS
 } from "./voice-capture.js?v=voice-a1a-1";
@@ -110,6 +111,55 @@ let cloudReadIncomplete = false;
 const storageFailures = new Set();
 const volatilePending = new Map();
 const remoteWrites = new Map();
+let accountEntitlements = {
+  loaded: false,
+  isAdmin: false,
+  canUploadMedia: false,
+  canUsePaidVoice: false,
+  freeVoiceConfigured: null,
+  maxEntryBytes: 524288
+};
+let adminStorageUsage = null;
+let adminStorageLoading = false;
+let adminStorageAlertToastedForUser = "";
+let superAdminPaneCloseTimer = 0;
+
+function isCloudSignedIn() {
+  return Boolean(cloud && session?.user?.id);
+}
+function canUploadLocalMedia() {
+  if (!isCloudSignedIn()) return true;
+  return Boolean(accountEntitlements.canUploadMedia);
+}
+function canUsePaidCloudVoice() {
+  if (!isCloudSignedIn()) return true;
+  return Boolean(accountEntitlements.canUsePaidVoice);
+}
+function getVoiceEntitlementState() {
+  if (!isCloudSignedIn()) {
+    return { loaded: true, canUsePaidVoice: true, freeVoiceConfigured: null };
+  }
+  return {
+    loaded: Boolean(accountEntitlements.loaded),
+    canUsePaidVoice: Boolean(accountEntitlements.canUsePaidVoice),
+    freeVoiceConfigured: accountEntitlements.freeVoiceConfigured
+  };
+}
+function resetAccountEntitlements() {
+  accountEntitlements = {
+    loaded: false,
+    isAdmin: false,
+    canUploadMedia: false,
+    canUsePaidVoice: false,
+    freeVoiceConfigured: null,
+    maxEntryBytes: 524288
+  };
+  adminStorageUsage = null;
+  adminStorageLoading = false;
+  adminStorageAlertToastedForUser = "";
+  setSuperAdminSubViewOpen(false, { immediate: true });
+  updateSettingsStorageAlertDot();
+}
 
 let entries = readLocal();
 if (migrateKnowledgeEntries(entries)) persistLocal();
@@ -7633,9 +7683,7 @@ const appSheetDragBound = new WeakSet();
 function bindAppSheetDragDismiss(modalEl, modalId) {
   if (!modalEl || appSheetDragBound.has(modalEl)) return;
   const sheet = modalEl.querySelector(".app-sheet, .app-select-sheet");
-  const handle = modalEl.querySelector(".app-sheet-handle");
-  const head = modalEl.querySelector(".app-sheet-head");
-  const dragTargets = [handle, head].filter(Boolean);
+  const dragTargets = [...modalEl.querySelectorAll(".app-sheet-handle, .app-sheet-head")];
   if (!sheet || !dragTargets.length) return;
   appSheetDragBound.add(modalEl);
 
@@ -7751,6 +7799,9 @@ function showModal(id, options = {}) {
           sheetPanel.style.transform = "";
         }
       }
+      if (id === "settings-modal") {
+        setSuperAdminSubViewOpen(false, { immediate: true });
+      }
       if (id === "app-confirm-modal") {
         const resolve = pendingAppConfirmResolve;
         pendingAppConfirmResolve = null;
@@ -7858,8 +7909,11 @@ function openSelectSheet({ title = "请选择", subtitle = "", value = "", optio
       const val = String(opt.value ?? "");
       const isSelected = val === String(selectedVal ?? "");
       const isDisabled = Boolean(opt.disabled);
+      const badgeClass = opt.badgeKind === "rec"
+        ? "is-rec"
+        : (opt.badgeKind === "paid" ? "is-paid" : "is-free");
       const badgeHtml = opt.badge
-        ? `<span class="app-select-opt-badge ${opt.badgeKind === "rec" ? "is-rec" : "is-free"}">${esc(opt.badge)}</span>`
+        ? `<span class="app-select-opt-badge ${badgeClass}">${esc(opt.badge)}</span>`
         : "";
       const iconHtml = opt.iconSvg
         ? `<span class="app-select-opt-ico" aria-hidden="true">${opt.iconSvg}</span>`
@@ -8024,10 +8078,17 @@ function queueRemoteWrite(id, operation) {
       const { error } = await operation();
       if (error) throw error;
       return session?.user.id === owner;
-    } catch {
+    } catch (err) {
       if (session?.user.id === owner) {
-        setSyncLabel("同步失败，待重试", "error");
-        showToast("云端写入失败，请检查网络并重试同步");
+        const rawMsg = String(err?.message || "");
+        const restrictionMatch = rawMsg.match(/TIANZI_(?:MEDIA_UPLOAD_RESTRICTED|ENTRY_TOO_LARGE):\s*(.+)/);
+        if (restrictionMatch) {
+          setSyncLabel("写入受限", "error");
+          showToast(restrictionMatch[1].trim());
+        } else {
+          setSyncLabel("同步失败，待重试", "error");
+          showToast("云端写入失败，请检查网络并重试同步");
+        }
       }
       return false;
     }
@@ -10511,6 +10572,7 @@ function initVoiceCapture() {
     getSupabaseUrl: () => SUPABASE_URL,
     getSupabaseKey: () => SUPABASE_PUBLISHABLE_KEY,
     getAccessToken: () => session?.access_token || "",
+    getVoiceEntitlement: () => getVoiceEntitlementState(),
     onTranscript: (targetView, text, { mode = "send" } = {}) => {
       if (mode === "edit") {
         if (targetView === "todos") {
@@ -11892,7 +11954,7 @@ async function connectCloud() {
     const { data } = await cloud.auth.getSession();
     if (data.session) await activateSession(data.session);
     else await recoverInterruptedNoteDrafts();
-    cloud.auth.onAuthStateChange((_event, newSession) => { if (newSession) activateSession(newSession); else { session = null; authUi(); } });
+    cloud.auth.onAuthStateChange((_event, newSession) => { if (newSession) activateSession(newSession); else { session = null; resetAccountEntitlements(); syncSettingsVoiceUi(); renderAdminStorageCard(); authUi(); } });
   } catch (error) {
     showToast(`云端连接初始化失败：${error.message}`);
     await recoverInterruptedNoteDrafts();
@@ -12049,9 +12111,12 @@ async function activateSession(newSession) {
   session = newSession;
   authUi();
   if (alreadyActive) {
+    void refreshAccountEntitlements();
     await subscribeCloudRealtime();
     return !cloudReadIncomplete && lastCloudSyncAt > 0;
   }
+  resetAccountEntitlements();
+  void refreshAccountEntitlements();
   if (passwordSetupPending) showModal("password-modal");
   const wasCloud = localStorage.getItem(MODE_KEY) === "cloud";
   if (!wasCloud) {
@@ -12108,7 +12173,9 @@ document.querySelector("#signout-button").addEventListener("click", async () => 
   remoteWrites.clear();
   storageFailures.clear();
   localStorage.removeItem(PENDING_DELETE_KEY);
-  session = null; entries = []; noteTagsPendingRemoteSync = false; noteTagsMutationSeq += 1; inlineNoteDraft = ""; inlineNoteTags = []; activeModalNoteState = null; todoListScope = "all"; pendingStoredTodoListScope = ""; todoView = "all"; todoTagFilterId = ""; pendingStoredTodoTagFilterId = ""; localStorage.removeItem(STORAGE_KEY); localStorage.removeItem(NOTE_DRAFT_KEY); localStorage.removeItem(NOTE_PENDING_SYNC_KEY); localStorage.removeItem(TODO_LIST_SCOPE_KEY); localStorage.removeItem(TODO_VIEW_KEY); localStorage.removeItem(TODO_TAG_FILTER_KEY); localStorage.setItem(MODE_KEY, "local"); render(); authUi(); closeModal("auth-modal"); showToast("已退出云端账号"); });
+  session = null;
+  resetAccountEntitlements();
+  entries = []; noteTagsPendingRemoteSync = false; noteTagsMutationSeq += 1; inlineNoteDraft = ""; inlineNoteTags = []; activeModalNoteState = null; todoListScope = "all"; pendingStoredTodoListScope = ""; todoView = "all"; todoTagFilterId = ""; pendingStoredTodoTagFilterId = ""; localStorage.removeItem(STORAGE_KEY); localStorage.removeItem(NOTE_DRAFT_KEY); localStorage.removeItem(NOTE_PENDING_SYNC_KEY); localStorage.removeItem(TODO_LIST_SCOPE_KEY); localStorage.removeItem(TODO_VIEW_KEY); localStorage.removeItem(TODO_TAG_FILTER_KEY); localStorage.setItem(MODE_KEY, "local"); render(); authUi(); closeModal("auth-modal"); showToast("已退出云端账号"); });
 document.querySelector("#password-change-button").addEventListener("click", () => { document.querySelector("#password-form").reset(); document.querySelector("#password-error").textContent = ""; showModal("password-modal"); });
 document.querySelector("#forgot-password").addEventListener("click", async () => {
   const email = document.querySelector("#auth-form").elements.email.value.trim();
@@ -12192,6 +12259,383 @@ const SETTINGS_VOICE_CLOUD_OPTIONS = [
   { value: "siliconflow", label: "硅基流动 · SenseVoiceSmall", shortLabel: "SenseVoice 免费", badge: "免费", badgeKind: "free", desc: "轻量通用语音模型，完全免费" }
 ];
 
+function getSettingsVoiceCloudOptions() {
+  if (!isCloudSignedIn() || canUsePaidCloudVoice()) {
+    return SETTINGS_VOICE_CLOUD_OPTIONS;
+  }
+  const freeReady = accountEntitlements.freeVoiceConfigured !== false;
+  return [
+    {
+      value: "auto",
+      label: "自动选择（免费模型）",
+      shortLabel: "自动选择（免费）",
+      badge: "免费",
+      badgeKind: "free",
+      desc: freeReady
+        ? "当前账号自动使用免费的硅基流动语音模型"
+        : "云端暂未配置免费模型，可切换「本机直连」填写自己的 API Key"
+    },
+    {
+      value: "siliconflow_tele",
+      label: "硅基流动 · TeleSpeechASR",
+      shortLabel: "TeleSpeech 免费",
+      badge: "免费",
+      badgeKind: "free",
+      desc: "电信星辰中文语音模型，完全免费"
+    },
+    {
+      value: "siliconflow",
+      label: "硅基流动 · SenseVoiceSmall",
+      shortLabel: "SenseVoice 免费",
+      badge: "免费",
+      badgeKind: "free",
+      desc: "轻量通用语音模型，完全免费"
+    },
+    {
+      value: "doubao_stream",
+      label: "火山引擎 · 豆包流式 2.0",
+      shortLabel: "豆包流式 2.0",
+      badge: "收费服务",
+      badgeKind: "paid",
+      disabled: true,
+      desc: "此为收费服务，当前账号暂不支持"
+    },
+    {
+      value: "doubao",
+      label: "火山引擎 · 豆包录音文件 2.0",
+      shortLabel: "豆包极速版",
+      badge: "收费服务",
+      badgeKind: "paid",
+      disabled: true,
+      desc: "此为收费服务，当前账号暂不支持"
+    },
+    {
+      value: "aliyun",
+      label: "阿里云百炼 · Qwen3-ASR-Flash",
+      shortLabel: "阿里云 Qwen3",
+      badge: "收费服务",
+      badgeKind: "paid",
+      disabled: true,
+      desc: "此为收费服务，当前账号暂不支持"
+    }
+  ];
+}
+
+function formatStorageMb(bytes = 0) {
+  const n = Math.max(0, Number(bytes) || 0);
+  return `${(n / (1024 * 1024)).toFixed(n >= 100 * 1024 * 1024 ? 0 : 1)} MB`;
+}
+
+function formatStorageHuman(bytes = 0) {
+  const n = Math.max(0, Number(bytes) || 0);
+  if (n <= 0) return "0 KB";
+  if (n < 1024 * 1024) return `${Math.max(1, Math.round(n / 1024))} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatRelativeActivity(isoStr = "") {
+  if (!isoStr) return "已有云端记录";
+  const ts = Date.parse(isoStr);
+  if (!Number.isFinite(ts)) return "已有云端记录";
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 90) return "刚刚";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin} 分钟前`;
+  const diffHour = Math.floor(diffMin / 60);
+  if (diffHour < 24) return `${diffHour} 小时前`;
+  const diffDay = Math.floor(diffHour / 24);
+  if (diffDay === 1) return "昨天";
+  if (diffDay < 30) return `${diffDay} 天前`;
+  const d = new Date(ts);
+  return `${d.getMonth() + 1}月${d.getDate()}日`;
+}
+
+function setSuperAdminSubViewOpen(open, { immediate = false } = {}) {
+  const pane = document.querySelector("#settings-super-admin-pane");
+  if (!pane) return;
+  window.clearTimeout(superAdminPaneCloseTimer);
+  superAdminPaneCloseTimer = 0;
+
+  if (open && isCloudSignedIn() && accountEntitlements.isAdmin) {
+    pane.hidden = false;
+    pane.setAttribute("aria-hidden", "false");
+    const body = pane.querySelector(".settings-sa-pane-body");
+    if (body) body.scrollTop = 0;
+    if (immediate) {
+      pane.classList.add("is-open");
+    } else {
+      void pane.offsetWidth;
+      pane.classList.add("is-open");
+    }
+    if (!adminStorageUsage && !adminStorageLoading) {
+      void refreshAdminStorageUsage({ notifyOnWarn: false, silentError: true });
+    }
+    return;
+  }
+
+  pane.classList.remove("is-open");
+  pane.setAttribute("aria-hidden", "true");
+  if (immediate || pane.hidden) {
+    pane.hidden = true;
+    return;
+  }
+  superAdminPaneCloseTimer = window.setTimeout(() => {
+    superAdminPaneCloseTimer = 0;
+    if (!pane.classList.contains("is-open")) pane.hidden = true;
+  }, 250);
+}
+
+function updateSettingsStorageAlertDot() {
+  const btn = document.querySelector("#settings-button");
+  if (!btn) return;
+  const isAdmin = isCloudSignedIn() && Boolean(accountEntitlements.isAdmin);
+  const pct = Number(adminStorageUsage?.usage_percent || 0);
+  const warnAt = Number(adminStorageUsage?.warn_percent || 75);
+  btn.classList.toggle("has-storage-warn", isAdmin && pct >= warnAt);
+  btn.classList.toggle("has-storage-danger", isAdmin && pct >= 90);
+}
+
+function renderAdminStorageCard() {
+  const labelEl = document.querySelector("#settings-admin-storage-label");
+  const cardEl = document.querySelector("#settings-admin-storage-card");
+  if (!labelEl || !cardEl) return;
+  const showCard = isCloudSignedIn() && Boolean(accountEntitlements.isAdmin);
+  labelEl.hidden = !showCard;
+  cardEl.hidden = !showCard;
+  updateSettingsStorageAlertDot();
+  if (!showCard) {
+    setSuperAdminSubViewOpen(false, { immediate: true });
+    return;
+  }
+
+  const entryShield = document.querySelector("#settings-sa-entry-shield");
+  const entryPill = document.querySelector("#settings-sa-entry-pill");
+  const entryPillText = document.querySelector("#settings-sa-entry-pill-text");
+  const entrySub = document.querySelector("#settings-sa-entry-sub");
+  const entryBar = document.querySelector("#settings-sa-entry-bar");
+  const entryBarFill = document.querySelector("#settings-sa-entry-bar-fill");
+  const entryPct = document.querySelector("#settings-sa-entry-pct");
+
+  const badgeEl = document.querySelector("#settings-storage-badge");
+  const badgeTextEl = document.querySelector("#settings-storage-badge-text");
+  const refreshBtn = document.querySelector("#settings-storage-refresh");
+  const usedEl = document.querySelector("#settings-storage-used");
+  const pctEl = document.querySelector("#settings-storage-pct");
+  const barEl = document.querySelector("#settings-storage-bar");
+  const fillEl = document.querySelector("#settings-storage-bar-fill");
+  const alertEl = document.querySelector("#settings-storage-alert");
+  const kpiRegEl = document.querySelector("#settings-sa-kpi-registered");
+  const kpiUsedEl = document.querySelector("#settings-sa-kpi-used");
+  const usersEl = document.querySelector("#settings-storage-users");
+
+  if (refreshBtn) {
+    refreshBtn.disabled = adminStorageLoading;
+    refreshBtn.textContent = adminStorageLoading ? "刷新中…" : "刷新";
+  }
+
+  const u = adminStorageUsage;
+  if (!u) {
+    const loadingText = adminStorageLoading ? "检测中" : "待刷新";
+    if (entryShield) entryShield.className = "settings-sa-shield";
+    if (entryPill) entryPill.className = "settings-sa-pill";
+    if (entryPillText) entryPillText.textContent = loadingText;
+    if (entrySub) entrySub.textContent = adminStorageLoading ? "数据库额度预警 · 正在读取账号统计" : "数据库额度预警 · 点击进入查看明细";
+    if (entryBarFill) { entryBarFill.className = "settings-storage-bar-fill"; entryBarFill.style.width = "0%"; }
+    if (entryPct) { entryPct.className = "settings-sa-entry-pct"; entryPct.textContent = "--%"; }
+
+    if (badgeEl) badgeEl.className = "settings-sa-pill";
+    if (badgeTextEl) badgeTextEl.textContent = loadingText;
+    if (usedEl) usedEl.innerHTML = `-- <small>/ 500 MB</small>`;
+    if (pctEl) { pctEl.className = "settings-storage-pct"; pctEl.textContent = "--%"; }
+    if (fillEl) { fillEl.className = "settings-storage-bar-fill"; fillEl.style.width = "0%"; }
+    if (alertEl) alertEl.hidden = true;
+    if (kpiRegEl) kpiRegEl.textContent = "--";
+    if (kpiUsedEl) kpiUsedEl.textContent = "--";
+    if (usersEl) {
+      usersEl.innerHTML = `<div class="settings-sa-empty">${adminStorageLoading ? "正在读取云端账号统计…" : "点击右上角「刷新」加载账号使用明细"}</div>`;
+    }
+    return;
+  }
+
+  const dbBytes = Number(u.db_bytes || 0);
+  const limitBytes = Number(u.limit_bytes || 524288000);
+  const pct = Math.max(0, Math.min(100, Number(u.usage_percent) || 0));
+  const warnAt = Number(u.warn_percent || 75);
+  const level = pct >= 90 ? "danger" : (pct >= warnAt ? "warn" : "ok");
+  const levelCls = level !== "ok" ? ` is-${level}` : "";
+  const registeredCount = Number(u.total_users || 0);
+  const activeCount = Number(u.active_users || 0);
+  const widthPct = `${Math.max(pct > 0 ? 1.8 : 0, pct)}%`;
+
+  // Outer Settings bottom entry card (clean, zero guardrail pills)
+  if (entryShield) entryShield.className = `settings-sa-shield${levelCls}`;
+  if (entryPill) entryPill.className = `settings-sa-pill${levelCls}`;
+  if (entryPillText) entryPillText.textContent = level !== "ok" ? `预警 ${Math.round(pct)}%` : `正常 · ${formatStorageMb(dbBytes)}`;
+  if (entrySub) entrySub.textContent = `数据库额度预警 · 已注册 ${registeredCount} / 已使用 ${activeCount}`;
+  if (entryBar) entryBar.setAttribute("aria-valuenow", String(Math.round(pct)));
+  if (entryBarFill) {
+    entryBarFill.className = `settings-storage-bar-fill${levelCls}`;
+    entryBarFill.style.width = widthPct;
+  }
+  if (entryPct) {
+    entryPct.className = `settings-sa-entry-pct${levelCls}`;
+    entryPct.textContent = `${pct.toFixed(1)}%`;
+  }
+
+  // Level-2 Console: Database Quota Card (clean, zero redundant sub-text)
+  if (badgeEl) badgeEl.className = `settings-sa-pill${levelCls}`;
+  if (badgeTextEl) badgeTextEl.textContent = level === "ok" ? "容量充裕" : "额度预警";
+  if (usedEl) usedEl.innerHTML = `${esc(formatStorageMb(dbBytes))} <small>/ ${esc(formatStorageMb(limitBytes))}</small>`;
+  if (pctEl) {
+    pctEl.className = `settings-storage-pct${levelCls}`;
+    pctEl.textContent = `${pct.toFixed(1)}%`;
+  }
+  if (barEl) barEl.setAttribute("aria-valuenow", String(Math.round(pct)));
+  if (fillEl) {
+    fillEl.className = `settings-storage-bar-fill${levelCls}`;
+    fillEl.style.width = widthPct;
+  }
+  if (alertEl) {
+    alertEl.hidden = level === "ok";
+    alertEl.className = `settings-sa-action-guide${level === "danger" ? " is-danger" : ""}`;
+  }
+
+  // Level-2 Console: Account KPIs (已注册 + 已使用 only) & Usage List (Inverted Owner Row)
+  if (kpiRegEl) kpiRegEl.textContent = String(registeredCount);
+  if (kpiUsedEl) kpiUsedEl.textContent = String(activeCount);
+  if (usersEl) {
+    const ownerEmail = String(session?.user?.email || "").trim().toLowerCase();
+    const list = (Array.isArray(u.top_users) ? u.top_users : [])
+      .filter((item) => Number(item?.rows || 0) > 0)
+      .sort((a, b) => {
+        const aAdmin = Boolean(a?.is_admin) || (ownerEmail && String(a?.email || "").trim().toLowerCase() === ownerEmail);
+        const bAdmin = Boolean(b?.is_admin) || (ownerEmail && String(b?.email || "").trim().toLowerCase() === ownerEmail);
+        if (aAdmin !== bAdmin) return aAdmin ? -1 : 1;
+        return Number(b?.payload_bytes || 0) - Number(a?.payload_bytes || 0);
+      });
+    if (!list.length) {
+      usersEl.innerHTML = `<div class="settings-sa-empty">当前云端暂无已写入记录的账号</div>`;
+    } else {
+      usersEl.innerHTML = list.map((item) => {
+        const email = String(item.email || "未知账号");
+        const isRowAdmin = Boolean(item.is_admin) || (ownerEmail && email.trim().toLowerCase() === ownerEmail);
+        const rowCls = isRowAdmin ? "settings-sa-acc-row is-admin-inverted" : "settings-sa-acc-row";
+        const chipCls = isRowAdmin ? "is-admin" : "is-tester";
+        const chipTxt = isRowAdmin ? "超管" : "内测";
+        const activeLabel = formatRelativeActivity(item.last_active_at);
+        return `
+          <div class="${rowCls}">
+            <div class="settings-sa-acc-left">
+              <div class="settings-sa-acc-email">
+                <span title="${esc(email)}">${esc(email)}</span>
+                <span class="settings-sa-role-chip ${chipCls}">${chipTxt}</span>
+              </div>
+              <div class="settings-sa-acc-sub">最近状态：${esc(activeLabel)}</div>
+            </div>
+            <div class="settings-sa-acc-right">
+              <b>${esc(formatStorageHuman(item.payload_bytes || 0))}</b>
+              <small>${Number(item.rows || 0)} 条记录</small>
+            </div>
+          </div>`;
+      }).join("");
+    }
+  }
+}
+
+async function refreshAdminStorageUsage({ notifyOnWarn = false, silentError = true } = {}) {
+  if (!isCloudSignedIn() || !accountEntitlements.isAdmin || typeof cloud?.rpc !== "function") return null;
+  const owner = session.user.id;
+  if (adminStorageLoading) return adminStorageUsage;
+  adminStorageLoading = true;
+  renderAdminStorageCard();
+  try {
+    const { data, error } = await cloud.rpc("get_db_storage_usage");
+    if (error) throw error;
+    if (session?.user?.id !== owner) return null;
+    adminStorageUsage = data || null;
+    const pct = Number(adminStorageUsage?.usage_percent || 0);
+    const warnAt = Number(adminStorageUsage?.warn_percent || 75);
+    if (notifyOnWarn && pct >= warnAt && adminStorageAlertToastedForUser !== owner) {
+      adminStorageAlertToastedForUser = owner;
+      showToast(
+        `数据库额度预警：已用 ${pct.toFixed(1)}%（${formatStorageMb(adminStorageUsage.db_bytes)} / ${formatStorageMb(adminStorageUsage.limit_bytes)}）`,
+        { actionLabel: "查看", duration: 5000, onAction: () => openSettingsModal({ openSuperAdmin: true }) }
+      );
+    }
+    return adminStorageUsage;
+  } catch {
+    if (!silentError) showToast("无法获取数据库容量，请确认已在 Supabase 执行最新 schema.sql");
+    return null;
+  } finally {
+    adminStorageLoading = false;
+    renderAdminStorageCard();
+  }
+}
+
+async function refreshAccountEntitlements() {
+  if (!isCloudSignedIn()) {
+    resetAccountEntitlements();
+    syncSettingsVoiceUi();
+    renderAdminStorageCard();
+    return accountEntitlements;
+  }
+  const owner = session.user.id;
+  const accessToken = session.access_token || "";
+
+  const rpcTask = (typeof cloud?.rpc === "function")
+    ? Promise.resolve(cloud.rpc("get_account_entitlements")).catch(() => ({ data: null, error: true }))
+    : Promise.resolve({ data: null, error: true });
+
+  const voiceProbeTask = (SUPABASE_URL && accessToken)
+    ? (async () => {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => { try { ctrl.abort(); } catch {} }, 5000);
+      try {
+        const headers = { Authorization: `Bearer ${accessToken}`, Accept: "application/json" };
+        if (SUPABASE_PUBLISHABLE_KEY) headers.apikey = SUPABASE_PUBLISHABLE_KEY;
+        const res = await fetch(`${SUPABASE_URL.replace(/\/+$/, "")}/functions/v1/transcribe`, {
+          method: "GET",
+          headers,
+          signal: ctrl.signal
+        });
+        if (!res.ok) return null;
+        return await res.json();
+      } catch {
+        return null;
+      } finally {
+        clearTimeout(timer);
+      }
+    })()
+    : Promise.resolve(null);
+
+  const [rpcRes, voiceProbe] = await Promise.all([rpcTask, voiceProbeTask]);
+  if (session?.user?.id !== owner) return accountEntitlements;
+
+  const rpcData = (!rpcRes?.error && rpcRes?.data && typeof rpcRes.data === "object") ? rpcRes.data : null;
+  const isAdmin = Boolean(rpcData?.is_admin);
+  const canUploadMedia = rpcData ? Boolean(rpcData.can_upload_media) : false;
+  const canUsePaidVoice = Boolean(rpcData?.can_use_paid_voice) || Boolean(voiceProbe?.canUsePaidVoice);
+  const freeVoiceConfigured = voiceProbe && typeof voiceProbe.freeConfigured === "boolean"
+    ? voiceProbe.freeConfigured
+    : (voiceProbe?.configured && typeof voiceProbe.configured.siliconflow === "boolean" ? voiceProbe.configured.siliconflow : null);
+
+  accountEntitlements = {
+    loaded: true,
+    isAdmin,
+    canUploadMedia,
+    canUsePaidVoice,
+    freeVoiceConfigured,
+    maxEntryBytes: rpcData?.max_entry_bytes ?? (isAdmin ? null : 524288)
+  };
+
+  syncSettingsVoiceUi();
+  renderAdminStorageCard();
+  if (isAdmin) {
+    void refreshAdminStorageUsage({ notifyOnWarn: true, silentError: true });
+  }
+  return accountEntitlements;
+}
+
 const SETTINGS_VOICE_PRESET_OPTIONS = [
   { value: "aliyun", label: "阿里云百炼 Qwen3-ASR-Flash", shortLabel: "阿里云 Qwen3", badge: "推荐", badgeKind: "rec", desc: "DashScope 兼容接口 · 仅需填写 API Key" },
   { value: "doubao", label: "火山引擎 · 豆包录音文件识别极速版", shortLabel: "豆包极速版", desc: "支持新版单 API Key 或旧版 AppID + Token" },
@@ -12207,6 +12651,8 @@ function syncSettingsVoiceUi() {
   const cloudBox = document.querySelector("#settings-voice-cloud-box");
   const cloudProviderEl = document.querySelector("#settings-voice-cloud-provider");
   const cloudProviderLabel = document.querySelector("#settings-voice-cloud-provider-label");
+  const cloudProviderDesc = document.querySelector("#settings-voice-cloud-provider-desc");
+  const cloudHotwordsHint = document.querySelector("#settings-voice-cloud-hotwords-hint");
   const cloudHotwordsEl = document.querySelector("#settings-voice-cloud-hotwords");
   const directBox = document.querySelector("#settings-voice-direct-box");
   const presetEl = document.querySelector("#settings-voice-preset");
@@ -12217,6 +12663,12 @@ function syncSettingsVoiceUi() {
   const keyEl = document.querySelector("#settings-voice-key");
   const directHotwordsEl = document.querySelector("#settings-voice-direct-hotwords");
   const statusEl = document.querySelector("#settings-voice-status");
+  const signedIn = isCloudSignedIn();
+  const paidAllowed = canUsePaidCloudVoice();
+  const cloudOptions = getSettingsVoiceCloudOptions();
+  const rawProvider = cfg.cloudProvider || "auto";
+  const displayProvider = (signedIn && !paidAllowed && isPaidVoiceCloudProvider(rawProvider)) ? "auto" : rawProvider;
+
   if (modeEl) modeEl.value = cfg.mode;
   document.querySelectorAll("#settings-voice-mode-seg [data-voice-mode-tab]").forEach((btn) => {
     const active = btn.dataset.voiceModeTab === cfg.mode;
@@ -12224,10 +12676,20 @@ function syncSettingsVoiceUi() {
     btn.setAttribute("aria-selected", active ? "true" : "false");
   });
   if (cloudBox) cloudBox.hidden = cfg.mode !== "cloud";
-  if (cloudProviderEl) cloudProviderEl.value = cfg.cloudProvider || "auto";
+  if (cloudProviderEl) cloudProviderEl.value = displayProvider;
   if (cloudProviderLabel) {
-    const found = SETTINGS_VOICE_CLOUD_OPTIONS.find((item) => item.value === (cfg.cloudProvider || "auto"));
-    cloudProviderLabel.textContent = found?.shortLabel || VOICE_CLOUD_PROVIDERS[cfg.cloudProvider]?.label || "自动选择";
+    const found = cloudOptions.find((item) => item.value === displayProvider);
+    cloudProviderLabel.textContent = found?.shortLabel || VOICE_CLOUD_PROVIDERS[displayProvider]?.label || "自动选择";
+  }
+  if (cloudProviderDesc) {
+    cloudProviderDesc.textContent = (signedIn && !paidAllowed)
+      ? "当前账号可使用免费语音模型（付费引擎暂不支持）"
+      : "可在阿里云与豆包之间随时一键切换";
+  }
+  if (cloudHotwordsHint) {
+    cloudHotwordsHint.textContent = (signedIn && !paidAllowed)
+      ? "逗号分隔 · 切换「本机直连」填自有 Key 时亦生效"
+      : "逗号分隔 · 阿里云与豆包均支持纠偏";
   }
   if (cloudHotwordsEl) cloudHotwordsEl.value = cfg.hotwords || "";
   if (directBox) directBox.hidden = cfg.mode !== "direct";
@@ -12248,11 +12710,17 @@ function syncSettingsVoiceUi() {
       statusEl.textContent = cfg.apiUrl && cfg.apiKey
         ? `已配置本机直连（${presetLabel}），长按小记/待办 ＋ 即可说话`
         : "请选择服务预设并填写本机 API Key（仅存本机，不上传云端）";
+    } else if (!signedIn) {
+      statusEl.textContent = "云端模式需先登录账号，或切换为「本机直连」填写自己的 API Key";
+    } else if (!paidAllowed) {
+      if (accountEntitlements.freeVoiceConfigured === false) {
+        statusEl.textContent = "付费 AI 语音为收费服务，当前账号暂不支持；可切换「本机直连」填写自己的 API Key";
+      } else {
+        statusEl.textContent = "当前账号已启用免费云端语音（硅基流动），付费引擎暂不支持；长按小记/待办 ＋ 即可说话";
+      }
     } else {
-      const providerLabel = VOICE_CLOUD_PROVIDERS[cfg.cloudProvider]?.label || "自动选择";
-      statusEl.textContent = (cloud && session)
-        ? `云端已就绪（${providerLabel}），长按小记/待办 ＋ 即可说话`
-        : "云端模式需先登录账号，或切换为「本机直连」填写自己的 API Key";
+      const providerLabel = VOICE_CLOUD_PROVIDERS[displayProvider]?.label || "自动选择";
+      statusEl.textContent = `云端已就绪（${providerLabel}），长按小记/待办 ＋ 即可说话`;
     }
   }
 }
@@ -12271,7 +12739,7 @@ document.querySelector("#settings-preview")?.addEventListener("click", () => {
     }
   });
 });
-function openSettingsModal() {
+function openSettingsModal({ openSuperAdmin = false } = {}) {
   updatePreviewLabel();
   const androidInfo = getAndroidBridgeInfo();
   const versionInfoEl = document.querySelector("#settings-version-info");
@@ -12282,6 +12750,15 @@ function openSettingsModal() {
   document.querySelector("#settings-sync-now").disabled = !(cloud && session);
   document.querySelector("#settings-update-box").hidden = true;
   syncSettingsVoiceUi();
+  renderAdminStorageCard();
+  setSuperAdminSubViewOpen(Boolean(openSuperAdmin), { immediate: true });
+  if (isCloudSignedIn()) {
+    if (!accountEntitlements.loaded) {
+      void refreshAccountEntitlements();
+    } else if (accountEntitlements.isAdmin && !adminStorageUsage) {
+      void refreshAdminStorageUsage({ notifyOnWarn: false, silentError: true });
+    }
+  }
   showModal("settings-modal");
 }
 
@@ -12404,24 +12881,50 @@ document.querySelector("#settings-voice-mode")?.addEventListener("change", (even
   syncSettingsVoiceUi();
   if (mode === "cloud") showToast("已切换为云端语音服务");
 });
+document.querySelector("#settings-open-super-admin")?.addEventListener("click", () => {
+  setSuperAdminSubViewOpen(true);
+});
+document.querySelector("#settings-sa-back")?.addEventListener("click", () => {
+  setSuperAdminSubViewOpen(false);
+});
+document.querySelector("#settings-storage-refresh")?.addEventListener("click", () => {
+  void refreshAdminStorageUsage({ notifyOnWarn: false, silentError: false });
+});
 document.querySelector("#settings-voice-cloud-provider-btn")?.addEventListener("click", () => {
   const cfg = readVoiceAsrConfig();
+  const paidAllowed = canUsePaidCloudVoice();
+  const options = getSettingsVoiceCloudOptions();
+  const currentVal = (isCloudSignedIn() && !paidAllowed && isPaidVoiceCloudProvider(cfg.cloudProvider))
+    ? "auto"
+    : (cfg.cloudProvider || "auto");
   openSelectSheet({
     title: "云端识别引擎",
-    subtitle: "可在阿里云百炼与火山豆包之间随时一键切换",
-    value: cfg.cloudProvider || "auto",
-    options: SETTINGS_VOICE_CLOUD_OPTIONS,
+    subtitle: (isCloudSignedIn() && !paidAllowed)
+      ? "免费语音模型已开放；豆包与阿里云为收费服务，当前账号暂不支持"
+      : "可在阿里云百炼与火山豆包之间随时一键切换",
+    value: currentVal,
+    options,
     onSelect: (cloudProvider) => {
+      if (isCloudSignedIn() && !paidAllowed && isPaidVoiceCloudProvider(cloudProvider)) {
+        showToast("此为收费语音识别服务，当前账号暂不支持");
+        return;
+      }
       const latest = readVoiceAsrConfig();
       saveVoiceAsrConfig({ ...latest, cloudProvider });
       syncSettingsVoiceUi();
-      const label = VOICE_CLOUD_PROVIDERS[cloudProvider]?.label || cloudProvider;
+      const found = options.find((item) => item.value === cloudProvider);
+      const label = found?.label || VOICE_CLOUD_PROVIDERS[cloudProvider]?.label || cloudProvider;
       showToast(`已切换云端语音引擎：${label}`);
     }
   });
 });
 document.querySelector("#settings-voice-cloud-provider")?.addEventListener("change", (event) => {
   const cloudProvider = event.target.value;
+  if (isCloudSignedIn() && !canUsePaidCloudVoice() && isPaidVoiceCloudProvider(cloudProvider)) {
+    syncSettingsVoiceUi();
+    showToast("此为收费语音识别服务，当前账号暂不支持");
+    return;
+  }
   const cfg = readVoiceAsrConfig();
   saveVoiceAsrConfig({ ...cfg, cloudProvider });
   syncSettingsVoiceUi();
@@ -12575,7 +13078,8 @@ setKnowledgeContext({
   copyNoteSourceById,
   jumpToNoteById,
   openSelectSheet,
-  enhanceNativeSelect
+  enhanceNativeSelect,
+  canUploadLocalMedia
 });
 
 const edgeHotzone = document.querySelector("#app-edge-hotzone");
