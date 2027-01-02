@@ -26,6 +26,7 @@
         <div class="side-label">工作空间</div>
         <nav class="primary-nav" aria-label="主导航">
           <button class="nav-item active" data-view="home"><span class="nav-icon">⌂</span>总览</button>
+          <button class="nav-item" data-view="daily"><span class="nav-icon">☀</span>日常</button>
           <button class="nav-item" data-view="knowledge"><span class="nav-icon">▤</span>知识库 <span class="nav-count" data-count="knowledge">0</span></button>
           <button class="nav-item" data-view="notes"><span class="nav-icon">✎</span>小记 <span class="nav-count" data-count="notes">0</span></button>
           <button class="nav-item" data-view="skills"><span class="nav-icon">◈</span>技能点 <span class="nav-count" data-count="skills">0</span></button>
@@ -903,6 +904,18 @@
           <button type="button" class="kb-cmd-esc" data-close="kb-cmd-modal" title="关闭 (Esc)">ESC</button>
         </div>
         <div class="kb-cmd-list" id="kb-cmd-list"></div>
+      </section>
+    </div>
+    <div class="modal-backdrop app-sheet-backdrop daily-sheet-backdrop" id="daily-sheet-modal" hidden>
+      <section class="modal daily-sheet app-sheet is-tall-sheet" role="dialog" aria-modal="true" aria-labelledby="daily-sheet-title">
+        <div class="app-sheet-handle" aria-hidden="true"><span></span></div>
+        <header class="app-sheet-head">
+          <div class="app-sheet-title-wrap">
+            <h2 id="daily-sheet-title">日常详情</h2>
+          </div>
+          <button type="button" class="app-sheet-close" data-close="daily-sheet-modal" aria-label="关闭">×</button>
+        </header>
+        <div class="app-sheet-body daily-sheet-body" id="daily-sheet-body"></div>
       </section>
     </div>
     <div class="modal-backdrop app-select-sheet-backdrop" id="app-select-sheet-modal" hidden>

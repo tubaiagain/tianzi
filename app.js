@@ -57,6 +57,18 @@ import {
   VOICE_ASR_PRESETS,
   VOICE_CLOUD_PROVIDERS
 } from "./voice-capture.js?v=voice-a1a-1";
+import {
+  setDailyContext,
+  renderDailyWorkspace,
+  bindDailyWorkspace,
+  openDailyQuickNoteSheet,
+  openDailyOrderSheet,
+  openDailyAndroidUsageSheet,
+  toggleDailyWeightUnit,
+  toggleDailyKpiDiff,
+  getDailyTopbarMenuState,
+  parseNoteTextToDailySignals
+} from "./daily.js";
 
 const APP_WEB_VERSION = "2027.01.02.1";
 const APP_WEB_UPDATED_AT = "2027-01-02 01:18";
@@ -1624,6 +1636,7 @@ function setView(view) {
   document.body.classList.toggle("note-hide-tag-bar", currentView === "notes" && noteHideTagBar);
   document.body.classList.toggle("note-hide-time", currentView === "notes" && noteHideTime);
   document.body.classList.toggle("todos-view", currentView === "todos");
+  document.body.classList.toggle("daily-view", currentView === "daily");
   updateTodoHeaderChrome();
   document.querySelectorAll(".nav-item").forEach((item) => item.classList.toggle("active", item.dataset.view === currentView));
   document.querySelector("#crumb-current").textContent = names[currentView];
@@ -4636,7 +4649,7 @@ function renderTodayTodoReminder() {
   return `<section class="todo-today-card"><div class="todo-today-heading"><div><span class="module-symbol">${symbols.todos}</span><div><h3>今日待办</h3><small>${tasks.length ? `${tasks.length} 项待完成` : "按截止日期汇总"}</small></div></div><a class="text-link" href="#todos" data-view-link="todos">打开待办 →</a></div>${items}</section>`;
 }
 function renderHome() {
-  const recent = entries.filter((entry) => entry.kind !== "todos" && !(entry.kind === "notes" && entry.data?.trashedAt) && !(entry.kind === "knowledge" && (entry.data?.trashedAt || entry.data?.deletedAt != null || entry.data?.entityType === "kb" || entry.data?.entityType === "kb_group")) && searchable(entry)).sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt)).slice(0, 4);
+  const recent = entries.filter((entry) => entry.kind !== "todos" && entry.kind !== "daily" && !(entry.kind === "notes" && entry.data?.trashedAt) && !(entry.kind === "knowledge" && (entry.data?.trashedAt || entry.data?.deletedAt != null || entry.data?.entityType === "kb" || entry.data?.entityType === "kb_group")) && searchable(entry)).sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt)).slice(0, 4);
   const assets = entries.filter((e) => e.kind === "assets");
   const note = entries.filter((e) => e.kind === "notes" && !e.data?.trashedAt).sort((a, b) => new Date(b.createdAt || b.updatedAt) - new Date(a.createdAt || a.updatedAt))[0];
   return `${pageHeading("你好，欢迎回来。", "这是你的私人空间，把知识、生活与创作慢慢安放在这里。")}
@@ -4654,7 +4667,7 @@ function renderDailyPlaceholder() {
   </section>`;
 }
 function renderCollection(kind) {
-  if (kind === "daily") return `${pageHeading("日常", "记录每一天的节奏与状态。")}${renderDailyPlaceholder()}`;
+  if (kind === "daily") return renderDailyWorkspace();
   if (kind === "todos") return `${pageHeading("待办", "把计划拆成清晰的一步步，按你的节奏完成。")}${renderTodoBoard()}`;
   if (kind === "knowledge") return renderKnowledgeWorkspace();
   const list = filtered(kind);
@@ -4686,6 +4699,7 @@ function render() {
   document.body.classList.toggle("mobile-center-plus-on", Boolean(mobileNavConfig?.showCenterPlus));
   document.body.classList.toggle("note-hide-tag-bar", currentView === "notes" && noteHideTagBar);
   document.body.classList.toggle("note-hide-time", currentView === "notes" && noteHideTime);
+  document.body.classList.toggle("daily-view", currentView === "daily");
   updateTodoHeaderChrome();
   updateMobileBottomNavActive();
   const globalSearchInput = document.querySelector("#global-search");
@@ -4698,6 +4712,7 @@ function render() {
   OverlayStore.pruneDisconnectedPopover();
   bindTodo();
   bindKnowledgeWorkspace();
+  bindDailyWorkspace();
   if (currentView === "notes" || currentView === "todos") {
     requestAnimationFrame(() => voiceCapture?.maybeShowFirstTimeHint());
   }
@@ -8094,7 +8109,7 @@ function entryToRow(entry) {
   return { id: entry.id, user_id: session.user.id, kind: entry.kind, title: safeTitle, content: entry.content, tags: entry.tags, data: entry.data, created_at: entry.createdAt, updated_at: entry.updatedAt };
 }
 // 同一记录的写入和永久删除串行。只有最新一次操作的成功响应可以清除待同步标记。
-function queueRemoteWrite(id, operation) {
+function queueRemoteWrite(id, operation, { silentConstraintError = false } = {}) {
   const owner = session.user.id;
   const previous = remoteWrites.get(id);
   const run = (previous || Promise.resolve()).then(async () => {
@@ -8104,8 +8119,9 @@ function queueRemoteWrite(id, operation) {
       if (error) throw error;
       return session?.user.id === owner;
     } catch (err) {
-      if (session?.user.id === owner) {
-        const rawMsg = String(err?.message || "");
+      const rawMsg = String(err?.message || "");
+      const isKindConstraint = silentConstraintError && /entries_kind_check|check constraint/i.test(rawMsg);
+      if (session?.user.id === owner && !isKindConstraint) {
         const restrictionMatch = rawMsg.match(/TIANZI_(?:MEDIA_UPLOAD_RESTRICTED|ENTRY_TOO_LARGE):\s*(.+)/);
         if (restrictionMatch) {
           setSyncLabel("写入受限", "error");
@@ -8123,7 +8139,7 @@ function queueRemoteWrite(id, operation) {
   remoteWrites.set(id, run);
   return run;
 }
-async function saveRemote(entry) {
+async function saveRemote(entry, options = {}) {
   if (storageFailures.has(PRE_CLOUD_KEY)) return false;
   if (!cloud || !session) {
     if (localStorage.getItem(MODE_KEY) !== "cloud") return true;
@@ -8137,7 +8153,7 @@ async function saveRemote(entry) {
   const seq = entryMutationSeq.get(id);
   const row = JSON.parse(JSON.stringify(entryToRow(entry)));
   setSyncLabel("正在同步…", "busy");
-  const ok = await queueRemoteWrite(id, () => cloud.from("entries").upsert(row, { onConflict: "id" }));
+  const ok = await queueRemoteWrite(id, () => cloud.from("entries").upsert(row, { onConflict: "id" }), options);
   if (!ok) return false;
   if (entryMutationSeq.get(id) === seq && entries.find((item) => item.id === id)?.updatedAt === updatedAt) {
     recordEntryMutation(id);
@@ -10505,6 +10521,7 @@ document.querySelector("#note-to-knowledge-button").addEventListener("click", (e
   void openNoteKbLinkModal(event.currentTarget.dataset.entryId);
 });
 function getMobileQuickAddLabel() {
+  if (currentView === "daily") return "再写一条日常小记";
   if (currentView === "todos") return "新建待办";
   if (currentView === "novels") return "新建作品";
   if (currentView === "knowledge") return getActiveKbId() ? "新建文档" : "新建知识库";
@@ -10513,7 +10530,8 @@ function getMobileQuickAddLabel() {
   return "新建小记";
 }
 function triggerMobileQuickAdd() {
-  if (currentView === "todos") openTodoDialog("task");
+  if (currentView === "daily") openDailyQuickNoteSheet();
+  else if (currentView === "todos") openTodoDialog("task");
   else if (currentView === "novels") void handleNovelAction("new-book");
   else if (currentView === "knowledge") { if (getActiveKbId()) void createKnowledgePage(); else openCreateKnowledgeBaseModal(); }
   else if (["skills", "assets"].includes(currentView)) openEntry(null, currentView);
@@ -10523,9 +10541,20 @@ async function createQuickVoiceNote(rawText) {
   const trimmed = String(rawText || "").trim();
   if (!trimmed) return;
   const html = esc(trimmed).replace(/\n/g, "<br>");
-  const tags = activeNoteTagFilter && noteTags.includes(activeNoteTagFilter)
+  let tags = activeNoteTagFilter && noteTags.includes(activeNoteTagFilter)
     ? [activeNoteTagFilter]
     : [DEFAULT_NOTE_TAG];
+  let dailySummary = "";
+  if (currentView === "daily") {
+    const sigs = parseNoteTextToDailySignals(trimmed, []);
+    const tagMap = { weight: "体重", sleep: "睡眠", steps: "步数", water: "喝水", study: "专注", screen: "娱乐", coffee: "咖啡" };
+    const inferred = [...new Set(sigs.map((s) => (s.type === "coffee" && s.drinkType === "milktea" ? "奶茶" : tagMap[s.type])).filter(Boolean))];
+    if (inferred.length) {
+      tags = inferred;
+      ensureNoteTagsRegistered(inferred);
+      dailySummary = sigs.map((s) => s.label).join(" · ");
+    }
+  }
   const saved = await saveNoteRecord(html, tags, "", { silent: true, immediatePersist: true });
   if (!saved) {
     openEntry(null, "notes", { initialText: trimmed });
@@ -10539,7 +10568,7 @@ async function createQuickVoiceNote(rawText) {
       }
     });
   }
-  showToast("已一键发送到小记", {
+  showToast(dailySummary ? `已同步至日常 · ${dailySummary}` : "已一键发送到小记", {
     actionLabel: "编辑",
     duration: 3600,
     onAction: () => {
@@ -11675,6 +11704,39 @@ function closeMobileTopbarMenu() {
 function renderMobileTopbarMenu() {
   const menu = document.querySelector("#mobile-topbar-menu");
   if (!menu) return;
+  if (currentView === "daily") {
+    const dailyMenu = getDailyTopbarMenuState();
+    const orderSvg = `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h10"/><path d="m17 15 2 2 2-2"/></svg>`;
+    const phoneSvg = `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6.5" y="3" width="11" height="18" rx="2.5"/><path d="M10.5 17.5h3"/></svg>`;
+    const scaleSvg = `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="3.5"/><path d="M8.5 12h7"/></svg>`;
+    const plusSvg = `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>`;
+    menu.classList.add("is-todo-menu");
+    menu.innerHTML = `<button type="button" class="todo-topbar-menu-item" data-daily-top-action="order"><span class="todo-topbar-menu-icon">${orderSvg}</span><span>模块展示顺序</span></button>
+      <button type="button" class="todo-topbar-menu-item" data-daily-top-action="android"><span class="todo-topbar-menu-icon">${phoneSvg}</span><span>安卓应用使用时间</span></button>
+      <button type="button" class="todo-topbar-menu-item" data-daily-top-action="unit"><span class="todo-topbar-menu-icon">${scaleSvg}</span><span>体重单位：${dailyMenu.weightUnit === "jin" ? "斤" : "千克 (kg)"}</span></button>
+      <button type="button" class="todo-topbar-menu-item" data-daily-top-action="write"><span class="todo-topbar-menu-icon">${plusSvg}</span><span>再写一条小记</span></button>
+      <div class="todo-topbar-menu-divider" role="separator"></div>
+      <div class="todo-topbar-menu-section-label">展示偏好</div>
+      <label class="todo-topbar-menu-switch-row" for="daily-kpi-diff-toggle"><span>顶部四格昨日对比</span><input type="checkbox" class="todo-menu-switch-input" id="daily-kpi-diff-toggle"${dailyMenu.kpiDiff ? " checked" : ""} /><span class="todo-menu-switch-track" aria-hidden="true"><span class="todo-menu-switch-thumb"></span></span></label>`;
+    menu.querySelectorAll("[data-daily-top-action]").forEach((btn) => {
+      btn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        closeMobileTopbarMenu();
+        const act = btn.dataset.dailyTopAction;
+        if (act === "order") openDailyOrderSheet();
+        else if (act === "android") openDailyAndroidUsageSheet();
+        else if (act === "unit") toggleDailyWeightUnit();
+        else if (act === "write") openDailyQuickNoteSheet();
+      });
+    });
+    menu.querySelectorAll(".todo-topbar-menu-switch-row").forEach((row) => {
+      row.addEventListener("click", (event) => event.stopPropagation());
+    });
+    menu.querySelector("#daily-kpi-diff-toggle")?.addEventListener("change", (event) => {
+      toggleDailyKpiDiff(Boolean(event.currentTarget.checked));
+    });
+    return;
+  }
   if (currentView === "todos") {
     const tagCount = todoAllTags().length;
     const trashCount = trashedTodos().length;
@@ -13893,6 +13955,66 @@ document.querySelector("#settings-clear-cache").addEventListener("click", async 
   pendingStoredTodoTagFilterId = "";
   render();
   showToast("本地缓存已清理");
+});
+
+function ensureNoteTagsRegistered(tags = []) {
+  const incoming = (tags || []).map((t) => String(t || "").trim()).filter(Boolean);
+  if (!incoming.length) return;
+  const missing = incoming.filter((t) => !noteTags.includes(t));
+  if (!missing.length) return;
+  noteTags = normalizeNoteTags([...noteTags, ...missing]);
+  persistNoteTagsLocal();
+  void saveNoteTagsRemote();
+}
+
+async function saveDailyNote(rawText, tags = [], targetYmd = "", timeStr = "") {
+  const trimmed = String(rawText || "").trim();
+  if (!trimmed) return null;
+  const finalTags = (tags || []).length ? [...new Set(tags.map((t) => String(t || "").trim()).filter(Boolean))] : [DEFAULT_NOTE_TAG];
+  ensureNoteTagsRegistered(finalTags);
+  const cleanHtml = sanitizeNoteHtml(esc(trimmed).replace(/\n/g, "<br>"));
+  const now = new Date();
+  let createdIso = now.toISOString();
+  if (targetYmd) {
+    const todayYmd = dateKey(now);
+    if (targetYmd !== todayYmd || timeStr) {
+      const [y, m, d] = targetYmd.split("-").map(Number);
+      const [hh, mm] = (timeStr || `${now.getHours()}:${now.getMinutes()}`).split(":").map(Number);
+      const dt = new Date(y, (m || 1) - 1, d || 1, Number.isFinite(hh) ? hh : 12, Number.isFinite(mm) ? mm : 0, 0, 0);
+      if (!Number.isNaN(dt.getTime())) createdIso = dt.toISOString();
+    }
+  }
+  const updatedIso = now.toISOString();
+  const entry = {
+    id: crypto.randomUUID(),
+    kind: "notes",
+    title: makeNoteTitle(cleanHtml, createdIso),
+    content: cleanHtml,
+    tags: finalTags,
+    data: { richText: true, history: buildNoteHistory(null, cleanHtml, finalTags, updatedIso, "create") },
+    createdAt: createdIso,
+    updatedAt: updatedIso
+  };
+  entries.unshift(entry);
+  persistLocal();
+  void saveRemote(entry);
+  return entry;
+}
+
+setDailyContext({
+  getEntries: () => entries,
+  setEntries: (next) => { entries = next; },
+  persistLocal,
+  saveRemote,
+  render,
+  showToast,
+  showModal,
+  closeModal,
+  jumpToNoteById,
+  saveDailyNote,
+  notePlainText,
+  dateKey,
+  esc
 });
 
 setKnowledgeContext({
