@@ -69,6 +69,16 @@ import {
   getDailyTopbarMenuState,
   parseNoteTextToDailySignals
 } from "./daily.js?v=sync-20270102-2";
+import {
+  AI_CLOUD_PROVIDERS,
+  AI_DIRECT_PRESETS,
+  isPaidAiCloudProvider,
+  readAiOrganizeConfig,
+  getAiPresetProfile,
+  saveAiOrganizeConfig,
+  buildLocalIsoFromYmdHm,
+  organizeWithAI
+} from "./ai-organize.js";
 
 const APP_WEB_VERSION = "2027.01.02.2";
 const APP_WEB_UPDATED_AT = "2027-01-02 19:15";
@@ -684,6 +694,7 @@ function noteToolbarMarkup(id = "") {
     <button type="button" data-note-format="italic" title="斜体 (Ctrl/Cmd+I)" aria-label="斜体"><i>I</i></button>
     <button type="button" data-note-format="todo" title="待办清单 (Ctrl/Cmd+Shift+L)" aria-label="待办"><svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.6" y="2.6" width="12.8" height="12.8" rx="3"/><path d="M5.9 9.2l2.2 2.2 4.1-4.3"/></svg></button>
     <button type="button" data-note-format="strikeThrough" title="中间划线 (Ctrl/Cmd+Shift+X)" aria-label="中间划线"><s>S</s></button>
+    ${id === "inline-note-toolbar" ? `<button type="button" class="ai-organize-btn is-inline-desktop" id="inline-note-ai-btn" title="AI 整理正文与标签" aria-label="AI 整理">${AI_SPARK_SVG}<span class="ai-organize-btn-label">AI 整理</span></button>` : ""}
   </div>`;
 }
 function normalizeEmptyRichEditor(editor) {
@@ -2152,6 +2163,10 @@ const TODO_CALENDAR_SVG = `<svg viewBox="0 0 24 24" width="19" height="19" fill=
 const TODO_CALENDAR_MINI_SVG = `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15.5" rx="3"/><path d="M16 3v4M8 3v4M3.5 10h17"/></svg>`;
 const TODO_SUBTASK_ICON_SVG = `<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="m8.5 12 2.4 2.4 4.8-5"/></svg>`;
 const TODO_TAG_ICON_SVG = `<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2.5 12.5V3h9.5l8.59 8.59a2 2 0 0 1 0 2.82z"/><circle cx="7.5" cy="7.5" r="1.2" fill="currentColor" stroke="none"/></svg>`;
+const TODO_GROUP_ICON_SVG = `<svg viewBox="0 0 24 24" width="18.5" height="18.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 7.5A2.5 2.5 0 0 1 6 5h3.6l2 2.4H18a2.5 2.5 0 0 1 2.5 2.5v7.1A2.5 2.5 0 0 1 18 19.5H6a2.5 2.5 0 0 1-2.5-2.5v-9.5z"/></svg>`;
+const TODO_GROUP_MINI_SVG = `<svg viewBox="0 0 24 24" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 7.5A2.5 2.5 0 0 1 6 5h3.6l2 2.4H18a2.5 2.5 0 0 1 2.5 2.5v7.1A2.5 2.5 0 0 1 18 19.5H6a2.5 2.5 0 0 1-2.5-2.5v-9.5z"/></svg>`;
+const AI_SPARK_SVG = `<svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/></svg>`;
+const AI_UNDO_SVG = `<svg viewBox="0 0 24 24" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>`;
 const TODO_FLAG_ICON_SVG = `<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 21V4"/><path d="M5 4h11l-2.2 4.5L16 13H5"/></svg>`;
 const TODO_FLAG_MINI_SVG = `<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 21V4"/><path d="M5 4h11l-2.2 4.5L16 13H5"/></svg>`;
 const TODO_SUBMIT_UP_SVG = `<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>`;
@@ -2630,9 +2645,16 @@ function parseTodoQuickText(raw) {
   let dueStart = ""; if (offset !== null || hour !== null) { const date = new Date(); date.setSeconds(0, 0); date.setDate(date.getDate() + (offset ?? 0)); date.setHours(hour ?? 9, minute, 0, 0); dueStart = date.toISOString(); }
   return { title: title.replace(/[，,。\s]+$/g, "").replace(/^[，,。\s]+/g, "").trim() || String(raw).trim(), dueStart };
 }
-function formatTodoSheetDueChip(iso) {
+function formatTodoSheetDueChip(iso, allDay = false) {
   if (!iso) return "";
-  return todoRelativeTimeLabel(iso, { completed: false, withTimeIfNonMidnight: true }) || todoDateLabel(iso);
+  const dt = todoDate(iso);
+  if (!dt) return "";
+  const isMidnight = dt.getHours() === 0 && dt.getMinutes() === 0;
+  const base = todoRelativeTimeLabel(iso, { completed: false, withTimeIfNonMidnight: !allDay }) || todoDateLabel(iso);
+  if ((allDay || isMidnight) && base && !base.includes("全天") && !/\d{2}:\d{2}/.test(base)) {
+    return `${base} · 全天`;
+  }
+  return base;
 }
 function findOrCreateGlobalTodoTag(rawTitle) {
   const title = String(rawTitle || "").trim().slice(0, 40);
@@ -2655,46 +2677,50 @@ function findOrCreateGlobalTodoTag(rawTitle) {
 }
 function syncTodoTagChipsDom(container) {
   if (!container || !todoDialogDraft) return;
-  const dueChip = container.querySelector("[data-todo-draft-due-chip]");
-  const dueText = container.querySelector("[data-todo-draft-due-text]");
-  if (dueChip && dueText) {
-    const label = formatTodoSheetDueChip(todoDialogDraft.dueStart);
-    dueText.textContent = label;
-    dueChip.hidden = !label;
-  }
-  const prioChip = container.querySelector("[data-todo-draft-prio-chip]");
-  const prioText = container.querySelector("[data-todo-draft-prio-text]");
-  if (prioChip && prioText) {
-    const p = Number(todoDialogDraft.priority || 0);
-    const meta = TODO_PRIORITY_META[p] || TODO_PRIORITY_META[0];
-    prioChip.hidden = p === 0;
-    prioChip.dataset.priority = String(p);
-    prioText.textContent = meta.label;
+  const chipsWrap = container.querySelector("#todo-sheet-chips");
+  const isDesktopChips = Boolean(chipsWrap?.classList.contains("is-desktop"));
+  if (chipsWrap && !isDesktopChips) {
+    chipsWrap.innerHTML = renderTodoSheetTagChipsHtml();
+    chipsWrap.hidden = !chipsWrap.innerHTML.trim();
+  } else {
+    const desktopTimeLabel = container.querySelector("[data-todo-desktop-time-label]");
+    if (desktopTimeLabel) {
+      desktopTimeLabel.textContent = formatTodoSheetDueChip(todoDialogDraft.dueStart, todoDialogDraft.allDay) || "选择日期与时间";
+    }
+    container.querySelectorAll("[data-todo-draft-tag]").forEach((btn) => {
+      const id = btn.dataset.todoDraftTag || "";
+      const selected = todoDialogDraft.tagIds.includes(id);
+      btn.classList.toggle("selected", selected);
+      btn.setAttribute("aria-pressed", String(selected));
+    });
   }
   const dateToolBtn = container.querySelector("[data-todo-tool='date']");
   if (dateToolBtn) dateToolBtn.classList.toggle("is-active", Boolean(todoDialogDraft.dueStart));
   const prioToolBtn = container.querySelector("[data-todo-tool='priority']");
   if (prioToolBtn) prioToolBtn.classList.toggle("is-active", Number(todoDialogDraft.priority || 0) > 0);
+  const groupToolBtn = container.querySelector("[data-todo-tool='group']");
+  if (groupToolBtn) groupToolBtn.classList.toggle("is-active", todoDialogDraft.tagIds.length > 0);
   const tagToolBtn = container.querySelector("[data-todo-tool='tag']");
   if (tagToolBtn) tagToolBtn.classList.toggle("is-active", todoDialogDraft.tagIds.length > 0);
-  container.querySelectorAll("[data-todo-draft-tag]").forEach((btn) => {
-    const id = btn.dataset.todoDraftTag || "";
-    const selected = todoDialogDraft.tagIds.includes(id);
-    btn.classList.toggle("selected", selected);
-    btn.setAttribute("aria-pressed", String(selected));
-  });
 }
 function renderTodoSheetTagChipsHtml() {
   if (!todoDialogDraft) return "";
-  const dueLabel = formatTodoSheetDueChip(todoDialogDraft.dueStart);
+  const dueLabel = formatTodoSheetDueChip(todoDialogDraft.dueStart, todoDialogDraft.allDay);
   const prio = Number(todoDialogDraft.priority || 0);
   const prioMeta = TODO_PRIORITY_META[prio] || TODO_PRIORITY_META[0];
-  const tags = todoAllTags();
-  const selectedSet = new Set(todoDialogDraft.tagIds);
-  const dueChipHtml = `<span class="todo-sheet-meta-chip is-due" data-todo-draft-due-chip${dueLabel ? "" : " hidden"}><button type="button" class="todo-sheet-meta-chip-main" data-todo-tool="date-chip">${TODO_CALENDAR_MINI_SVG}<span data-todo-draft-due-text>${esc(dueLabel)}</span></button><button type="button" class="todo-sheet-meta-chip-clear" data-todo-draft-due-clear aria-label="清除日期">×</button></span>`;
-  const prioChipHtml = `<span class="todo-sheet-meta-chip is-priority" data-todo-draft-prio-chip data-priority="${prio}"${prio > 0 ? "" : " hidden"}><button type="button" class="todo-sheet-meta-chip-main" data-todo-tool="priority-chip">${TODO_FLAG_MINI_SVG}<span data-todo-draft-prio-text>${esc(prioMeta.label)}</span></button><button type="button" class="todo-sheet-meta-chip-clear" data-todo-draft-prio-clear aria-label="清除优先级">×</button></span>`;
-  const tagChipsHtml = tags.map((tag) => `<button type="button" class="todo-sheet-tag-pill${selectedSet.has(tag.id) ? " selected" : ""}" data-todo-draft-tag="${esc(tag.id)}" aria-pressed="${selectedSet.has(tag.id)}"># ${esc(tag.title)}</button>`).join("");
-  return `${dueChipHtml}${prioChipHtml}${tagChipsHtml}<input type="text" class="todo-sheet-tag-add-input" data-todo-draft-tag-input maxlength="40" placeholder="＋ 添加标签" aria-label="输入并添加标签" />`;
+  const selectedTags = todoDialogDraft.tagIds
+    .map((id) => todoTagById(id))
+    .filter(Boolean);
+  const dueChipHtml = dueLabel
+    ? `<span class="todo-sheet-meta-chip is-due" data-todo-draft-due-chip><button type="button" class="todo-sheet-meta-chip-main" data-todo-tool="date-chip">${TODO_CALENDAR_MINI_SVG}<span data-todo-draft-due-text>${esc(dueLabel)}</span></button><button type="button" class="todo-sheet-meta-chip-clear" data-todo-draft-due-clear aria-label="清除日期">×</button></span>`
+    : "";
+  const prioChipHtml = prio > 0
+    ? `<span class="todo-sheet-meta-chip is-priority" data-todo-draft-prio-chip data-priority="${prio}"><button type="button" class="todo-sheet-meta-chip-main" data-todo-tool="priority-chip">${TODO_FLAG_MINI_SVG}<span data-todo-draft-prio-text>${esc(prioMeta.short || prioMeta.label)}</span></button><button type="button" class="todo-sheet-meta-chip-clear" data-todo-draft-prio-clear aria-label="清除优先级">×</button></span>`
+    : "";
+  const groupChipsHtml = selectedTags.map((tag) =>
+    `<span class="todo-sheet-meta-chip is-group" data-todo-draft-group-chip="${esc(tag.id)}"><button type="button" class="todo-sheet-meta-chip-main" data-todo-tool="group-chip">${TODO_GROUP_MINI_SVG}<span>${esc(tag.title)}</span></button><button type="button" class="todo-sheet-meta-chip-clear" data-todo-draft-group-clear="${esc(tag.id)}" aria-label="移出分组">×</button></span>`
+  ).join("");
+  return `${dueChipHtml}${prioChipHtml}${groupChipsHtml}`;
 }
 function renderTodoSheetSubtasksMetaHtml() {
   if (!todoDialogDraft) return "";
@@ -2745,10 +2771,19 @@ function renderTodoSheetFields(fields) {
   const prio = Number(todoDialogDraft.priority || 0);
   const metaHtml = renderTodoSheetSubtasksMetaHtml();
   const sourceBarHtml = renderTodoSourceBarHtml(todoDialogDraft.fromNoteId);
+  const chipsHtml = renderTodoSheetTagChipsHtml();
+  const hasUndo = Boolean(todoDialogDraft.aiUndoSnapshot);
+  const undoLabel = todoDialogDraft.aiUndoLabel || "✦ AI 已整理";
   fields.innerHTML = `<div class="todo-sheet-body">
+    <div class="ai-inline-bar" id="todo-ai-undo-bar"${hasUndo ? "" : " hidden"}>
+      <span class="ai-inline-bar-status" id="todo-ai-undo-status">${esc(undoLabel)}</span>
+      <div class="ai-inline-bar-actions">
+        <button type="button" class="ai-ghost-link" data-todo-tool="ai-undo">${AI_UNDO_SVG}<span>撤销</span></button>
+      </div>
+    </div>
     ${sourceBarHtml}
     <input type="text" name="title" class="todo-sheet-title-input" maxlength="120" value="${esc(todoDialogDraft.title)}" placeholder="要完成什么？" autocomplete="off" enterkeyhint="done" />
-    <textarea name="content" class="todo-sheet-note-input" rows="1" maxlength="4000" placeholder="补充说明（可选）">${esc(todoDialogDraft.content)}</textarea>
+    <textarea name="content" class="todo-sheet-note-input" rows="1" maxlength="4000" placeholder="简介 / 补充说明（可选）">${esc(todoDialogDraft.content)}</textarea>
     <div class="todo-sheet-subtasks" id="todo-sheet-subtasks">
       <div class="todo-sheet-subtasks-meta" id="todo-sheet-subtasks-meta"${metaHtml ? "" : " hidden"}>${metaHtml}</div>
       <div class="todo-sheet-subtasks-list" id="todo-sheet-subtasks-list">${renderTodoSheetSubtasksHtml()}</div>
@@ -2757,22 +2792,22 @@ function renderTodoSheetFields(fields) {
         <input type="text" class="todo-sheet-subtask-add-input" data-todo-draft-subtask-new maxlength="160" placeholder="＋ 添加子任务" autocomplete="off" enterkeyhint="next" aria-label="添加子任务" />
       </div>
     </div>
-    <div class="todo-sheet-chips" id="todo-sheet-chips">${renderTodoSheetTagChipsHtml()}</div>
+    <div class="todo-sheet-chips" id="todo-sheet-chips"${chipsHtml ? "" : " hidden"}>${chipsHtml}</div>
     <div class="todo-sheet-toolbar">
       <div class="todo-sheet-tools">
-        <button type="button" class="todo-sheet-tool-btn${todoDialogDraft.dueStart ? " is-active" : ""}" data-todo-tool="date" aria-label="设置日期时间" title="日期时间">${TODO_CALENDAR_SVG}</button>
-        <button type="button" class="todo-sheet-tool-btn" data-todo-tool="subtask" aria-label="添加子任务" title="子任务">${TODO_SUBTASK_ICON_SVG}</button>
-        <button type="button" class="todo-sheet-tool-btn${todoDialogDraft.tagIds.length ? " is-active" : ""}" data-todo-tool="tag" aria-label="添加标签" title="标签">${TODO_TAG_ICON_SVG}</button>
+        <button type="button" class="todo-sheet-tool-btn${todoDialogDraft.dueStart ? " is-active" : ""}" data-todo-tool="date" aria-label="设置日期时间" title="时间">${TODO_CALENDAR_SVG}</button>
+        <button type="button" class="todo-sheet-tool-btn${todoDialogDraft.tagIds.length ? " is-active" : ""}" data-todo-tool="group" aria-label="选择分组" title="分组">${TODO_GROUP_ICON_SVG}</button>
         <button type="button" class="todo-sheet-tool-btn${prio > 0 ? " is-active" : ""}" data-todo-tool="priority" aria-label="设置优先级" title="优先级">${TODO_FLAG_ICON_SVG}</button>
         ${!isNew ? `<button type="button" class="todo-sheet-tool-btn is-danger" data-todo-tool="trash" aria-label="移入回收箱" title="移入回收箱">${TODO_TRASH_ICON_SVG}</button>` : ""}
       </div>
-      <button type="submit" class="todo-sheet-submit-btn" aria-label="${isNew ? "创建待办" : "保存修改"}" title="${isNew ? "创建待办" : "保存修改"}">${isNew ? TODO_SUBMIT_UP_SVG : TODO_SUBMIT_CHECK_SVG}</button>
+      <div class="todo-sheet-toolbar-right">
+        <button type="button" class="ai-organize-btn${todoDialogDraft.aiBusy ? " is-busy" : ""}" data-todo-tool="ai" aria-label="AI 整理待办" title="AI 自动梳理标题、时间与子任务">${AI_SPARK_SVG}<span class="ai-organize-btn-label">${todoDialogDraft.aiBusy ? "整理中…" : "AI 整理"}</span></button>
+        <button type="submit" class="todo-sheet-submit-btn" aria-label="${isNew ? "创建待办" : "保存修改"}" title="${isNew ? "创建待办" : "保存修改"}">${isNew ? TODO_SUBMIT_UP_SVG : TODO_SUBMIT_CHECK_SVG}</button>
+      </div>
     </div>
   </div>`;
   const noteArea = fields.querySelector(".todo-sheet-note-input");
   if (noteArea) autoGrowTodoTextarea(noteArea);
-  const tagInput = fields.querySelector("[data-todo-draft-tag-input]");
-  if (tagInput) syncNoteTagInputWidth(tagInput);
 }
 function autoGrowTodoTextarea(el) {
   if (!el) return;
@@ -2784,17 +2819,23 @@ function renderTodoDesktopFields(fields) {
   const tags = todoAllTags();
   const selectedSet = new Set(todoDialogDraft.tagIds);
   const sourceBarHtml = renderTodoSourceBarHtml(todoDialogDraft.fromNoteId);
-  fields.innerHTML = `${sourceBarHtml}<label class="field"><span>任务名称</span><input name="title" required maxlength="120" value="${esc(todoDialogDraft.title)}" placeholder="要完成什么？" /></label>
-    <label class="field"><span>补充说明</span><textarea name="content" rows="3" maxlength="4000" placeholder="补充说明（可选）">${esc(todoDialogDraft.content)}</textarea></label>
+  const hasUndo = Boolean(todoDialogDraft.aiUndoSnapshot);
+  const undoLabel = todoDialogDraft.aiUndoLabel || "✦ AI 已整理";
+  fields.innerHTML = `<div class="ai-inline-bar" id="todo-ai-undo-bar"${hasUndo ? "" : " hidden"}>
+      <span class="ai-inline-bar-status" id="todo-ai-undo-status">${esc(undoLabel)}</span>
+      <div class="ai-inline-bar-actions"><button type="button" class="ai-ghost-link" data-todo-tool="ai-undo">${AI_UNDO_SVG}<span>撤销</span></button></div>
+    </div>
+    ${sourceBarHtml}<div class="todo-desktop-title-row"><label class="field" style="flex:1;min-width:0;"><span>任务名称</span><input name="title" required maxlength="120" value="${esc(todoDialogDraft.title)}" placeholder="要完成什么？" /></label><button type="button" class="ai-organize-btn${todoDialogDraft.aiBusy ? " is-busy" : ""}" data-todo-tool="ai">${AI_SPARK_SVG}<span class="ai-organize-btn-label">${todoDialogDraft.aiBusy ? "整理中…" : "AI 整理"}</span></button></div>
+    <label class="field"><span>简介 / 补充说明</span><textarea name="content" rows="3" maxlength="4000" placeholder="简介 / 补充说明（可选）">${esc(todoDialogDraft.content)}</textarea></label>
     <div class="todo-form-inline">
       <label class="field"><span>状态</span><select name="status"><option value="pending"${todoDialogDraft.status !== "completed" && todoDialogDraft.status !== "in_progress" ? " selected" : ""}>待处理</option><option value="in_progress"${todoDialogDraft.status === "in_progress" ? " selected" : ""}>进行中</option><option value="completed"${todoDialogDraft.status === "completed" ? " selected" : ""}>已完成</option></select></label>
-      <label class="field"><span>优先级</span><select name="priority"><option value="0"${todoDialogDraft.priority === 0 ? " selected" : ""}>无优先级</option><option value="1"${todoDialogDraft.priority === 1 ? " selected" : ""}>低优先级</option><option value="2"${todoDialogDraft.priority === 2 ? " selected" : ""}>中优先级</option><option value="3"${todoDialogDraft.priority === 3 ? " selected" : ""}>高优先级</option></select></label>
+      <label class="field"><span>优先级</span><select name="priority"><option value="0"${todoDialogDraft.priority === 0 ? " selected" : ""}>无</option><option value="1"${todoDialogDraft.priority === 1 ? " selected" : ""}>低</option><option value="2"${todoDialogDraft.priority === 2 ? " selected" : ""}>中</option><option value="3"${todoDialogDraft.priority === 3 ? " selected" : ""}>高</option></select></label>
     </div>
     <div class="todo-form-inline">
-      <label class="field"><span>截止日期 / 时间</span><input name="dueStart" type="datetime-local" value="${esc(localDateTimeValue(todoDialogDraft.dueStart))}" /></label>
+      <label class="field"><span>截止日期 / 时间</span><button type="button" class="todo-desktop-time-btn" data-todo-tool="date">${TODO_CALENDAR_MINI_SVG}<span data-todo-desktop-time-label>${esc(formatTodoSheetDueChip(todoDialogDraft.dueStart, todoDialogDraft.allDay) || "选择日期与时间")}</span></button></label>
       <label class="field"><span>提醒时间</span><input name="remindAt" type="datetime-local" value="${esc(localDateTimeValue(todoDialogDraft.remindAt))}" /></label>
     </div>
-    <div class="field"><span>标签 <small>可多选</small></span><div class="todo-sheet-chips is-desktop" id="todo-sheet-chips">${tags.map((tag) => `<button type="button" class="todo-sheet-tag-pill${selectedSet.has(tag.id) ? " selected" : ""}" data-todo-draft-tag="${esc(tag.id)}" aria-pressed="${selectedSet.has(tag.id)}"># ${esc(tag.title)}</button>`).join("")}<input type="text" class="todo-sheet-tag-add-input" data-todo-draft-tag-input maxlength="40" placeholder="＋ 添加标签" aria-label="输入并添加标签" /></div></div>
+    <div class="field"><span>分组 <small>可选择或新建</small></span><div class="todo-sheet-chips is-desktop" id="todo-sheet-chips">${tags.map((tag) => `<button type="button" class="todo-sheet-tag-pill${selectedSet.has(tag.id) ? " selected" : ""}" data-todo-draft-tag="${esc(tag.id)}" aria-pressed="${selectedSet.has(tag.id)}">${esc(tag.title)}</button>`).join("")}<input type="text" class="todo-sheet-tag-add-input" data-todo-draft-tag-input maxlength="40" placeholder="＋ 新建分组" aria-label="输入并添加分组" /></div></div>
     <div class="field"><span>子任务</span><div class="todo-sheet-subtasks is-desktop" id="todo-sheet-subtasks"><div class="todo-sheet-subtasks-meta" id="todo-sheet-subtasks-meta"${renderTodoSheetSubtasksMetaHtml() ? "" : " hidden"}>${renderTodoSheetSubtasksMetaHtml()}</div><div class="todo-sheet-subtasks-list" id="todo-sheet-subtasks-list">${renderTodoSheetSubtasksHtml()}</div><div class="todo-sheet-subtask-add-row"><span class="todo-sheet-subtask-check is-ghost" aria-hidden="true"></span><input type="text" class="todo-sheet-subtask-add-input" data-todo-draft-subtask-new maxlength="160" placeholder="＋ 添加子任务（回车连续新增）" autocomplete="off" /></div></div></div>`;
   const tagInput = fields.querySelector("[data-todo-draft-tag-input]");
   if (tagInput) syncNoteTagInputWidth(tagInput);
@@ -2837,6 +2878,7 @@ function openTodoDialog(action = "task", id = "", options = {}) {
     title: record?.title || voiceTitle || "",
     content: record?.content || voiceNote || "",
     dueStart: record?.data?.dueStart || voiceDate?.iso || "",
+    allDay: Boolean(record?.data?.allDay),
     dueEnd: record?.data?.dueEnd || "",
     remindAt: record?.data?.remindAt || "",
     priority: [0, 1, 2, 3].includes(Number(record?.data?.priority)) ? Number(record.data.priority) : 0,
@@ -2845,7 +2887,10 @@ function openTodoDialog(action = "task", id = "", options = {}) {
     hideCompletedSubtasks: initialSubtasks.filter((item) => item.completed).length >= TODO_HIDE_COMPLETED_SUBTASKS_THRESHOLD,
     forceShowCompletedSubtasks: false,
     status: record?.data?.status || "pending",
-    fromNoteId: record?.data?.fromNoteId || ""
+    fromNoteId: record?.data?.fromNoteId || "",
+    aiBusy: false,
+    aiUndoSnapshot: null,
+    aiUndoLabel: ""
   };
 
   const titleEl = document.querySelector("#todo-modal-title");
@@ -3485,69 +3530,399 @@ function openTodoCardMenu(taskId, anchorEl) {
 function openTodoSheetDatePopover(anchorEl, fieldsContainer) {
   if (!anchorEl || !todoDialogDraft) return;
   OverlayStore.togglePopover("todo-sheet-date-popover", () => {
+    const isMobileSheet = window.matchMedia("(max-width: 760px)").matches;
     const pop = document.createElement("div");
-    pop.className = "todo-sheet-popover todo-popover-anim";
-    const mkPreset = (daysOffset, hour, minute = 0) => {
-      const d = new Date();
-      d.setSeconds(0, 0);
-      d.setDate(d.getDate() + daysOffset);
-      d.setHours(hour, minute, 0, 0);
-      return d.toISOString();
+    pop.className = `todo-time-sheet${isMobileSheet ? " is-bottom-sheet" : " is-floating-card todo-popover-anim"}`;
+
+    const existing = todoDate(todoDialogDraft.dueStart);
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const initDate = existing ? new Date(existing.getFullYear(), existing.getMonth(), existing.getDate()) : new Date(today);
+    const initAllDay = existing
+      ? (Boolean(todoDialogDraft.allDay) || (existing.getHours() === 0 && existing.getMinutes() === 0))
+      : true;
+    const initHm = existing && !initAllDay
+      ? `${String(existing.getHours()).padStart(2, "0")}:${String(existing.getMinutes()).padStart(2, "0")}`
+      : "全天";
+
+    const pickerState = {
+      viewYear: initDate.getFullYear(),
+      viewMonth: initDate.getMonth(),
+      selectedYmd: dateKey(initDate),
+      selectedTime: initHm,
+      customHour: existing && !initAllDay ? existing.getHours() : 15,
+      customMinute: existing && !initAllDay ? existing.getMinutes() : 0,
+      showCustomTime: initHm !== "全天" && !["09:00", "12:00", "14:00", "15:00", "18:00", "20:00", "21:00"].includes(initHm)
     };
-    const nextMondayOffset = ((8 - new Date().getDay()) % 7) || 7;
-    const curLocal = localDateTimeValue(todoDialogDraft.dueStart);
-    pop.innerHTML = `<div class="todo-sheet-pop-list">
-      <button type="button" class="todo-dropdown-item" data-date-preset="${mkPreset(0, 18, 0)}"><span class="todo-dropdown-item-label">今天 18:00</span></button>
-      <button type="button" class="todo-dropdown-item" data-date-preset="${mkPreset(1, 9, 0)}"><span class="todo-dropdown-item-label">明天 09:00</span></button>
-      <button type="button" class="todo-dropdown-item" data-date-preset="${mkPreset(nextMondayOffset, 9, 0)}"><span class="todo-dropdown-item-label">下周一 09:00</span></button>
-      <label class="todo-sheet-pop-custom"><span>自定义时间</span><input type="datetime-local" data-date-custom value="${esc(curLocal)}" /></label>
-      ${todoDialogDraft.dueStart ? `<button type="button" class="todo-dropdown-item danger" data-date-preset=""><span class="todo-dropdown-item-label">清除日期</span></button>` : ""}
-    </div>`;
-    pop.querySelectorAll("[data-date-preset]").forEach((btn) => {
-      btn.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        todoDialogDraft.dueStart = btn.dataset.datePreset || "";
-        OverlayStore.closePopover("select");
+
+    const nextMondayOffset = ((8 - today.getDay()) % 7) || 7;
+    const makeQuickDate = (offset) => {
+      const d = new Date(today);
+      d.setDate(d.getDate() + offset);
+      return d;
+    };
+    const quickToday = makeQuickDate(0);
+    const quickTomorrow = makeQuickDate(1);
+    const quickAfter = makeQuickDate(2);
+    const quickNextMon = makeQuickDate(nextMondayOffset);
+    const weekdayNames = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+
+    const formatPreview = () => {
+      const [y, m, d] = pickerState.selectedYmd.split("-").map(Number);
+      const selDt = new Date(y, m - 1, d);
+      const diffDays = Math.round((selDt.getTime() - today.getTime()) / 86400000);
+      let dayStr = `${m}月${d}日 ${weekdayNames[selDt.getDay()]}`;
+      if (diffDays === 0) dayStr = "今天";
+      else if (diffDays === 1) dayStr = "明天";
+      else if (diffDays === 2) dayStr = "后天";
+      else if (y !== today.getFullYear()) dayStr = `${y}年${m}月${d}日`;
+      return pickerState.selectedTime === "全天" ? `${dayStr} · 全天` : `${dayStr} ${pickerState.selectedTime}`;
+    };
+
+    const renderPicker = () => {
+      const firstDay = new Date(pickerState.viewYear, pickerState.viewMonth, 1);
+      const startOffset = (firstDay.getDay() + 6) % 7; // Monday-first
+      const daysInMonth = new Date(pickerState.viewYear, pickerState.viewMonth + 1, 0).getDate();
+      const prevMonthDays = new Date(pickerState.viewYear, pickerState.viewMonth, 0).getDate();
+      const todayYmd = dateKey(today);
+
+      const cells = [];
+      for (let i = startOffset - 1; i >= 0; i -= 1) {
+        cells.push(`<span class="todo-t1-day is-muted">${prevMonthDays - i}</span>`);
+      }
+      for (let d = 1; d <= daysInMonth; d += 1) {
+        const ymd = `${pickerState.viewYear}-${String(pickerState.viewMonth + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+        const isSel = ymd === pickerState.selectedYmd;
+        const isToday = ymd === todayYmd;
+        cells.push(`<button type="button" class="todo-t1-day${isSel ? " is-selected" : ""}${isToday ? " is-today" : ""}" data-t1-ymd="${ymd}">${d}</button>`);
+      }
+
+      const quickPresets = [
+        { label: "今天", sub: `${quickToday.getMonth() + 1}月${quickToday.getDate()}日`, ymd: dateKey(quickToday), time: "全天" },
+        { label: "明天", sub: "明早 9点", ymd: dateKey(quickTomorrow), time: "09:00" },
+        { label: "后天", sub: `${quickAfter.getMonth() + 1}月${quickAfter.getDate()}日`, ymd: dateKey(quickAfter), time: "全天" },
+        { label: "下周一", sub: `${quickNextMon.getMonth() + 1}月${quickNextMon.getDate()}日`, ymd: dateKey(quickNextMon), time: "09:00" }
+      ];
+      const timeSlots = ["全天", "09:00", "12:00", "14:00", "15:00", "18:00", "20:00", "21:00"];
+      const customHmStr = `${String(pickerState.customHour).padStart(2, "0")}:${String(pickerState.customMinute).padStart(2, "0")}`;
+
+      pop.innerHTML = `
+        ${isMobileSheet ? `<div class="todo-t1-handle" aria-hidden="true"><span></span></div>` : ""}
+        <div class="todo-t1-head">
+          <h4>设置截止时间</h4>
+          <button type="button" class="todo-t1-close" data-t1-close aria-label="关闭">×</button>
+        </div>
+        <div class="todo-t1-quick-grid">
+          ${quickPresets.map((q) => `
+            <button type="button" class="todo-t1-quick-btn${pickerState.selectedYmd === q.ymd ? " is-active" : ""}" data-t1-quick-ymd="${q.ymd}" data-t1-quick-time="${q.time}">
+              <strong>${q.label}</strong>
+              <small>${q.sub}</small>
+            </button>`).join("")}
+        </div>
+        <div class="todo-t1-cal-box">
+          <div class="todo-t1-cal-head">
+            <span>${pickerState.viewYear} 年 ${pickerState.viewMonth + 1} 月</span>
+            <div class="todo-t1-cal-nav">
+              <button type="button" data-t1-month="-1" aria-label="上个月">‹</button>
+              <button type="button" data-t1-month="1" aria-label="下个月">›</button>
+            </div>
+          </div>
+          <div class="todo-t1-weekdays"><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span></div>
+          <div class="todo-t1-days">${cells.join("")}</div>
+        </div>
+        <div class="todo-t1-time-bar">
+          ${timeSlots.map((tm) => `<button type="button" class="todo-t1-time-pill${!pickerState.showCustomTime && pickerState.selectedTime === tm ? " is-active" : ""}" data-t1-time="${tm}">${tm}</button>`).join("")}
+          <button type="button" class="todo-t1-time-pill${pickerState.showCustomTime ? " is-active" : ""}" data-t1-custom-toggle>自定义</button>
+        </div>
+        <div class="todo-t1-custom-row"${pickerState.showCustomTime ? "" : " hidden"}>
+          <span class="todo-t1-custom-lbl">精确时刻</span>
+          <div class="todo-t1-stepper">
+            <button type="button" data-t1-step="h:-1" aria-label="小时减一">−</button>
+            <span>${String(pickerState.customHour).padStart(2, "0")}</span>
+            <button type="button" data-t1-step="h:1" aria-label="小时加一">＋</button>
+          </div>
+          <span class="todo-t1-colon">:</span>
+          <div class="todo-t1-stepper">
+            <button type="button" data-t1-step="m:-5" aria-label="分钟减五">−</button>
+            <span>${String(pickerState.customMinute).padStart(2, "0")}</span>
+            <button type="button" data-t1-step="m:5" aria-label="分钟加五">＋</button>
+          </div>
+        </div>
+        <div class="todo-t1-footer">
+          <span class="todo-t1-preview">${esc(formatPreview())}</span>
+          <div class="todo-t1-foot-actions">
+            ${todoDialogDraft.dueStart ? `<button type="button" class="todo-t1-btn-quiet" data-t1-clear>清除</button>` : ""}
+            <button type="button" class="todo-t1-btn-primary" data-t1-confirm>确定</button>
+          </div>
+        </div>`;
+
+      if (pickerState.showCustomTime) {
+        pickerState.selectedTime = customHmStr;
+        const prevEl = pop.querySelector(".todo-t1-preview");
+        if (prevEl) prevEl.textContent = formatPreview();
+      }
+    };
+
+    renderPicker();
+
+    pop.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const target = ev.target;
+      if (target.closest("[data-t1-close]")) {
+        OverlayStore.closePopover("close");
+        return;
+      }
+      const quickBtn = target.closest("[data-t1-quick-ymd]");
+      if (quickBtn) {
+        pickerState.selectedYmd = quickBtn.dataset.t1QuickYmd;
+        const [y, m] = pickerState.selectedYmd.split("-").map(Number);
+        pickerState.viewYear = y;
+        pickerState.viewMonth = m - 1;
+        pickerState.selectedTime = quickBtn.dataset.t1QuickTime || "全天";
+        pickerState.showCustomTime = false;
+        renderPicker();
+        OverlayStore.repositionActivePopover();
+        return;
+      }
+      const monthBtn = target.closest("[data-t1-month]");
+      if (monthBtn) {
+        const delta = Number(monthBtn.dataset.t1Month || 0);
+        const dt = new Date(pickerState.viewYear, pickerState.viewMonth + delta, 1);
+        pickerState.viewYear = dt.getFullYear();
+        pickerState.viewMonth = dt.getMonth();
+        renderPicker();
+        OverlayStore.repositionActivePopover();
+        return;
+      }
+      const dayBtn = target.closest("[data-t1-ymd]");
+      if (dayBtn) {
+        pickerState.selectedYmd = dayBtn.dataset.t1Ymd;
+        renderPicker();
+        return;
+      }
+      const timeBtn = target.closest("[data-t1-time]");
+      if (timeBtn) {
+        pickerState.selectedTime = timeBtn.dataset.t1Time;
+        pickerState.showCustomTime = false;
+        if (/^\d{2}:\d{2}$/.test(pickerState.selectedTime)) {
+          const [hh, mm] = pickerState.selectedTime.split(":").map(Number);
+          pickerState.customHour = hh;
+          pickerState.customMinute = mm;
+        }
+        renderPicker();
+        return;
+      }
+      if (target.closest("[data-t1-custom-toggle]")) {
+        pickerState.showCustomTime = !pickerState.showCustomTime;
+        if (pickerState.showCustomTime) {
+          pickerState.selectedTime = `${String(pickerState.customHour).padStart(2, "0")}:${String(pickerState.customMinute).padStart(2, "0")}`;
+        }
+        renderPicker();
+        OverlayStore.repositionActivePopover();
+        return;
+      }
+      const stepBtn = target.closest("[data-t1-step]");
+      if (stepBtn) {
+        const [unit, rawDelta] = String(stepBtn.dataset.t1Step || "").split(":");
+        const delta = Number(rawDelta || 0);
+        if (unit === "h") {
+          pickerState.customHour = (pickerState.customHour + delta + 24) % 24;
+        } else if (unit === "m") {
+          pickerState.customMinute = (pickerState.customMinute + delta + 60) % 60;
+        }
+        pickerState.selectedTime = `${String(pickerState.customHour).padStart(2, "0")}:${String(pickerState.customMinute).padStart(2, "0")}`;
+        renderPicker();
+        return;
+      }
+      if (target.closest("[data-t1-clear]")) {
+        todoDialogDraft.dueStart = "";
+        todoDialogDraft.allDay = false;
         syncTodoTagChipsDom(fieldsContainer);
-      });
+        OverlayStore.closePopover("clear");
+        return;
+      }
+      if (target.closest("[data-t1-confirm]")) {
+        const allDay = pickerState.selectedTime === "全天";
+        todoDialogDraft.allDay = allDay;
+        todoDialogDraft.dueStart = buildLocalIsoFromYmdHm(pickerState.selectedYmd, allDay ? "" : pickerState.selectedTime, allDay);
+        syncTodoTagChipsDom(fieldsContainer);
+        OverlayStore.closePopover("confirm");
+      }
     });
-    const customInput = pop.querySelector("[data-date-custom]");
-    customInput?.addEventListener("change", () => {
-      todoDialogDraft.dueStart = todoIso(customInput.value);
-      syncTodoTagChipsDom(fieldsContainer);
-      OverlayStore.closePopover("select");
-    });
+
     OverlayStore.openPopover({
       id: "todo-sheet-date-popover",
       type: "todo-sheet-date-popover",
       el: pop,
       anchorEl,
       ownerModalId: "todo-modal",
-      placement: "top-start",
-      offset: 8,
-      removeOnClose: true
+      closeOnScroll: false,
+      removeOnClose: true,
+      positionFn: (el, anchor) => {
+        if (isMobileSheet) {
+          el.style.position = "fixed";
+          el.style.left = "0px";
+          el.style.right = "0px";
+          el.style.bottom = "0px";
+          el.style.top = "auto";
+          el.style.width = "100%";
+          return;
+        }
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        const width = Math.min(336, vw - 20);
+        el.style.position = "fixed";
+        el.style.width = `${width}px`;
+        const rect = anchor?.isConnected ? anchor.getBoundingClientRect() : null;
+        const h = el.offsetHeight || 390;
+        const left = rect ? Math.max(10, Math.min(vw - width - 10, rect.left)) : Math.round((vw - width) / 2);
+        const top = rect
+          ? (rect.top - h - 8 >= 10 ? rect.top - h - 8 : Math.min(vh - h - 10, rect.bottom + 8))
+          : Math.round((vh - h) / 2);
+        el.style.left = `${Math.round(left)}px`;
+        el.style.top = `${Math.max(10, Math.round(top))}px`;
+        el.style.right = "auto";
+        el.style.bottom = "auto";
+      }
     });
   });
 }
+
+function openTodoSheetGroupPopover(anchorEl, fieldsContainer) {
+  if (!anchorEl || !todoDialogDraft) return;
+  OverlayStore.togglePopover("todo-sheet-group-popover", () => {
+    const isMobileSheet = window.matchMedia("(max-width: 760px)").matches;
+    const pop = document.createElement("div");
+    pop.className = `todo-group-sheet${isMobileSheet ? " is-bottom-sheet" : " is-floating-card todo-popover-anim"}`;
+
+    const renderGroupList = () => {
+      const groups = todoAllTags();
+      const selSet = new Set(todoDialogDraft.tagIds);
+      const rowsHtml = groups.length
+        ? groups.map((g) => {
+            const active = selSet.has(g.id);
+            const count = todoTagUsageCount(g.id);
+            return `<button type="button" class="todo-group-opt${active ? " is-active" : ""}" data-todo-pick-group="${esc(g.id)}">
+              <span class="todo-group-opt-left">${TODO_GROUP_MINI_SVG}<span>${esc(g.title)}</span></span>
+              <span class="todo-group-opt-right">${active ? `<span class="todo-group-opt-check">${TODO_CHECK_SVG}</span>` : `<span class="todo-group-opt-count">${count} 项</span>`}</span>
+            </button>`;
+          }).join("")
+        : `<p class="todo-group-empty">还没有待办分组，在下方输入名称即可新建</p>`;
+
+      pop.innerHTML = `
+        ${isMobileSheet ? `<div class="todo-t1-handle" aria-hidden="true"><span></span></div>` : ""}
+        <div class="todo-t1-head">
+          <h4>选择待办分组</h4>
+          <button type="button" class="todo-t1-close" data-grp-close aria-label="关闭">×</button>
+        </div>
+        <div class="todo-group-list">${rowsHtml}</div>
+        <form class="todo-group-create-row" data-grp-create-form>
+          <input type="text" maxlength="40" autocomplete="off" placeholder="＋ 输入新建分组名称…" aria-label="新建分组名称" data-grp-create-input />
+          <button type="submit">添加</button>
+        </form>`;
+    };
+
+    renderGroupList();
+
+    pop.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (ev.target.closest("[data-grp-close]")) {
+        OverlayStore.closePopover("close");
+        return;
+      }
+      const btn = ev.target.closest("[data-todo-pick-group]");
+      if (btn) {
+        const gid = btn.dataset.todoPickGroup || "";
+        if (!gid) return;
+        if (todoDialogDraft.tagIds.includes(gid)) {
+          todoDialogDraft.tagIds = todoDialogDraft.tagIds.filter((id) => id !== gid);
+        } else {
+          todoDialogDraft.tagIds = [...todoDialogDraft.tagIds, gid];
+        }
+        syncTodoTagChipsDom(fieldsContainer);
+        renderGroupList();
+        OverlayStore.repositionActivePopover();
+      }
+    });
+
+    pop.addEventListener("submit", (ev) => {
+      const formEl = ev.target.closest("[data-grp-create-form]");
+      if (!formEl) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const input = formEl.querySelector("[data-grp-create-input]");
+      const raw = String(input?.value || "").trim();
+      if (!raw) return;
+      const { entry, created } = findOrCreateGlobalTodoTag(raw);
+      if (entry) {
+        if (!todoDialogDraft.tagIds.includes(entry.id)) {
+          todoDialogDraft.tagIds = [...todoDialogDraft.tagIds, entry.id];
+        }
+        syncTodoTagChipsDom(fieldsContainer);
+        renderGroupList();
+        OverlayStore.repositionActivePopover();
+        if (created) showToast(`已新建分组「${entry.title}」`);
+      }
+    });
+
+    OverlayStore.openPopover({
+      id: "todo-sheet-group-popover",
+      type: "todo-sheet-group-popover",
+      el: pop,
+      anchorEl,
+      ownerModalId: "todo-modal",
+      closeOnScroll: false,
+      removeOnClose: true,
+      positionFn: (el, anchor) => {
+        if (isMobileSheet) {
+          el.style.position = "fixed";
+          el.style.left = "0px";
+          el.style.right = "0px";
+          el.style.bottom = "0px";
+          el.style.top = "auto";
+          el.style.width = "100%";
+          return;
+        }
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        const width = Math.min(280, vw - 20);
+        el.style.position = "fixed";
+        el.style.width = `${width}px`;
+        const rect = anchor?.isConnected ? anchor.getBoundingClientRect() : null;
+        const h = el.offsetHeight || 260;
+        const left = rect ? Math.max(10, Math.min(vw - width - 10, rect.left)) : Math.round((vw - width) / 2);
+        const top = rect
+          ? (rect.top - h - 8 >= 10 ? rect.top - h - 8 : Math.min(vh - h - 10, rect.bottom + 8))
+          : Math.round((vh - h) / 2);
+        el.style.left = `${Math.round(left)}px`;
+        el.style.top = `${Math.max(10, Math.round(top))}px`;
+        el.style.right = "auto";
+        el.style.bottom = "auto";
+      }
+    });
+  });
+}
+
 function openTodoSheetPriorityPopover(anchorEl, fieldsContainer) {
   if (!anchorEl || !todoDialogDraft) return;
   OverlayStore.togglePopover("todo-sheet-priority-popover", () => {
     const pop = document.createElement("div");
-    pop.className = "todo-sheet-popover todo-popover-anim";
+    pop.className = "todo-sheet-popover todo-prio-inline-popover todo-popover-anim";
     const items = [
-      { value: 3, label: "高优先级", color: "#b84a39" },
-      { value: 2, label: "中优先级", color: "#c88757" },
-      { value: 1, label: "低优先级", color: "#5e856d" },
-      { value: 0, label: "无优先级", color: "#9ca29b" }
+      { value: 3, label: "高", color: "#b84a39" },
+      { value: 2, label: "中", color: "#c88757" },
+      { value: 1, label: "低", color: "#5e856d" }
     ];
-    pop.innerHTML = `<div class="todo-sheet-pop-list">${items.map((item) => {
-      const active = Number(todoDialogDraft.priority || 0) === item.value;
-      return `<button type="button" class="todo-dropdown-item${active ? " active" : ""}" data-prio-pick="${item.value}"><span class="todo-prio-dot" style="background:${item.color}"></span><span class="todo-dropdown-item-label">${item.label}</span>${active ? `<span class="todo-dropdown-check">${TODO_CHECK_SVG}</span>` : ""}</button>`;
-    }).join("")}</div>`;
+    const cur = Number(todoDialogDraft.priority || 0);
+    pop.innerHTML = `<div class="todo-prio-row" role="radiogroup" aria-label="设置优先级">${items.map((item) => {
+      const active = cur === item.value;
+      return `<button type="button" class="todo-prio-pill${active ? " is-active" : ""}" data-prio-pick="${item.value}" data-prio-level="${item.value}" aria-checked="${active}"><span class="todo-prio-dot" style="background:${item.color}"></span><span>${item.label}</span></button>`;
+    }).join("")}${cur > 0 ? `<button type="button" class="todo-prio-pill is-clear" data-prio-pick="0" aria-label="清除优先级">无</button>` : ""}</div>`;
     pop.querySelectorAll("[data-prio-pick]").forEach((btn) => {
       btn.addEventListener("click", (ev) => {
         ev.stopPropagation();
-        todoDialogDraft.priority = Number(btn.dataset.prioPick || 0);
+        const nextVal = Number(btn.dataset.prioPick || 0);
+        todoDialogDraft.priority = (nextVal === cur && nextVal > 0) ? 0 : nextVal;
         OverlayStore.closePopover("select");
         syncTodoTagChipsDom(fieldsContainer);
       });
@@ -3563,6 +3938,118 @@ function openTodoSheetPriorityPopover(anchorEl, fieldsContainer) {
       removeOnClose: true
     });
   });
+}
+
+async function runTodoDraftAiOrganize(fieldsContainer) {
+  if (!todoDialogDraft || todoDialogDraft.aiBusy) return;
+  const titleInput = fieldsContainer?.querySelector('input[name="title"]');
+  const noteInput = fieldsContainer?.querySelector('textarea[name="content"]');
+  const rawTitle = String(titleInput?.value ?? todoDialogDraft.title ?? "").trim();
+  const rawNote = String(noteInput?.value ?? todoDialogDraft.content ?? "").trim();
+  const combined = rawTitle && rawNote && !rawNote.includes(rawTitle)
+    ? `${rawTitle}\n${rawNote}`
+    : (rawTitle || rawNote);
+  if (!combined) {
+    showToast("请先输入待办内容，再点 AI 整理");
+    titleInput?.focus({ preventScroll: true });
+    return;
+  }
+
+  todoDialogDraft.title = rawTitle;
+  todoDialogDraft.content = rawNote;
+  todoDialogDraft.aiBusy = true;
+  const isMobileTodo = Boolean(document.querySelector("#todo-modal")?.classList.contains("todo-sheet-mode"));
+  if (isMobileTodo) renderTodoSheetFields(fieldsContainer);
+  else renderTodoDesktopFields(fieldsContainer);
+
+  try {
+    const res = await organizeWithAI({
+      mode: "todo",
+      text: combined,
+      existingList: todoAllTags().map((t) => t.title).filter(Boolean),
+      supabaseUrl: SUPABASE_URL,
+      supabaseKey: SUPABASE_PUBLISHABLE_KEY,
+      getAccessToken: () => session?.access_token || "",
+      refreshAccessToken: async () => {
+        try {
+          if (!cloud?.auth) return session?.access_token || "";
+          const refreshed = await cloud.auth.refreshSession();
+          if (refreshed?.data?.session?.access_token) {
+            session = refreshed.data.session;
+            return session.access_token;
+          }
+        } catch {}
+        return session?.access_token || "";
+      }
+    });
+    if (!todoDialogDraft) return;
+    const snap = {
+      title: todoDialogDraft.title,
+      content: todoDialogDraft.content,
+      dueStart: todoDialogDraft.dueStart,
+      allDay: todoDialogDraft.allDay,
+      priority: todoDialogDraft.priority,
+      tagIds: [...todoDialogDraft.tagIds],
+      subtasks: todoDialogDraft.subtasks.map((s) => ({ ...s }))
+    };
+    const r = res.result || {};
+    const cfg = readAiOrganizeConfig();
+    if (r.title) todoDialogDraft.title = r.title;
+    if (cfg.keepRawInTodoNote && combined !== todoDialogDraft.title && !todoDialogDraft.content) {
+      todoDialogDraft.content = combined.slice(0, 4000);
+    }
+    if (r.dueDateYmd) {
+      todoDialogDraft.allDay = Boolean(r.allDay || !r.dueTimeHm);
+      todoDialogDraft.dueStart = buildLocalIsoFromYmdHm(r.dueDateYmd, r.dueTimeHm || "", todoDialogDraft.allDay);
+    }
+    if ([1, 2, 3].includes(Number(r.priority))) {
+      todoDialogDraft.priority = Number(r.priority);
+    }
+    if (r.groupName) {
+      const { entry } = findOrCreateGlobalTodoTag(r.groupName);
+      if (entry && !todoDialogDraft.tagIds.includes(entry.id)) {
+        todoDialogDraft.tagIds = [...todoDialogDraft.tagIds, entry.id];
+      }
+    }
+    if (Array.isArray(r.subtasks) && r.subtasks.length) {
+      const existingLower = new Set(todoDialogDraft.subtasks.map((s) => s.title.trim().toLowerCase()));
+      const additions = r.subtasks
+        .filter((t) => t && !existingLower.has(t.trim().toLowerCase()))
+        .map((t) => ({ id: crypto.randomUUID(), title: t, completed: false }));
+      todoDialogDraft.subtasks = [...todoDialogDraft.subtasks, ...additions];
+    }
+    todoDialogDraft.aiUndoSnapshot = snap;
+    todoDialogDraft.aiUndoLabel = res.localFast
+      ? "✦ 本机已识别时间（0 费用）"
+      : `✦ 已由 ${res.providerLabel || "AI"} 整理`;
+  } catch (err) {
+    showToast(err?.message || "AI 整理失败，已保留原文");
+  } finally {
+    if (todoDialogDraft) {
+      todoDialogDraft.aiBusy = false;
+      if (isMobileTodo) renderTodoSheetFields(fieldsContainer);
+      else renderTodoDesktopFields(fieldsContainer);
+      if (isMobileTodo) refreshMobileSheetImeMetrics("todo-modal");
+    }
+  }
+}
+
+function undoTodoDraftAiOrganize(fieldsContainer) {
+  if (!todoDialogDraft?.aiUndoSnapshot) return;
+  const snap = todoDialogDraft.aiUndoSnapshot;
+  todoDialogDraft.title = snap.title;
+  todoDialogDraft.content = snap.content;
+  todoDialogDraft.dueStart = snap.dueStart;
+  todoDialogDraft.allDay = snap.allDay;
+  todoDialogDraft.priority = snap.priority;
+  todoDialogDraft.tagIds = [...snap.tagIds];
+  todoDialogDraft.subtasks = snap.subtasks.map((s) => ({ ...s }));
+  todoDialogDraft.aiUndoSnapshot = null;
+  todoDialogDraft.aiUndoLabel = "";
+  const isMobileTodo = Boolean(document.querySelector("#todo-modal")?.classList.contains("todo-sheet-mode"));
+  if (isMobileTodo) renderTodoSheetFields(fieldsContainer);
+  else renderTodoDesktopFields(fieldsContainer);
+  showToast("已撤销 AI 整理");
 }
 
 /* ---- Todo Tag Manager Bottom Sheet ---- */
@@ -4326,11 +4813,19 @@ function bindTodo() {
       }
       if (event.target.closest("[data-todo-draft-due-clear]")) {
         todoDialogDraft.dueStart = "";
+        todoDialogDraft.allDay = false;
         syncTodoTagChipsDom(fieldsContainer);
         return;
       }
       if (event.target.closest("[data-todo-draft-prio-clear]")) {
         todoDialogDraft.priority = 0;
+        syncTodoTagChipsDom(fieldsContainer);
+        return;
+      }
+      const grpClear = event.target.closest("[data-todo-draft-group-clear]");
+      if (grpClear) {
+        const gid = grpClear.dataset.todoDraftGroupClear || "";
+        todoDialogDraft.tagIds = todoDialogDraft.tagIds.filter((item) => item !== gid);
         syncTodoTagChipsDom(fieldsContainer);
         return;
       }
@@ -4398,9 +4893,18 @@ function bindTodo() {
         if (tool === "date" || tool === "date-chip") {
           event.stopPropagation();
           openTodoSheetDatePopover(toolBtn, fieldsContainer);
+        } else if (tool === "group" || tool === "group-chip") {
+          event.stopPropagation();
+          openTodoSheetGroupPopover(toolBtn, fieldsContainer);
         } else if (tool === "priority" || tool === "priority-chip") {
           event.stopPropagation();
           openTodoSheetPriorityPopover(toolBtn, fieldsContainer);
+        } else if (tool === "ai") {
+          event.stopPropagation();
+          void runTodoDraftAiOrganize(fieldsContainer);
+        } else if (tool === "ai-undo") {
+          event.stopPropagation();
+          undoTodoDraftAiOrganize(fieldsContainer);
         } else if (tool === "subtask") {
           const addInput = fieldsContainer.querySelector("[data-todo-draft-subtask-new]");
           addInput?.focus({ preventScroll: true });
@@ -4608,6 +5112,7 @@ function bindTodo() {
             tagId: tagIds[0] || "",
             completedAt,
             dueStart: todoDialogDraft.dueStart || "",
+            allDay: Boolean(todoDialogDraft.dueStart && todoDialogDraft.allDay),
             dueEnd: todoDialogDraft.dueEnd || "",
             remindAt: todoDialogDraft.remindAt || "",
             subtasks: cleanSubtasks,
@@ -4781,6 +5286,10 @@ function render() {
   if (inlineNoteForm) {
     const inlineEditor = document.querySelector("#inline-note-content");
     const inlineToolbar = document.querySelector("#inline-note-toolbar");
+    const inlineAiBtn = document.querySelector("#inline-note-ai-btn");
+    if (inlineAiBtn && inlineEditor) {
+      inlineAiBtn.addEventListener("click", () => { void runInlineNoteAiOrganize(inlineEditor, inlineAiBtn); });
+    }
     inlineEditor.innerHTML = inlineNoteDraft ? sanitizeNoteHtml(inlineNoteDraft) : "";
     renderNoteTagPicker(
       inlineNoteTags.length ? inlineNoteTags : [DEFAULT_NOTE_TAG],
@@ -5323,6 +5832,8 @@ function openEntry(entry = null, kind = "notes", options = {}) {
   renderNoteModalDerivedLinks(isExistingNote ? entry.id : "");
   document.querySelector("#entry-modal").classList.toggle("note-sheet-mode", selectedKind === "notes");
   document.querySelector("#entry-modal").classList.toggle("is-new-note", selectedKind === "notes" && !entry);
+  setNoteSheetFormatExpanded(false);
+  resetNoteModalAiState();
   const cancelBtn = document.querySelector("#entry-cancel-button");
   const submitBtn = document.querySelector("#entry-submit-button");
   const modalToolbar = document.querySelector("#modal-note-toolbar");
@@ -5680,17 +6191,76 @@ function renderNoteTagComboboxContent(pickerId) {
     bodyHtml += `<div class="note-tag-pop-empty-create">${buildTagCreateRowHtml(query, { isHero: true })}</div>`;
   }
 
-  popEl.innerHTML = `<div class="note-tag-pop-head"><span class="note-tag-pop-hint">${esc(headerHint)}</span><div class="note-tag-pop-head-actions">${headerRightHtml}</div></div>${bodyHtml}`;
+  // On mobile sheet, keep a persistent search/create input inside the popover so the old tag row is unnecessary
+  if (isMobileSheet) {
+    let searchWrap = popEl.querySelector(".note-tag-pop-search-wrap");
+    let bodyBox = popEl.querySelector(".note-tag-pop-body-box");
+    if (!searchWrap || !bodyBox) {
+      popEl.innerHTML = `<div class="note-tag-pop-search-wrap"><svg viewBox="0 0 24 24" width="14.5" height="14.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input type="text" id="note-tag-pop-search-input" class="note-tag-pop-search-input" placeholder="搜索或新建标签（支持拼音）" autocomplete="off" enterkeyhint="done" aria-label="搜索或新建标签" /><button type="button" class="note-tag-pop-search-clear" data-pop-search-clear aria-label="清空" hidden>×</button></div><div class="note-tag-pop-body-box"></div>`;
+      searchWrap = popEl.querySelector(".note-tag-pop-search-wrap");
+      bodyBox = popEl.querySelector(".note-tag-pop-body-box");
+      const popInput = searchWrap.querySelector("#note-tag-pop-search-input");
+      const popClear = searchWrap.querySelector("[data-pop-search-clear]");
+      popInput.addEventListener("input", () => {
+        const curSt = getNoteTagPickerState(activeNoteTagComboboxPickerId || pickerId);
+        curSt.query = popInput.value;
+        if (popClear) popClear.hidden = !popInput.value;
+        renderNoteTagComboboxContent(activeNoteTagComboboxPickerId || pickerId);
+        OverlayStore.repositionActivePopover();
+      });
+      popInput.addEventListener("keydown", (event) => {
+        if (event.isComposing) return;
+        const pid = activeNoteTagComboboxPickerId || pickerId;
+        if (event.key === "Enter") {
+          event.preventDefault();
+          handleNoteTagComboboxEnter(pid);
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          closeNoteTagComboboxPopover("escape");
+        }
+      });
+      popClear?.addEventListener("click", () => {
+        const pid = activeNoteTagComboboxPickerId || pickerId;
+        const curSt = getNoteTagPickerState(pid);
+        curSt.query = "";
+        popInput.value = "";
+        popClear.hidden = true;
+        renderNoteTagComboboxContent(pid);
+        OverlayStore.repositionActivePopover();
+        popInput.focus({ preventScroll: true });
+      });
+    }
+    const popInput = searchWrap.querySelector("#note-tag-pop-search-input");
+    const popClear = searchWrap.querySelector("[data-pop-search-clear]");
+    if (popInput && document.activeElement !== popInput && popInput.value !== st.query) {
+      popInput.value = st.query || "";
+    }
+    if (popClear) popClear.hidden = !st.query;
+    bodyBox.innerHTML = `<div class="note-tag-pop-head"><span class="note-tag-pop-hint">${esc(headerHint)}</span><div class="note-tag-pop-head-actions">${headerRightHtml}</div></div>${bodyHtml}`;
+  } else {
+    popEl.innerHTML = `<div class="note-tag-pop-head"><span class="note-tag-pop-hint">${esc(headerHint)}</span><div class="note-tag-pop-head-actions">${headerRightHtml}</div></div>${bodyHtml}`;
+  }
+
+  const actionRoot = isMobileSheet ? (popEl.querySelector(".note-tag-pop-body-box") || popEl) : popEl;
 
   // Prevent stealing focus from the combobox input when clicking buttons inside the popover
-  popEl.querySelectorAll("button").forEach((btn) => {
+  actionRoot.querySelectorAll("button").forEach((btn) => {
     btn.addEventListener("mousedown", (event) => event.preventDefault());
   });
 
   const clearAndRefocusInput = () => {
+    st.query = "";
+    const popSearch = popEl.querySelector("#note-tag-pop-search-input");
+    if (popSearch) {
+      popSearch.value = "";
+      const clr = popEl.querySelector("[data-pop-search-clear]");
+      if (clr) clr.hidden = true;
+      popSearch.focus({ preventScroll: true });
+      return;
+    }
     const picker = document.getElementById(pickerId);
     const input = picker?.querySelector(".note-tag-add-input");
-    st.query = "";
     if (input) {
       input.value = "";
       syncNoteTagComboboxWidth(input);
@@ -5698,21 +6268,21 @@ function renderNoteTagComboboxContent(pickerId) {
     }
   };
 
-  popEl.querySelector("[data-pop-close]")?.addEventListener("click", () => {
+  actionRoot.querySelector("[data-pop-close]")?.addEventListener("click", () => {
     closeNoteTagComboboxPopover("close-btn");
   });
-  popEl.querySelector("[data-pop-done]")?.addEventListener("click", () => {
+  actionRoot.querySelector("[data-pop-done]")?.addEventListener("click", () => {
     closeNoteTagComboboxPopover("done-btn");
     scrollNoteTagBarToStart(pickerId);
     focusNoteEditorForPicker(pickerId);
   });
-  popEl.querySelector("[data-pop-open-all]")?.addEventListener("click", () => {
+  actionRoot.querySelector("[data-pop-open-all]")?.addEventListener("click", () => {
     const initialQuery = st.query;
     closeNoteTagComboboxPopover("open-all-drawer");
     openNoteTagAllDrawer(initialQuery);
   });
 
-  popEl.querySelectorAll("[data-tag-rec-pick]").forEach((btn) => {
+  actionRoot.querySelectorAll("[data-tag-rec-pick]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const tag = btn.dataset.tagRecPick;
       if (!tag) return;
@@ -5731,7 +6301,7 @@ function renderNoteTagComboboxContent(pickerId) {
   });
 
   // Left body click = Single-select & Go (unless already selected -> unselect & stay briefly)
-  popEl.querySelectorAll("[data-tag-opt-pick]").forEach((btn) => {
+  actionRoot.querySelectorAll("[data-tag-opt-pick]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const tag = btn.dataset.tagOptPick;
       if (!tag) return;
@@ -5752,7 +6322,7 @@ function renderNoteTagComboboxContent(pickerId) {
   });
 
   // Right circle click = Multi-select & Stay (clear input so user can immediately search next!)
-  popEl.querySelectorAll("[data-tag-opt-multi]").forEach((btn) => {
+  actionRoot.querySelectorAll("[data-tag-opt-multi]").forEach((btn) => {
     btn.addEventListener("click", (event) => {
       event.stopPropagation();
       const tag = btn.dataset.tagOptMulti;
@@ -5768,7 +6338,7 @@ function renderNoteTagComboboxContent(pickerId) {
   });
 
   // Create row left body = Create & Go
-  popEl.querySelectorAll("[data-tag-create-pick]").forEach((btn) => {
+  actionRoot.querySelectorAll("[data-tag-create-pick]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const raw = btn.dataset.tagCreatePick;
       const { tag, created } = selectNoteTagInState(pickerId, raw, { promoteLeft: true });
@@ -5782,7 +6352,7 @@ function renderNoteTagComboboxContent(pickerId) {
   });
 
   // Create row right circle = Create & Stay (clear input to continue searching next!)
-  popEl.querySelectorAll("[data-tag-create-multi]").forEach((btn) => {
+  actionRoot.querySelectorAll("[data-tag-create-multi]").forEach((btn) => {
     btn.addEventListener("click", (event) => {
       event.stopPropagation();
       const raw = btn.dataset.tagCreateMulti;
@@ -5799,10 +6369,12 @@ function renderNoteTagComboboxContent(pickerId) {
   });
 }
 
-function openNoteTagComboboxPopover(pickerId) {
+function openNoteTagComboboxPopover(pickerId, { anchorEl: customAnchor = null, focusSearch = false } = {}) {
   const picker = document.getElementById(pickerId);
   const input = picker?.querySelector(".note-tag-add-input");
-  if (!picker || !input) return;
+  const triggerBtn = pickerId === "note-tag-picker" ? document.getElementById("note-tag-trigger-btn") : null;
+  const effectiveAnchor = customAnchor || input || triggerBtn;
+  if (!picker || !effectiveAnchor) return;
   const popEl = ensureNoteTagComboboxElement();
   activeNoteTagComboboxPickerId = pickerId;
   const isMobileSheet = isMobileNoteSheetPicker(pickerId);
@@ -5816,11 +6388,11 @@ function openNoteTagComboboxPopover(pickerId) {
     id: NOTE_TAG_POPOVER_ID,
     type: NOTE_TAG_POPOVER_ID,
     el: popEl,
-    anchorEl: input,
+    anchorEl: effectiveAnchor,
     ownerModalId: pickerId === "note-tag-picker" ? "entry-modal" : null,
     updateIfSame: true,
     closeOnScroll: pickerId === "note-tag-picker-inline",
-    containsTarget: (target) => Boolean(picker.contains(target)),
+    containsTarget: (target) => Boolean(picker.contains(target) || (triggerBtn && triggerBtn.contains(target))),
     positionFn: (el, anchor) => positionNoteTagComboboxPopover(el, anchor, pickerId),
     onClose: () => {
       const st = getNoteTagPickerState(pickerId);
@@ -5833,6 +6405,7 @@ function openNoteTagComboboxPopover(pickerId) {
         curInput.classList.remove("is-pop-open");
         syncNoteTagComboboxWidth(curInput);
       }
+      if (triggerBtn) triggerBtn.classList.remove("is-active");
       if (activeNoteTagComboboxPickerId === pickerId) {
         activeNoteTagComboboxPickerId = "";
       }
@@ -5843,10 +6416,17 @@ function openNoteTagComboboxPopover(pickerId) {
     }
   });
 
-  input.classList.add("is-pop-open");
+  if (input) input.classList.add("is-pop-open");
+  if (triggerBtn) triggerBtn.classList.add("is-active");
   requestAnimationFrame(() => {
     OverlayStore.repositionActivePopover();
-    if (isMobileSheet) refreshMobileSheetImeMetrics("entry-modal");
+    if (isMobileSheet) {
+      refreshMobileSheetImeMetrics("entry-modal");
+      if (focusSearch) {
+        const popInput = popEl.querySelector("#note-tag-pop-search-input");
+        popInput?.focus({ preventScroll: true });
+      }
+    }
   });
 }
 
@@ -6249,7 +6829,324 @@ function renderNoteTagPillsOnly(pickerId = "note-tag-picker") {
       wrap.classList.toggle("has-overflow", overflowing);
     });
   }
+
+  if (pickerId === "note-tag-picker") {
+    syncNoteMobileSelectedTagsUi();
+  }
 }
+
+function syncNoteMobileSelectedTagsUi() {
+  const st = getNoteTagPickerState("note-tag-picker");
+  const activeChosen = st.autoDefault ? [] : st.selected.filter(Boolean);
+  const wrap = document.getElementById("note-mobile-selected-tags");
+  const countEl = document.getElementById("note-tag-trigger-count");
+  if (countEl) {
+    countEl.textContent = activeChosen.length ? String(activeChosen.length) : "";
+    countEl.hidden = !activeChosen.length;
+  }
+  if (document.getElementById("entry-modal")?.classList.contains("is-fmt-open")) {
+    requestAnimationFrame(() => syncNoteToolbarFmtSpacing());
+  }
+  if (!wrap) return;
+  if (!activeChosen.length) {
+    wrap.hidden = true;
+    wrap.innerHTML = "";
+    return;
+  }
+  wrap.hidden = false;
+  wrap.innerHTML = activeChosen.map((tag) =>
+    `<button type="button" class="note-mobile-tag-chip" data-rm-mobile-note-tag="${esc(tag)}"><span># ${esc(tag)}</span><span class="note-mobile-tag-chip-x" aria-hidden="true">×</span></button>`
+  ).join("");
+  wrap.querySelectorAll("[data-rm-mobile-note-tag]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      toggleNoteTagInState("note-tag-picker", btn.dataset.rmMobileNoteTag, { promoteLeft: false });
+      renderNoteTagPillsOnly("note-tag-picker");
+    });
+  });
+}
+
+let noteModalAiState = { busy: false, undoSnapshot: null, todoSuggestion: null };
+
+function syncNoteToolbarFmtSpacing() {
+  const entryModal = document.getElementById("entry-modal");
+  const toolbar = document.getElementById("modal-note-toolbar");
+  if (!entryModal || !toolbar) return;
+  if (!entryModal.classList.contains("is-fmt-open") || !entryModal.classList.contains("note-sheet-mode")) {
+    toolbar.classList.remove("is-tight-fmt", "is-compact-ai");
+    toolbar.style.removeProperty("--note-fmt-gap");
+    toolbar.style.removeProperty("--note-tag-extra-gap");
+    return;
+  }
+
+  const measureTier = () => {
+    const visibleItems = [...toolbar.children].filter((el) => {
+      if (el.hidden) return false;
+      return window.getComputedStyle(el).display !== "none";
+    });
+    const totalItemWidth = visibleItems.reduce((sum, el) => sum + el.getBoundingClientRect().width, 0);
+    const leftCount = visibleItems.filter((el) => el.id !== "note-ai-organize-btn" && el.id !== "entry-submit-button").length;
+    const rightGapCount = Math.max(0, visibleItems.length - leftCount - 1);
+    return { visibleItems, totalItemWidth, leftCount, rightGapCount };
+  };
+
+  const availWidth = toolbar.clientWidth;
+  const baseGap = 6;
+  const extraTagGap = Number((baseGap * 0.8).toFixed(2)); // 1.8x total gap between 123 and #
+
+  // Tier 1: Roomy — keep full "AI 整理" text label + 1.8x gap between 123 and #
+  toolbar.classList.remove("is-tight-fmt", "is-compact-ai");
+  toolbar.style.setProperty("--note-fmt-gap", `${baseGap}px`);
+  toolbar.style.setProperty("--note-tag-extra-gap", `${extraTagGap}px`);
+  const t1 = measureTier();
+  const tier1Needed = t1.totalItemWidth + Math.max(0, t1.leftCount - 1) * baseGap + extraTagGap + t1.rightGapCount * 6 + 6;
+  if (availWidth <= 0 || tier1Needed <= availWidth) {
+    return;
+  }
+
+  // Tier 2: Medium — shrink AI button to compact icon-only while preserving 1.8x gap
+  toolbar.classList.add("is-compact-ai");
+  const t2 = measureTier();
+  const tier2Needed = t2.totalItemWidth + Math.max(0, t2.leftCount - 1) * baseGap + extraTagGap + t2.rightGapCount * 6 + 14;
+  if (tier2Needed <= availWidth) {
+    return;
+  }
+
+  // Tier 3: Tight — compact AI icon + uniform equal spacing across all items
+  toolbar.classList.add("is-tight-fmt");
+  const t3 = measureTier();
+  const totalGaps = Math.max(1, t3.visibleItems.length - 1);
+  const uniformGap = Math.max(2, Math.min(5, Math.floor((availWidth - t3.totalItemWidth) / totalGaps)));
+  toolbar.style.setProperty("--note-fmt-gap", `${uniformGap}px`);
+  toolbar.style.setProperty("--note-tag-extra-gap", "0px");
+}
+
+function setNoteSheetFormatExpanded(expanded) {
+  const entryModal = document.getElementById("entry-modal");
+  const toggleBtn = document.getElementById("note-fmt-toggle-btn");
+  if (entryModal) entryModal.classList.toggle("is-fmt-open", Boolean(expanded));
+  if (toggleBtn) {
+    toggleBtn.textContent = expanded ? "×" : "Aa";
+    toggleBtn.classList.toggle("is-close-fmt", Boolean(expanded));
+    toggleBtn.setAttribute("aria-expanded", expanded ? "true" : "false");
+    toggleBtn.setAttribute("title", expanded ? "收起格式工具" : "展开格式工具");
+  }
+  requestAnimationFrame(() => syncNoteToolbarFmtSpacing());
+}
+
+window.addEventListener("resize", () => {
+  if (document.getElementById("entry-modal")?.classList.contains("is-fmt-open")) {
+    syncNoteToolbarFmtSpacing();
+  }
+});
+
+function resetNoteModalAiState() {
+  noteModalAiState = { busy: false, undoSnapshot: null, todoSuggestion: null };
+  const bar = document.getElementById("note-ai-undo-bar");
+  const toTodoBtn = document.getElementById("note-ai-to-todo-btn");
+  const aiBtn = document.getElementById("note-ai-organize-btn");
+  if (bar) bar.hidden = true;
+  if (toTodoBtn) toTodoBtn.hidden = true;
+  if (aiBtn) {
+    aiBtn.classList.remove("is-busy");
+    const lbl = aiBtn.querySelector(".ai-organize-btn-label");
+    if (lbl) lbl.textContent = "AI 整理";
+  }
+}
+
+function formatAiPolishedNoteHtml(bodyText) {
+  return esc(String(bodyText || "").trim()).replace(/\n/g, "<br>");
+}
+
+async function runNoteModalAiOrganize() {
+  if (noteModalAiState.busy) return;
+  const editor = document.getElementById("modal-note-content");
+  const aiBtn = document.getElementById("note-ai-organize-btn");
+  if (!editor) return;
+  const rawPlain = notePlainText(editor.innerHTML, true).trim();
+  if (!rawPlain) {
+    showToast("请先输入小记内容，再点 AI 整理");
+    editor.focus();
+    return;
+  }
+  noteModalAiState.busy = true;
+  editor.classList.add("is-ai-shimmer");
+  if (aiBtn) {
+    aiBtn.classList.add("is-busy");
+    const lbl = aiBtn.querySelector(".ai-organize-btn-label");
+    if (lbl) lbl.textContent = "整理中…";
+  }
+  try {
+    const st = getNoteTagPickerState("note-tag-picker");
+    const snap = {
+      html: editor.innerHTML,
+      tags: [...st.selected],
+      autoDefault: Boolean(st.autoDefault)
+    };
+    const res = await organizeWithAI({
+      mode: "note",
+      text: rawPlain,
+      existingList: noteTags,
+      supabaseUrl: SUPABASE_URL,
+      supabaseKey: SUPABASE_PUBLISHABLE_KEY,
+      getAccessToken: () => session?.access_token || "",
+      refreshAccessToken: async () => {
+        try {
+          if (!cloud?.auth) return session?.access_token || "";
+          const refreshed = await cloud.auth.refreshSession();
+          if (refreshed?.data?.session?.access_token) {
+            session = refreshed.data.session;
+            return session.access_token;
+          }
+        } catch {}
+        return session?.access_token || "";
+      }
+    });
+    const r = res.result || {};
+    if (r.body) {
+      editor.innerHTML = formatAiPolishedNoteHtml(r.body);
+    }
+    if (Array.isArray(r.tags) && r.tags.length) {
+      ensureNoteTagsRegistered(r.tags);
+      renderNoteTagPicker(r.tags, "note-tag-picker", { autoDefault: false, promoteSelected: true });
+    }
+    noteModalAiState.undoSnapshot = snap;
+    noteModalAiState.todoSuggestion = r.todoSuggestion || null;
+    const bar = document.getElementById("note-ai-undo-bar");
+    const statusEl = document.getElementById("note-ai-undo-status");
+    const toTodoBtn = document.getElementById("note-ai-to-todo-btn");
+    if (statusEl) statusEl.textContent = `✦ 已由 ${res.providerLabel || "AI"} 整理`;
+    if (toTodoBtn) toTodoBtn.hidden = !noteModalAiState.todoSuggestion;
+    if (bar) bar.hidden = false;
+    refreshMobileSheetImeMetrics("entry-modal");
+  } catch (err) {
+    showToast(err?.message || "AI 整理失败，已保留原文");
+  } finally {
+    noteModalAiState.busy = false;
+    editor.classList.remove("is-ai-shimmer");
+    if (aiBtn) {
+      aiBtn.classList.remove("is-busy");
+      const lbl = aiBtn.querySelector(".ai-organize-btn-label");
+      if (lbl) lbl.textContent = "AI 整理";
+    }
+  }
+}
+
+function undoNoteModalAiOrganize() {
+  const snap = noteModalAiState.undoSnapshot;
+  const editor = document.getElementById("modal-note-content");
+  if (!snap || !editor) return;
+  editor.innerHTML = snap.html;
+  renderNoteTagPicker(snap.tags, "note-tag-picker", { autoDefault: snap.autoDefault, promoteSelected: false });
+  resetNoteModalAiState();
+  showToast("已撤销 AI 整理");
+}
+
+async function convertNoteAiSuggestionToTodo() {
+  const sug = noteModalAiState.todoSuggestion;
+  if (!sug || !sug.title) return;
+  const dueStart = sug.dueDateYmd
+    ? buildLocalIsoFromYmdHm(sug.dueDateYmd, sug.dueTimeHm || "", Boolean(sug.allDay))
+    : "";
+  const now = new Date().toISOString();
+  const entry = {
+    id: crypto.randomUUID(),
+    kind: "todos",
+    title: sug.title,
+    content: "来自小记 AI 识别",
+    tags: [],
+    data: {
+      entityType: "task",
+      status: "pending",
+      priority: [0, 1, 2, 3].includes(Number(sug.priority)) ? Number(sug.priority) : 0,
+      tagIds: [],
+      tagId: "",
+      completedAt: "",
+      dueStart,
+      allDay: Boolean(dueStart && sug.allDay),
+      dueEnd: "",
+      remindAt: "",
+      subtasks: [],
+      listMigratedAt: now
+    },
+    createdAt: now,
+    updatedAt: now
+  };
+  await saveTodoEntry(entry, { renderBoard: false });
+  noteModalAiState.todoSuggestion = null;
+  const toTodoBtn = document.getElementById("note-ai-to-todo-btn");
+  if (toTodoBtn) toTodoBtn.hidden = true;
+  showToast(`已添加到待办：${sug.title}`);
+}
+
+async function runInlineNoteAiOrganize(inlineEditor, btn) {
+  if (!inlineEditor || btn?.classList.contains("is-busy")) return;
+  const rawPlain = notePlainText(inlineEditor.innerHTML, true).trim();
+  if (!rawPlain) {
+    showToast("请先输入小记内容，再点 AI 整理");
+    inlineEditor.focus();
+    return;
+  }
+  const st = getNoteTagPickerState("note-tag-picker-inline");
+  const snap = { html: inlineEditor.innerHTML, tags: [...st.selected], autoDefault: Boolean(st.autoDefault) };
+  btn.classList.add("is-busy");
+  const lbl = btn.querySelector(".ai-organize-btn-label");
+  if (lbl) lbl.textContent = "整理中…";
+  try {
+    const res = await organizeWithAI({
+      mode: "note",
+      text: rawPlain,
+      existingList: noteTags,
+      supabaseUrl: SUPABASE_URL,
+      supabaseKey: SUPABASE_PUBLISHABLE_KEY,
+      getAccessToken: () => session?.access_token || ""
+    });
+    const r = res.result || {};
+    if (r.body) inlineEditor.innerHTML = formatAiPolishedNoteHtml(r.body);
+    if (Array.isArray(r.tags) && r.tags.length) {
+      ensureNoteTagsRegistered(r.tags);
+      renderNoteTagPicker(r.tags, "note-tag-picker-inline", { autoDefault: false, promoteSelected: true });
+    }
+    showToast(`✦ 已由 ${res.providerLabel || "AI"} 整理`, {
+      actionLabel: "撤销",
+      duration: 4200,
+      onAction: () => {
+        inlineEditor.innerHTML = snap.html;
+        renderNoteTagPicker(snap.tags, "note-tag-picker-inline", { autoDefault: snap.autoDefault, promoteSelected: false });
+      }
+    });
+  } catch (err) {
+    showToast(err?.message || "AI 整理失败，已保留原文");
+  } finally {
+    btn.classList.remove("is-busy");
+    if (lbl) lbl.textContent = "AI 整理";
+  }
+}
+
+document.getElementById("note-fmt-toggle-btn")?.addEventListener("click", () => {
+  const modal = document.getElementById("entry-modal");
+  const next = !modal?.classList.contains("is-fmt-open");
+  setNoteSheetFormatExpanded(next);
+});
+document.getElementById("note-tag-trigger-btn")?.addEventListener("click", (event) => {
+  event.stopPropagation();
+  if (OverlayStore.isPopoverOpen(NOTE_TAG_POPOVER_ID)) {
+    closeNoteTagComboboxPopover("toggle-btn");
+    return;
+  }
+  openNoteTagComboboxPopover("note-tag-picker", {
+    anchorEl: event.currentTarget,
+    focusSearch: false
+  });
+});
+document.getElementById("note-ai-organize-btn")?.addEventListener("click", () => {
+  void runNoteModalAiOrganize();
+});
+document.getElementById("note-ai-undo-btn")?.addEventListener("click", () => {
+  undoNoteModalAiOrganize();
+});
+document.getElementById("note-ai-to-todo-btn")?.addEventListener("click", () => {
+  void convertNoteAiSuggestionToTodo();
+});
 
 function ensureNoteTagPickerShell(pickerId) {
   const picker = document.getElementById(pickerId);
@@ -10537,6 +11434,18 @@ function triggerMobileQuickAdd() {
   else if (["skills", "assets"].includes(currentView)) openEntry(null, currentView);
   else openEntry(null, "notes");
 }
+function canAutoRunAiInBackground(mode, text) {
+  const cfg = readAiOrganizeConfig();
+  if (!cfg.voiceAutoOrganize) return false;
+  if (cfg.mode === "direct") {
+    const profile = getAiPresetProfile(cfg, cfg.preset);
+    return Boolean(profile.apiUrl && profile.apiKey && profile.model);
+  }
+  if (isCloudSignedIn()) return true;
+  if (mode === "todo" && cfg.localFastSimpleDate && String(text || "").trim().length <= 22) return true;
+  return false;
+}
+
 async function createQuickVoiceNote(rawText) {
   const trimmed = String(rawText || "").trim();
   if (!trimmed) return;
@@ -10568,14 +11477,53 @@ async function createQuickVoiceNote(rawText) {
       }
     });
   }
-  showToast(dailySummary ? `已同步至日常 · ${dailySummary}` : "已一键发送到小记", {
-    actionLabel: "编辑",
-    duration: 3600,
-    onAction: () => {
-      const latest = entries.find((item) => item.id === saved.id);
-      if (latest) openEntry(latest, "notes");
+  const willAutoAi = canAutoRunAiInBackground("note", trimmed) && trimmed.length >= 8;
+  showToast(
+    dailySummary
+      ? `已同步至日常 · ${dailySummary}`
+      : (willAutoAi ? "已存原文，AI 正在后台整理…" : "已一键发送到小记"),
+    {
+      actionLabel: "编辑",
+      duration: 3600,
+      onAction: () => {
+        const latest = entries.find((item) => item.id === saved.id);
+        if (latest) openEntry(latest, "notes");
+      }
     }
-  });
+  );
+  if (willAutoAi) {
+    const origHtml = html;
+    const origTags = [...tags];
+    void (async () => {
+      try {
+        const res = await organizeWithAI({
+          mode: "note",
+          text: trimmed,
+          existingList: noteTags,
+          supabaseUrl: SUPABASE_URL,
+          supabaseKey: SUPABASE_PUBLISHABLE_KEY,
+          getAccessToken: () => session?.access_token || ""
+        });
+        const current = entries.find((item) => item.id === saved.id && !item.data?.trashedAt);
+        if (!current) return;
+        const r = res.result || {};
+        const nextHtml = r.body ? formatAiPolishedNoteHtml(r.body) : origHtml;
+        const nextTags = Array.isArray(r.tags) && r.tags.length ? r.tags : origTags;
+        ensureNoteTagsRegistered(nextTags);
+        await saveNoteRecord(nextHtml, nextTags, saved.id, { silent: true, immediatePersist: true });
+        showToast(`✦ ${res.providerLabel || "AI"} 已自动整理小记`, {
+          actionLabel: "撤销",
+          duration: 4200,
+          onAction: () => {
+            void saveNoteRecord(origHtml, origTags, saved.id, { silent: true, immediatePersist: true });
+            showToast("已还原为语音原文");
+          }
+        });
+      } catch {
+        // Silent fallback: raw voice note is already safely saved
+      }
+    })();
+  }
 }
 async function createQuickVoiceTodo(rawText) {
   const trimmed = String(rawText || "").trim();
@@ -10603,6 +11551,7 @@ async function createQuickVoiceTodo(rawText) {
       tagId: tagIds[0] || "",
       completedAt: "",
       dueStart: voiceDate?.iso || "",
+      allDay: false,
       dueEnd: "",
       remindAt: "",
       subtasks: [],
@@ -10612,12 +11561,78 @@ async function createQuickVoiceTodo(rawText) {
     updatedAt: now
   };
   await saveTodoEntry(entry, { renderBoard: true });
-  const msg = voiceDate?.label ? `已创建待办（${voiceDate.label}）` : "已一键创建待办";
+  const willAutoAi = canAutoRunAiInBackground("todo", trimmed) && trimmed.length >= 4;
+  const msg = willAutoAi
+    ? "已存待办，AI 正在后台整理时间与子项…"
+    : (voiceDate?.label ? `已创建待办（${voiceDate.label}）` : "已一键创建待办");
   showToast(msg, {
     actionLabel: "编辑",
     duration: 3600,
     onAction: () => openTodoDialog("task", entry.id)
   });
+  if (willAutoAi) {
+    const origEntry = JSON.parse(JSON.stringify(entry));
+    void (async () => {
+      try {
+        const res = await organizeWithAI({
+          mode: "todo",
+          text: trimmed,
+          existingList: todoAllTags().map((t) => t.title).filter(Boolean),
+          supabaseUrl: SUPABASE_URL,
+          supabaseKey: SUPABASE_PUBLISHABLE_KEY,
+          getAccessToken: () => session?.access_token || ""
+        });
+        const current = entries.find((item) => item.id === entry.id && !item.data?.trashedAt);
+        if (!current) return;
+        const r = res.result || {};
+        const cfg = readAiOrganizeConfig();
+        const nextTagIds = [...(current.data?.tagIds || [])];
+        if (r.groupName) {
+          const { entry: gEntry } = findOrCreateGlobalTodoTag(r.groupName);
+          if (gEntry && !nextTagIds.includes(gEntry.id)) nextTagIds.push(gEntry.id);
+        }
+        const nextTagNames = [...new Set(nextTagIds.map((id) => todoLabelName(id)).filter(Boolean))];
+        const nextDueStart = r.dueDateYmd
+          ? buildLocalIsoFromYmdHm(r.dueDateYmd, r.dueTimeHm || "", Boolean(r.allDay || !r.dueTimeHm))
+          : (current.data?.dueStart || "");
+        const nextAllDay = r.dueDateYmd ? Boolean(r.allDay || !r.dueTimeHm) : Boolean(current.data?.allDay);
+        const nextSubtasks = Array.isArray(r.subtasks) && r.subtasks.length
+          ? r.subtasks.map((stTitle) => ({ id: crypto.randomUUID(), title: stTitle, completed: false }))
+          : (current.data?.subtasks || []);
+        const nextTitle = (r.title || current.title).slice(0, 120);
+        const nextContent = (cfg.keepRawInTodoNote && trimmed !== nextTitle && !current.content)
+          ? trimmed.slice(0, 4000)
+          : current.content;
+        const updated = {
+          ...current,
+          title: nextTitle,
+          content: nextContent,
+          tags: nextTagNames,
+          data: {
+            ...(current.data || {}),
+            priority: [1, 2, 3].includes(Number(r.priority)) ? Number(r.priority) : (current.data?.priority || 0),
+            tagIds: nextTagIds,
+            tagId: nextTagIds[0] || "",
+            dueStart: nextDueStart,
+            allDay: nextAllDay,
+            subtasks: nextSubtasks
+          },
+          updatedAt: new Date().toISOString()
+        };
+        await saveTodoEntry(updated, { renderBoard: true });
+        showToast(res.localFast ? "✦ 本机已识别待办时间（0 费用）" : `✦ ${res.providerLabel || "AI"} 已自动整理待办`, {
+          actionLabel: "撤销",
+          duration: 4200,
+          onAction: () => {
+            void saveTodoEntry({ ...origEntry, updatedAt: new Date().toISOString() }, { renderBoard: true });
+            showToast("已还原为语音原文");
+          }
+        });
+      } catch {
+        // Silent fallback: raw voice todo is already safely saved
+      }
+    })();
+  }
 }
 function initVoiceCapture() {
   if (voiceCapture) return voiceCapture;
@@ -12445,6 +13460,7 @@ function wipeLocalCloudSessionState({ removeDeviceId = true } = {}) {
   keysToClear.forEach((key) => { try { localStorage.removeItem(key); } catch {} });
   try { localStorage.setItem(MODE_KEY, "local"); } catch {}
   syncSettingsVoiceUi();
+  syncSettingsAiUi();
   renderAdminStorageCard();
 }
 
@@ -13539,6 +14555,7 @@ async function refreshAccountEntitlements() {
   };
 
   syncSettingsVoiceUi();
+  syncSettingsAiUi();
   renderAdminStorageCard();
   if (isAdmin) {
     void refreshAdminStorageUsage({ notifyOnWarn: true, silentError: true });
@@ -13660,6 +14677,7 @@ function openSettingsModal({ openSuperAdmin = false } = {}) {
   document.querySelector("#settings-sync-now").disabled = !(cloud && session);
   document.querySelector("#settings-update-box").hidden = true;
   syncSettingsVoiceUi();
+  syncSettingsAiUi();
   renderAdminStorageCard();
   setSuperAdminSubViewOpen(Boolean(openSuperAdmin), { immediate: true });
   if (isCloudSignedIn()) {
@@ -13897,6 +14915,167 @@ document.querySelector("#settings-voice-save")?.addEventListener("click", () => 
   saveVoiceAsrConfig({ mode, preset, apiUrl, model, appId, apiKey, hotwords });
   syncSettingsVoiceUi();
   showToast("语音识别设置已保存（仅存本机）");
+});
+
+function getSettingsAiCloudOptions() {
+  const paidAllowed = !isCloudSignedIn() || canUsePaidCloudVoice();
+  return Object.values(AI_CLOUD_PROVIDERS).map((item) => {
+    const blocked = !paidAllowed && item.paid;
+    return {
+      value: item.id,
+      label: item.label,
+      shortLabel: item.shortLabel,
+      badge: blocked ? "收费服务" : (item.badge || ""),
+      badgeKind: blocked ? "paid" : (item.badgeKind || ""),
+      disabled: blocked,
+      desc: blocked ? "当前账号暂不支持付费引擎，可选免费模型或本机直连" : item.desc
+    };
+  });
+}
+
+function syncSettingsAiUi() {
+  const cfg = readAiOrganizeConfig();
+  const signedIn = isCloudSignedIn();
+  const paidAllowed = canUsePaidCloudVoice();
+  const cloudBox = document.querySelector("#settings-ai-cloud-box");
+  const directBox = document.querySelector("#settings-ai-direct-box");
+  const statusEl = document.querySelector("#settings-ai-status");
+  const cloudLabelEl = document.querySelector("#settings-ai-cloud-provider-label");
+  const presetLabelEl = document.querySelector("#settings-ai-preset-label");
+  const urlEl = document.querySelector("#settings-ai-url");
+  const modelEl = document.querySelector("#settings-ai-model");
+  const keyEl = document.querySelector("#settings-ai-key");
+
+  document.querySelectorAll("#settings-ai-mode-seg [data-ai-mode-tab]").forEach((btn) => {
+    const active = btn.dataset.aiModeTab === cfg.mode;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-selected", active ? "true" : "false");
+  });
+  if (cloudBox) cloudBox.hidden = cfg.mode !== "cloud";
+  if (directBox) directBox.hidden = cfg.mode !== "direct";
+
+  const displayCloud = (signedIn && !paidAllowed && isPaidAiCloudProvider(cfg.cloudProvider)) ? "auto" : cfg.cloudProvider;
+  if (cloudLabelEl) {
+    cloudLabelEl.textContent = AI_CLOUD_PROVIDERS[displayCloud]?.shortLabel || "自动选择";
+  }
+  const presetMeta = AI_DIRECT_PRESETS[cfg.preset] || AI_DIRECT_PRESETS.aliyun_flash;
+  if (presetLabelEl) presetLabelEl.textContent = presetMeta.shortLabel || presetMeta.label;
+  if (urlEl) {
+    urlEl.placeholder = presetMeta.apiUrl || "https://...";
+    urlEl.value = cfg.apiUrl || "";
+  }
+  if (modelEl) {
+    modelEl.placeholder = presetMeta.model || "模型名称";
+    modelEl.value = cfg.model || "";
+  }
+  if (keyEl) {
+    keyEl.placeholder = presetMeta.keyPlaceholder || "粘贴你的 API Key";
+    keyEl.value = cfg.apiKey || "";
+  }
+  if (statusEl) {
+    if (cfg.mode === "direct") {
+      statusEl.textContent = cfg.apiUrl && cfg.apiKey
+        ? `已配置本机直连（${presetMeta.shortLabel}），点新建页「✦ AI 整理」即可用`
+        : "请选择服务预设并填写本机 API Key（仅存本机，不上传云端）";
+    } else if (!signedIn) {
+      statusEl.textContent = "云端模式需先登录账号，或切换「本机直连」填写自己的密钥";
+    } else {
+      const pName = AI_CLOUD_PROVIDERS[displayCloud]?.shortLabel || "自动选择";
+      statusEl.textContent = `云端已就绪（${pName}），自动复用已配置的阿里云 / 硅基密钥`;
+    }
+  }
+
+  const syncSwitch = (btnId, swId, on) => {
+    const b = document.querySelector(btnId);
+    const s = document.querySelector(swId);
+    if (b) b.setAttribute("aria-checked", on ? "true" : "false");
+    if (s) s.classList.toggle("is-on", Boolean(on));
+  };
+  syncSwitch("#settings-ai-voice-auto-btn", "#settings-ai-voice-auto-sw", cfg.voiceAutoOrganize);
+  syncSwitch("#settings-ai-keep-raw-btn", "#settings-ai-keep-raw-sw", cfg.keepRawInTodoNote);
+  syncSwitch("#settings-ai-local-fast-btn", "#settings-ai-local-fast-sw", cfg.localFastSimpleDate);
+}
+
+document.querySelector("#settings-ai-mode-seg")?.addEventListener("click", (event) => {
+  const tab = event.target.closest("[data-ai-mode-tab]");
+  if (!tab) return;
+  const mode = tab.dataset.aiModeTab === "direct" ? "direct" : "cloud";
+  const cfg = readAiOrganizeConfig();
+  if (cfg.mode === mode) return;
+  saveAiOrganizeConfig({ ...cfg, mode });
+  syncSettingsAiUi();
+  showToast(mode === "cloud" ? "AI 整理已切换为云端服务" : "AI 整理已切换为本机直连");
+});
+
+document.querySelector("#settings-ai-cloud-provider-btn")?.addEventListener("click", () => {
+  const cfg = readAiOrganizeConfig();
+  const options = getSettingsAiCloudOptions();
+  openSelectSheet({
+    title: "云端 AI 整理引擎",
+    subtitle: "推荐阿里云通义极速（可复用现有语音密钥），也支持豆包、DeepSeek 与免费模型",
+    value: cfg.cloudProvider || "auto",
+    options,
+    onSelect: (cloudProvider) => {
+      const latest = readAiOrganizeConfig();
+      saveAiOrganizeConfig({ ...latest, cloudProvider });
+      syncSettingsAiUi();
+      showToast(`已切换 AI 引擎：${AI_CLOUD_PROVIDERS[cloudProvider]?.shortLabel || cloudProvider}`);
+    }
+  });
+});
+
+document.querySelector("#settings-ai-preset-btn")?.addEventListener("click", () => {
+  const cfg = readAiOrganizeConfig();
+  const options = Object.values(AI_DIRECT_PRESETS).map((p) => ({
+    value: p.id,
+    label: p.label,
+    shortLabel: p.shortLabel,
+    badge: p.badge || "",
+    badgeKind: p.badgeKind || "",
+    desc: p.desc
+  }));
+  openSelectSheet({
+    title: "选择直连 AI 服务预设",
+    subtitle: "各家密钥按预设独立保存在当前设备，切换互不覆盖",
+    value: cfg.preset || "aliyun_flash",
+    options,
+    onSelect: (preset) => {
+      const latest = readAiOrganizeConfig();
+      const profile = getAiPresetProfile(latest, preset);
+      saveAiOrganizeConfig({ ...latest, preset, apiUrl: profile.apiUrl, model: profile.model, apiKey: profile.apiKey });
+      syncSettingsAiUi();
+    }
+  });
+});
+
+document.querySelector("#settings-ai-save")?.addEventListener("click", () => {
+  const cfg = readAiOrganizeConfig();
+  const apiUrl = (document.querySelector("#settings-ai-url")?.value || "").trim();
+  const model = (document.querySelector("#settings-ai-model")?.value || "").trim();
+  const apiKey = (document.querySelector("#settings-ai-key")?.value || "").trim();
+  if (!apiUrl || !model || !apiKey) {
+    showToast("请填写完整的接口地址、模型名称和 API Key");
+    return;
+  }
+  saveAiOrganizeConfig({ ...cfg, mode: "direct", apiUrl, model, apiKey });
+  syncSettingsAiUi();
+  showToast("AI 整理直连设置已保存（仅存本机）");
+});
+
+document.querySelector("#settings-ai-voice-auto-btn")?.addEventListener("click", () => {
+  const cfg = readAiOrganizeConfig();
+  saveAiOrganizeConfig({ ...cfg, voiceAutoOrganize: !cfg.voiceAutoOrganize });
+  syncSettingsAiUi();
+});
+document.querySelector("#settings-ai-keep-raw-btn")?.addEventListener("click", () => {
+  const cfg = readAiOrganizeConfig();
+  saveAiOrganizeConfig({ ...cfg, keepRawInTodoNote: !cfg.keepRawInTodoNote });
+  syncSettingsAiUi();
+});
+document.querySelector("#settings-ai-local-fast-btn")?.addEventListener("click", () => {
+  const cfg = readAiOrganizeConfig();
+  saveAiOrganizeConfig({ ...cfg, localFastSimpleDate: !cfg.localFastSimpleDate });
+  syncSettingsAiUi();
 });
 document.querySelector("#settings-sync-now").addEventListener("click", async () => {
   if (!cloud || !session) { showToast("请先登录云端账号"); return; }
