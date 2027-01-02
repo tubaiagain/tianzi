@@ -13,7 +13,8 @@ export const OVERLAY_Z = Object.freeze({
 const L4_CONFIRM_IDS = new Set([
   "app-confirm-modal",
   "note-action-modal",
-  "kb-trash-action-modal"
+  "kb-trash-action-modal",
+  "device-rename-modal"
 ]);
 
 const PORTAL_MODAL_IDS = [
@@ -40,6 +41,7 @@ const PORTAL_MODAL_IDS = [
   "kb-trash-modal",
   "kb-trash-action-modal",
   "kb-cmd-modal",
+  "device-rename-modal",
   "app-confirm-modal"
 ];
 

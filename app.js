@@ -93,6 +93,10 @@ const NOTE_PINNED_TAGS_KEY = "tianzi.note-pinned-tags.v1";
 const NOTE_DRAFT_KEY = "tianzi.note-draft.v1";
 const NOTE_PENDING_SYNC_KEY = "tianzi.note-pending-sync.v1";
 const PENDING_DELETE_KEY = "tianzi.pending-delete.v1";
+const DEVICE_ID_KEY = "tianzi.device-id.v1";
+const DEVICE_LOCAL_NAME_KEY = "tianzi.device-custom-name.v1";
+const DEVICE_STALE_MS = 14 * 86400000;
+const DEVICE_HEARTBEAT_INTERVAL_MS = 5 * 60 * 1000;
 const DEFAULT_NOTE_TAG = "随笔";
 const DRAFT_NOTE_TAG = "草稿";
 const DEFAULT_NOTE_TAGS = [DEFAULT_NOTE_TAG, DRAFT_NOTE_TAG];
@@ -140,6 +144,16 @@ let lastCloudSyncAt = 0;
 let cloudSyncPromise = null;
 let supabaseModule;
 let passwordSetupPending = ["invite", "recovery"].includes(new URLSearchParams(window.location.hash.slice(1)).get("type"));
+let userDevices = [];
+let userDevicesLoading = false;
+let userDevicesLoaded = false;
+let userDevicesTableMissing = false;
+let expandedAuthDeviceId = "";
+let lastDeviceHeartbeatAt = 0;
+let deviceSyncPromise = null;
+let forcedRemoteSignoutRunning = false;
+let voluntarySignoutRunning = false;
+let pendingDeviceRenameResolve = null;
 let inlineNoteDraft = "";
 let inlineNoteTags = [];
 let activeNoteTagFilter = "";
@@ -1535,6 +1549,7 @@ function setSyncLabel(text, state = "ok") {
   const mobileDot = document.querySelector("#mobile-sync-pill i");
   if (mobileLabel) mobileLabel.textContent = text;
   if (mobileDot) mobileDot.style.background = color;
+  syncAuthHeadSyncChip();
 }
 function countForKind(kind) { return kind === "novels" ? novelBooks().length : kind === "todos" ? todoTasks().filter((task) => !task.data?.trashedAt && task.data?.status !== "completed").length : kind === "notes" ? entries.filter((entry) => entry.kind === "notes" && !entry.data?.trashedAt).length : kind === "knowledge" ? entries.filter((entry) => entry.kind === "knowledge" && !entry.data?.trashedAt && entry.data?.deletedAt == null && entry.data?.entityType !== "kb" && entry.data?.entityType !== "kb_group").length : entries.filter((entry) => entry.kind === kind).length; }
 function updateCounts() { for (const [kind] of Object.entries(names)) { if (kind === "home") continue; const el = document.querySelector(`[data-count="${kind}"]`); if (el) el.textContent = countForKind(kind); } }
@@ -7757,6 +7772,12 @@ function showModal(id, options = {}) {
         if (resolve) resolve(false);
         return;
       }
+      if (id === "device-rename-modal") {
+        const resolve = pendingDeviceRenameResolve;
+        pendingDeviceRenameResolve = null;
+        if (resolve) resolve(null);
+        return;
+      }
       if (id === "todo-modal") {
         todoDialogDraft = null;
         if (document.activeElement && el.contains(document.activeElement)) {
@@ -8000,6 +8021,10 @@ function enhanceNativeSelect(selectEl, { title = "", subtitle = "", compact = fa
 function closeModal(id) {
   if (id === "app-confirm-modal") {
     settleAppConfirm(false);
+    return;
+  }
+  if (id === "device-rename-modal") {
+    settleDeviceRename(null);
     return;
   }
   closeLinkFloatingUi();
@@ -11854,6 +11879,704 @@ async function exportBackupFile({ kb, getPages } = {}) {
 }
 document.querySelector("#export-button").addEventListener("click", exportBackupFile);
 
+const AUTH_DEVICE_ICONS = {
+  desktop: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12.5" rx="2"/><path d="M8.5 20h7M12 16.5V20"/></svg>`,
+  android_app: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6.5" y="2.5" width="11" height="19" rx="2.4"/><path d="M10.5 18h3"/><circle cx="12" cy="8.5" r="1.4" fill="currentColor" stroke="none"/></svg>`,
+  mobile_web: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6.5" y="2.5" width="11" height="19" rx="2.4"/><path d="M10.5 18h3"/></svg>`,
+  tablet: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.5" y="3" width="15" height="18" rx="2.2"/><path d="M11 18h2"/></svg>`,
+  pencil: `<svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>`,
+  power: `<svg viewBox="0 0 24 24" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>`,
+  chevRight: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>`,
+  shieldCheck: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></svg>`,
+  warn: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4M12 17h.01"/></svg>`
+};
+
+function getCurrentDeviceIdIfAny() {
+  try {
+    const id = String(localStorage.getItem(DEVICE_ID_KEY) || "").trim();
+    return id.length >= 8 && id.length <= 80 ? id : "";
+  } catch { return ""; }
+}
+function getOrCreateCurrentDeviceId() {
+  const existing = getCurrentDeviceIdIfAny();
+  if (existing) return existing;
+  const created = (typeof crypto?.randomUUID === "function")
+    ? crypto.randomUUID()
+    : `dev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+  try { localStorage.setItem(DEVICE_ID_KEY, created); } catch {}
+  return created;
+}
+function readLocalDeviceCustomName() {
+  try { return String(localStorage.getItem(DEVICE_LOCAL_NAME_KEY) || "").trim().slice(0, 40); }
+  catch { return ""; }
+}
+function writeLocalDeviceCustomName(name) {
+  const clean = String(name || "").trim().slice(0, 40);
+  try {
+    if (clean) localStorage.setItem(DEVICE_LOCAL_NAME_KEY, clean);
+    else localStorage.removeItem(DEVICE_LOCAL_NAME_KEY);
+  } catch {}
+}
+function extractJwtSessionId(activeSession) {
+  const token = activeSession?.access_token;
+  if (!token || typeof token !== "string") return "";
+  try {
+    const part = token.split(".")[1];
+    if (!part) return "";
+    const normalized = part.replace(/-/g, "+").replace(/_/g, "/");
+    const padded = normalized.padEnd(normalized.length + (4 - normalized.length % 4) % 4, "=");
+    const payload = JSON.parse(atob(padded));
+    return String(payload?.session_id || "").trim().slice(0, 80);
+  } catch {
+    return "";
+  }
+}
+function detectCurrentDeviceProfile() {
+  const ua = navigator.userAgent || "";
+  const androidInfo = getAndroidBridgeInfo();
+  if (androidInfo) {
+    const verMatch = ua.match(/Android\s+([\d.]+)/i);
+    const androidVer = verMatch ? ` · Android ${verMatch[1]}` : "";
+    const shellVer = androidInfo.versionName ? ` v${androidInfo.versionName}` : "";
+    return {
+      deviceType: "android_app",
+      deviceName: "安卓客户端",
+      clientInfo: `天资安卓外壳${shellVer}${androidVer}`.slice(0, 120)
+    };
+  }
+  const isIpad = /iPad/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1);
+  const isIphone = /iPhone|iPod/i.test(ua);
+  const isAndroid = /Android/i.test(ua);
+  const isAndroidTablet = isAndroid && !/Mobile/i.test(ua);
+  const isWindows = /Windows NT/i.test(ua);
+  const isMac = /Macintosh|Mac OS X/i.test(ua) && !isIpad;
+  const isLinux = /Linux/i.test(ua) && !isAndroid;
+
+  let osLabel = "未知系统";
+  let osShort = "设备";
+  if (isIpad) {
+    const m = ua.match(/OS\s+([\d_]+)/i);
+    osLabel = m ? `iPadOS ${m[1].split("_")[0]}` : "iPadOS";
+    osShort = "iPad";
+  } else if (isIphone) {
+    const m = ua.match(/OS\s+([\d_]+)/i);
+    osLabel = m ? `iOS ${m[1].split("_")[0]}` : "iOS";
+    osShort = "iPhone";
+  } else if (isAndroid) {
+    const m = ua.match(/Android\s+([\d.]+)/i);
+    osLabel = m ? `Android ${m[1].split(".")[0]}` : "Android";
+    osShort = isAndroidTablet ? "Android 平板" : "Android";
+  } else if (isWindows) {
+    osLabel = "Windows";
+    osShort = "Windows";
+  } else if (isMac) {
+    osLabel = "macOS";
+    osShort = "macOS";
+  } else if (isLinux) {
+    osLabel = "Linux";
+    osShort = "Linux";
+  }
+
+  let browserName = "浏览器";
+  let browserVer = "";
+  if (/MicroMessenger/i.test(ua)) {
+    browserName = "微信内置浏览器";
+  } else if (/EdgA?\/([\d.]+)/i.test(ua)) {
+    browserName = "Edge";
+    browserVer = ua.match(/EdgA?\/(\d+)/i)?.[1] || "";
+  } else if (/OPR\/([\d.]+)/i.test(ua)) {
+    browserName = "Opera";
+    browserVer = ua.match(/OPR\/(\d+)/i)?.[1] || "";
+  } else if (/Firefox\/([\d.]+)/i.test(ua)) {
+    browserName = "Firefox";
+    browserVer = ua.match(/Firefox\/(\d+)/i)?.[1] || "";
+  } else if (/(?:Chrome|CriOS)\/([\d.]+)/i.test(ua)) {
+    browserName = "Chrome";
+    browserVer = ua.match(/(?:Chrome|CriOS)\/(\d+)/i)?.[1] || "";
+  } else if (/Safari\//i.test(ua)) {
+    browserName = "Safari";
+    browserVer = ua.match(/Version\/(\d+)/i)?.[1] || "";
+  }
+
+  const deviceType = (isIpad || isAndroidTablet)
+    ? "tablet"
+    : (isIphone || (isAndroid && !isAndroidTablet) || /Mobile/i.test(ua))
+      ? "mobile_web"
+      : "desktop";
+  const browserDisplay = browserVer ? `${browserName} ${browserVer}` : browserName;
+  const deviceName = `${osShort} · ${browserName}`.slice(0, 80);
+  const clientInfo = `${browserDisplay} · ${osLabel}`.slice(0, 120);
+  return { deviceType, deviceName, clientInfo };
+}
+function buildLocalFallbackCurrentDevice() {
+  const profile = detectCurrentDeviceProfile();
+  const nowIso = new Date().toISOString();
+  return {
+    deviceId: getOrCreateCurrentDeviceId(),
+    deviceName: profile.deviceName,
+    customName: readLocalDeviceCustomName(),
+    deviceType: profile.deviceType,
+    clientInfo: profile.clientInfo,
+    createdAt: nowIso,
+    lastActiveAt: nowIso,
+    isCurrent: true
+  };
+}
+function normalizeDeviceRow(row, currentId) {
+  return {
+    deviceId: String(row.device_id || ""),
+    deviceName: String(row.device_name || "未知设备"),
+    customName: String(row.custom_name || "").trim(),
+    deviceType: ["desktop", "android_app", "mobile_web", "tablet"].includes(row.device_type) ? row.device_type : "desktop",
+    clientInfo: String(row.client_info || ""),
+    createdAt: row.created_at || "",
+    lastActiveAt: row.last_active_at || row.created_at || "",
+    isCurrent: String(row.device_id || "") === currentId
+  };
+}
+function isMissingDevicesTableError(error) {
+  if (!error) return false;
+  const code = String(error.code || "").toUpperCase();
+  const msg = String(error.message || error.details || "").toLowerCase();
+  return code === "42P01" || code === "PGRST205" || code === "42883"
+    || (msg.includes("user_devices") && (msg.includes("does not exist") || msg.includes("schema cache") || msg.includes("not found")));
+}
+function isDeviceStale(dev) {
+  if (!dev || dev.isCurrent) return false;
+  const ts = Date.parse(dev.lastActiveAt || "");
+  return Number.isFinite(ts) && (Date.now() - ts >= DEVICE_STALE_MS);
+}
+function formatDeviceRelativeTime(iso, isCurrent = false) {
+  const ts = Date.parse(iso || "");
+  if (!Number.isFinite(ts)) return isCurrent ? "刚刚活跃" : "未知时间";
+  const diffMs = Math.max(0, Date.now() - ts);
+  if (isCurrent && diffMs < 3 * 60000) return "刚刚活跃";
+  if (diffMs < 2 * 60000) return "刚刚活跃";
+  if (diffMs < 60 * 60000) return `${Math.floor(diffMs / 60000)} 分钟前`;
+  const d = new Date(ts);
+  const now = new Date();
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+  if (sameDay) return `今天 ${hh}:${mm}`;
+  const yest = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  if (d.getFullYear() === yest.getFullYear() && d.getMonth() === yest.getMonth() && d.getDate() === yest.getDate()) {
+    return `昨天 ${hh}:${mm}`;
+  }
+  const days = Math.floor(diffMs / 86400000);
+  if (days < 365) return `${Math.max(1, days)} 天前`;
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+function formatDeviceDateTime(iso) {
+  const ts = Date.parse(iso || "");
+  if (!Number.isFinite(ts)) return "刚刚";
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+function settleDeviceRename(result) {
+  const resolve = pendingDeviceRenameResolve;
+  pendingDeviceRenameResolve = null;
+  OverlayStore.popModal("device-rename-modal", result !== null ? "confirm" : "cancel", { skipOnClose: true });
+  if (resolve) resolve(result);
+}
+function openDeviceRenameDialog(dev) {
+  if (pendingDeviceRenameResolve) settleDeviceRename(null);
+  const modal = document.getElementById("device-rename-modal");
+  const descEl = document.getElementById("device-rename-desc");
+  const inputEl = document.getElementById("device-rename-input");
+  if (!modal || !inputEl) return Promise.resolve(null);
+  if (descEl) {
+    descEl.textContent = `为「${dev.clientInfo || dev.deviceName}」设置易辨认的备注名称，留空将恢复默认名称。`;
+  }
+  inputEl.value = dev.customName || dev.deviceName || "";
+  showModal("device-rename-modal");
+  setTimeout(() => {
+    inputEl.focus();
+    inputEl.select();
+  }, 40);
+  return new Promise((resolve) => {
+    pendingDeviceRenameResolve = resolve;
+  });
+}
+document.querySelector("#device-rename-form")?.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const raw = document.querySelector("#device-rename-input")?.value ?? "";
+  settleDeviceRename(String(raw).trim().slice(0, 40));
+});
+
+function syncAuthHeadSyncChip() {
+  const chip = document.querySelector("#auth-head-sync-chip");
+  const textEl = document.querySelector("#auth-head-sync-text");
+  if (!chip || !textEl || !session) return;
+  const remaining = pendingRecordCount();
+  const hasWarn = Boolean(storageFailures.size || cloudReadIncomplete || remaining > 0);
+  chip.classList.toggle("is-warn", hasWarn);
+  if (storageFailures.size) textEl.textContent = "本机写入异常";
+  else if (cloudReadIncomplete) textEl.textContent = "云端未读全";
+  else if (remaining > 0) textEl.textContent = `${remaining} 条待同步`;
+  else textEl.textContent = "实时同步中";
+}
+function renderAuthDeviceItemHtml(dev) {
+  const displayName = dev.customName || dev.deviceName || "未知设备";
+  const isExpanded = expandedAuthDeviceId === dev.deviceId;
+  const stale = isDeviceStale(dev);
+  const currentBadge = dev.isCurrent ? `<span class="auth-device-tag">当前设备</span>` : "";
+  const androidBadge = dev.deviceType === "android_app" ? `<span class="auth-device-tag is-android">安卓外壳</span>` : "";
+  const staleBadge = stale ? `<span class="auth-device-tag is-stale">久未活跃</span>` : "";
+  const relTime = formatDeviceRelativeTime(dev.lastActiveAt, dev.isCurrent);
+  const relCls = dev.isCurrent ? "is-online" : (stale ? "is-warn" : "");
+  const iconSvg = AUTH_DEVICE_ICONS[dev.deviceType] || AUTH_DEVICE_ICONS.desktop;
+  const safeId = esc(dev.deviceId);
+  return `
+    <div class="auth-device-item-wrap" data-auth-device-wrap="${safeId}">
+      <div class="auth-device-item ${dev.isCurrent ? "is-current" : ""} ${stale ? "is-stale" : ""} ${isExpanded ? "is-expanded" : ""}">
+        <button type="button" class="auth-device-row" data-auth-device-toggle="${safeId}" aria-expanded="${isExpanded ? "true" : "false"}">
+          <span class="auth-device-ico">${iconSvg}</span>
+          <span class="auth-device-main">
+            <span class="auth-device-name-line">
+              <span class="auth-device-name" title="${esc(displayName)}">${esc(displayName)}</span>
+              ${currentBadge}${androidBadge}${staleBadge}
+            </span>
+            <span class="auth-device-meta">${esc(dev.clientInfo || dev.deviceName)} · <span class="${relCls}">${esc(relTime)}</span></span>
+          </span>
+          <span class="auth-device-chev">${AUTH_DEVICE_ICONS.chevRight}</span>
+        </button>
+        <div class="auth-device-expand-panel">
+          <div class="auth-device-expand-inner">
+            <div class="auth-device-expand-body">
+              <div class="auth-device-kv-list">
+                <div class="auth-device-kv-row"><span class="auth-device-kv-key">首次登录</span><span class="auth-device-kv-val">${esc(formatDeviceDateTime(dev.createdAt))}</span></div>
+                <div class="auth-device-kv-row"><span class="auth-device-kv-key">上次登录时间</span><span class="auth-device-kv-val">${esc(formatDeviceDateTime(dev.lastActiveAt))}</span></div>
+              </div>
+              <div class="auth-device-expand-btns ${dev.isCurrent ? "is-single" : ""}">
+                <button type="button" class="auth-dev-soft-btn" data-auth-device-rename="${safeId}">${AUTH_DEVICE_ICONS.pencil}<span>修改备注名</span></button>
+                ${dev.isCurrent ? "" : `<button type="button" class="auth-dev-soft-btn is-danger" data-auth-device-kick="${safeId}">${AUTH_DEVICE_ICONS.power}<span>远程下线</span></button>`}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+function renderAuthDevicesPanel() {
+  const container = document.querySelector("#auth-devices-container");
+  const noticeEl = document.querySelector("#auth-devices-notice");
+  const countEl = document.querySelector("#auth-device-count");
+  if (!container || !session) return;
+
+  const list = userDevices.length ? userDevices : [buildLocalFallbackCurrentDevice()];
+  const currentDev = list.find((d) => d.isCurrent) || buildLocalFallbackCurrentDevice();
+  const otherDevs = list.filter((d) => !d.isCurrent);
+  const totalCount = userDevicesTableMissing ? 1 : (otherDevs.length + 1);
+
+  if (countEl) {
+    countEl.textContent = userDevicesTableMissing ? "" : `· ${totalCount} 台`;
+    countEl.hidden = userDevicesTableMissing;
+  }
+
+  const remaining = pendingRecordCount();
+  const staleCount = otherDevs.filter(isDeviceStale).length;
+  if (noticeEl) {
+    let noticeText = "";
+    if (userDevicesTableMissing) {
+      noticeText = "云端尚未初始化登录设备表（public.user_devices），请在 Supabase SQL Editor 执行最新 supabase/schema.sql 后点右上角刷新；当前仍可使用「一键下线其他全部设备」。";
+    } else if (remaining > 0 && staleCount > 0) {
+      noticeText = `本机仍有 ${remaining} 条记录待同步，且有 ${staleCount} 台设备超过 14 天未活跃。`;
+    } else if (remaining > 0) {
+      noticeText = `本机仍有 ${remaining} 条记录待上传，退出当前设备前建议先等待同步完成。`;
+    } else if (staleCount > 0) {
+      noticeText = `检测到 ${staleCount} 台设备超过 14 天未活跃，点击该行展开可远程下线。`;
+    }
+    if (noticeText) {
+      noticeEl.innerHTML = `${AUTH_DEVICE_ICONS.warn}<span>${esc(noticeText)}</span>`;
+      noticeEl.hidden = false;
+    } else {
+      noticeEl.innerHTML = "";
+      noticeEl.hidden = true;
+    }
+  }
+
+  let html = `
+    <div class="auth-device-section">
+      <section class="app-sheet-card auth-device-current-card">
+        <div class="auth-device-list">${renderAuthDeviceItemHtml(currentDev)}</div>
+      </section>
+    </div>
+  `;
+
+  if (userDevicesLoading && !userDevicesLoaded) {
+    html += `
+      <div class="auth-device-section">
+        <div class="auth-device-group-head">
+          <span class="auth-device-group-label">其他已登录设备</span>
+        </div>
+        <section class="app-sheet-card">
+          <div class="auth-device-loading">正在读取已登录设备列表…</div>
+        </section>
+      </div>
+    `;
+  } else if (userDevicesTableMissing) {
+    html += `
+      <div class="auth-device-section">
+        <div class="auth-device-group-head">
+          <span class="auth-device-group-label">其他已登录设备</span>
+          <button type="button" class="auth-group-danger-btn" id="auth-kick-all-btn">一键下线其他全部</button>
+        </div>
+        <div class="auth-device-empty">
+          <strong>${AUTH_DEVICE_ICONS.shieldCheck} 等待同步云端设备列表</strong>
+          执行最新 schema.sql 后可查看各台设备详情与单独下线；你也可以直接点右上角一键下线其他全部设备。
+        </div>
+      </div>
+    `;
+  } else {
+    html += `
+      <div class="auth-device-section">
+        <div class="auth-device-group-head">
+          <span class="auth-device-group-label">其他已登录设备（${otherDevs.length}）</span>
+          ${otherDevs.length ? `<button type="button" class="auth-group-danger-btn" id="auth-kick-all-btn">一键下线全部</button>` : ""}
+        </div>
+        ${otherDevs.length
+          ? `<section class="app-sheet-card"><div class="auth-device-list">${otherDevs.map(renderAuthDeviceItemHtml).join("")}</div></section>`
+          : `<div class="auth-device-empty">
+               <strong>${AUTH_DEVICE_ICONS.shieldCheck} 暂无其他登录设备</strong>
+               当前仅此台设备登录了你的云端空间。
+             </div>`
+        }
+      </div>
+    `;
+  }
+
+  container.innerHTML = html;
+}
+
+function wipeLocalCloudSessionState({ removeDeviceId = true } = {}) {
+  cancelKnowledgeSaves();
+  if (realtimeChannel && cloud) {
+    const ch = realtimeChannel;
+    realtimeChannel = null;
+    void Promise.resolve().then(() => cloud.removeChannel(ch)).catch(() => {});
+  } else {
+    realtimeChannel = null;
+  }
+  lastCloudSyncAt = 0;
+  lastDeviceHeartbeatAt = 0;
+  cloudReadIncomplete = false;
+  volatilePending.clear();
+  remoteWrites.clear();
+  storageFailures.clear();
+  session = null;
+  entries = [];
+  userDevices = [];
+  userDevicesLoaded = false;
+  userDevicesLoading = false;
+  userDevicesTableMissing = false;
+  expandedAuthDeviceId = "";
+  noteTags = [...DEFAULT_NOTE_TAGS];
+  pinnedNoteTags = [];
+  noteTagsPendingRemoteSync = false;
+  noteTagsMutationSeq += 1;
+  inlineNoteDraft = "";
+  inlineNoteTags = [];
+  activeModalNoteState = null;
+  todoListScope = "all";
+  pendingStoredTodoListScope = "";
+  todoView = "all";
+  todoTagFilterId = "";
+  pendingStoredTodoTagFilterId = "";
+  const keysToClear = [
+    STORAGE_KEY,
+    NOTE_TAGS_KEY,
+    NOTE_PINNED_TAGS_KEY,
+    NOTE_DRAFT_KEY,
+    NOTE_PENDING_SYNC_KEY,
+    PENDING_DELETE_KEY,
+    NOTE_TO_KB_LAST_TARGET_KEY,
+    TODO_LIST_SCOPE_KEY,
+    TODO_VIEW_KEY,
+    TODO_TAG_FILTER_KEY,
+    TODO_REMINDER_KEY,
+    "tianzi.kb-recent.v1",
+    "tianzi.kb-split-layout.v1",
+    "tianzi.kb-group-collapsed.v1"
+  ];
+  if (removeDeviceId) keysToClear.push(DEVICE_ID_KEY, DEVICE_LOCAL_NAME_KEY);
+  keysToClear.forEach((key) => { try { localStorage.removeItem(key); } catch {} });
+  try { localStorage.setItem(MODE_KEY, "local"); } catch {}
+}
+
+async function handleRemotelyRevokedDevice() {
+  if (forcedRemoteSignoutRunning || voluntarySignoutRunning) return;
+  forcedRemoteSignoutRunning = true;
+  try {
+    if (cloud) {
+      try { await cloud.auth.signOut({ scope: "local" }); } catch {}
+    }
+    wipeLocalCloudSessionState({ removeDeviceId: true });
+    render();
+    authUi();
+    closeModal("device-rename-modal");
+    closeModal("password-modal");
+    closeModal("auth-modal");
+    showToast("当前设备已被远程下线，本机账号数据已全部移除");
+  } finally {
+    forcedRemoteSignoutRunning = false;
+  }
+}
+
+async function registerOrRefreshUserDevices({ touchHeartbeat = false, silent = true, isFreshLogin = false } = {}) {
+  if (!cloud || !session) return false;
+  if (deviceSyncPromise && !touchHeartbeat && !isFreshLogin) return deviceSyncPromise;
+  const owner = session.user.id;
+  const refreshBtn = document.querySelector("#auth-devices-refresh-btn");
+  if (!silent && refreshBtn) refreshBtn.classList.add("is-spinning");
+  userDevicesLoading = true;
+  if (!userDevicesLoaded) renderAuthDevicesPanel();
+
+  const run = (async () => {
+    try {
+      const deviceId = getOrCreateCurrentDeviceId();
+      const profile = detectCurrentDeviceProfile();
+      const sessionId = extractJwtSessionId(session);
+      const nowIso = new Date().toISOString();
+
+      let existing = null;
+      if (!isFreshLogin) {
+        const { data: selfRow, error: selfErr } = await cloud
+          .from("user_devices")
+          .select("device_id,custom_name,created_at,last_active_at,revoked_at")
+          .eq("user_id", owner)
+          .eq("device_id", deviceId)
+          .maybeSingle();
+        if (selfErr) {
+          if (isMissingDevicesTableError(selfErr)) {
+            userDevicesTableMissing = true;
+            userDevices = [buildLocalFallbackCurrentDevice()];
+            userDevicesLoaded = true;
+            return false;
+          }
+          throw selfErr;
+        }
+        existing = selfRow;
+        if (existing?.revoked_at) {
+          void handleRemotelyRevokedDevice();
+          return false;
+        }
+      }
+
+      if (session?.user?.id !== owner) return false;
+      const shouldUpsert = !existing || isFreshLogin || touchHeartbeat || (Date.now() - lastDeviceHeartbeatAt >= DEVICE_HEARTBEAT_INTERVAL_MS);
+      if (shouldUpsert) {
+        const customName = existing ? String(existing.custom_name || "") : readLocalDeviceCustomName();
+        const payload = {
+          user_id: owner,
+          device_id: deviceId,
+          session_id: sessionId,
+          device_name: profile.deviceName,
+          custom_name: customName.slice(0, 40),
+          device_type: profile.deviceType,
+          client_info: profile.clientInfo,
+          created_at: isFreshLogin ? nowIso : (existing?.created_at || nowIso),
+          last_active_at: nowIso,
+          revoked_at: null
+        };
+        const { error: upsertErr } = await cloud
+          .from("user_devices")
+          .upsert(payload, { onConflict: "user_id,device_id" });
+        if (upsertErr) {
+          if (isMissingDevicesTableError(upsertErr)) {
+            userDevicesTableMissing = true;
+            userDevices = [buildLocalFallbackCurrentDevice()];
+            userDevicesLoaded = true;
+            return false;
+          }
+          throw upsertErr;
+        }
+        lastDeviceHeartbeatAt = Date.now();
+        if (customName) writeLocalDeviceCustomName(customName);
+      }
+
+      if (session?.user?.id !== owner) return false;
+      const { data: rows, error: listErr } = await cloud
+        .from("user_devices")
+        .select("device_id,device_name,custom_name,device_type,client_info,created_at,last_active_at,revoked_at")
+        .eq("user_id", owner)
+        .is("revoked_at", null)
+        .order("last_active_at", { ascending: false });
+      if (listErr) {
+        if (isMissingDevicesTableError(listErr)) {
+          userDevicesTableMissing = true;
+          userDevices = [buildLocalFallbackCurrentDevice()];
+          userDevicesLoaded = true;
+          return false;
+        }
+        throw listErr;
+      }
+      if (session?.user?.id !== owner) return false;
+
+      userDevicesTableMissing = false;
+      const normalized = (rows || []).map((row) => normalizeDeviceRow(row, deviceId));
+      const selfEntry = normalized.find((d) => d.isCurrent);
+      if (selfEntry) {
+        writeLocalDeviceCustomName(selfEntry.customName);
+      } else {
+        normalized.unshift(buildLocalFallbackCurrentDevice());
+      }
+      userDevices = normalized;
+      userDevicesLoaded = true;
+      return true;
+    } catch (error) {
+      if (!userDevices.length) userDevices = [buildLocalFallbackCurrentDevice()];
+      userDevicesLoaded = true;
+      if (!silent) showToast(`刷新设备状态失败：${error?.message || "请检查网络"}`);
+      return false;
+    } finally {
+      userDevicesLoading = false;
+      if (refreshBtn) refreshBtn.classList.remove("is-spinning");
+      if (session?.user?.id === owner) {
+        authUi();
+        renderAuthDevicesPanel();
+      }
+    }
+  })().finally(() => {
+    if (deviceSyncPromise === run) deviceSyncPromise = null;
+  });
+
+  deviceSyncPromise = run;
+  return run;
+}
+
+async function renameUserDevice(deviceId) {
+  const list = userDevices.length ? userDevices : [buildLocalFallbackCurrentDevice()];
+  const dev = list.find((d) => d.deviceId === deviceId);
+  if (!dev) return;
+  const newName = await openDeviceRenameDialog(dev);
+  if (newName === null) return;
+  const prevName = dev.customName;
+  dev.customName = newName;
+  if (dev.isCurrent) writeLocalDeviceCustomName(newName);
+  renderAuthDevicesPanel();
+  if (!userDevicesTableMissing && cloud && session) {
+    const { error } = await cloud
+      .from("user_devices")
+      .update({ custom_name: newName })
+      .eq("user_id", session.user.id)
+      .eq("device_id", deviceId);
+    if (error) {
+      dev.customName = prevName;
+      if (dev.isCurrent) writeLocalDeviceCustomName(prevName);
+      renderAuthDevicesPanel();
+      showToast(`保存设备备注失败：${error.message || "请重试"}`);
+      return;
+    }
+  }
+  showToast(newName ? `已将设备备注设为「${newName}」` : "已恢复默认设备名称");
+}
+
+async function animateCollapseDeviceRow(deviceId) {
+  const prefersReduced = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+  const wrap = document.querySelector(`[data-auth-device-wrap="${CSS.escape(deviceId)}"]`);
+  if (!wrap || prefersReduced) return;
+  wrap.style.maxHeight = `${wrap.scrollHeight}px`;
+  await new Promise((r) => requestAnimationFrame(() => {
+    wrap.classList.add("is-collapsing");
+    setTimeout(r, 245);
+  }));
+}
+
+async function kickSingleUserDevice(deviceId) {
+  if (!cloud || !session) return;
+  const dev = userDevices.find((d) => d.deviceId === deviceId);
+  if (!dev || dev.isCurrent) return;
+  const displayName = dev.customName || dev.deviceName;
+  const confirmed = await showConfirmDialog({
+    title: "远程下线该设备？",
+    desc: `下线「${displayName}」后，该设备将退出云端登录并清除本机云端缓存，再次使用需重新输入密码登录。`,
+    confirmText: "确认下线",
+    danger: true
+  });
+  if (!confirmed || !session) return;
+
+  const owner = session.user.id;
+  let revokedOk = false;
+  try {
+    const { error: rpcErr } = await cloud.rpc("revoke_user_device_session", { target_device_id: deviceId });
+    if (!rpcErr) {
+      revokedOk = true;
+    } else {
+      const { error: updErr } = await cloud
+        .from("user_devices")
+        .update({ revoked_at: new Date().toISOString() })
+        .eq("user_id", owner)
+        .eq("device_id", deviceId);
+      if (updErr) throw updErr;
+      revokedOk = true;
+    }
+  } catch (error) {
+    showToast(`远程下线失败：${error?.message || "请重试"}`);
+    return;
+  }
+
+  if (revokedOk) {
+    await animateCollapseDeviceRow(deviceId);
+    userDevices = userDevices.filter((d) => d.deviceId !== deviceId);
+    if (expandedAuthDeviceId === deviceId) expandedAuthDeviceId = "";
+    authUi();
+    renderAuthDevicesPanel();
+    showToast(`已远程下线「${displayName}」`);
+  }
+}
+
+async function kickAllOtherUserDevices() {
+  if (!cloud || !session) return;
+  const others = userDevices.filter((d) => !d.isCurrent);
+  const confirmed = await showConfirmDialog({
+    title: others.length ? `下线其他全部 ${others.length} 台设备？` : "下线其他全部设备？",
+    desc: "除当前正在使用的这台设备外，其他所有已登录设备都会立即失效退出，并清除其本机云端缓存。",
+    confirmText: "一键下线",
+    danger: true
+  });
+  if (!confirmed || !session) return;
+
+  const owner = session.user.id;
+  const currentId = getOrCreateCurrentDeviceId();
+  const nowIso = new Date().toISOString();
+  try {
+    if (!userDevicesTableMissing) {
+      await cloud
+        .from("user_devices")
+        .update({ revoked_at: nowIso })
+        .eq("user_id", owner)
+        .neq("device_id", currentId)
+        .is("revoked_at", null);
+    }
+    const { error } = await cloud.auth.signOut({ scope: "others" });
+    if (error) throw error;
+  } catch (error) {
+    showToast(`一键下线失败：${error?.message || "请检查网络后重试"}`);
+    return;
+  }
+
+  const prefersReduced = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+  if (!prefersReduced && others.length) {
+    for (const dev of others) {
+      const wrap = document.querySelector(`[data-auth-device-wrap="${CSS.escape(dev.deviceId)}"]`);
+      if (wrap) {
+        wrap.style.maxHeight = `${wrap.scrollHeight}px`;
+        requestAnimationFrame(() => wrap.classList.add("is-collapsing"));
+        await new Promise((r) => setTimeout(r, 90));
+      }
+    }
+    await new Promise((r) => setTimeout(r, 175));
+  }
+  userDevices = userDevices.filter((d) => d.isCurrent);
+  if (!userDevices.length) userDevices = [buildLocalFallbackCurrentDevice()];
+  if (expandedAuthDeviceId && expandedAuthDeviceId !== currentId) expandedAuthDeviceId = "";
+  authUi();
+  renderAuthDevicesPanel();
+  showToast(others.length ? `已下线其他 ${others.length} 台设备` : "已下线其他全部设备，仅保留当前设备");
+}
+
 function authUi() {
   const label = document.querySelector("#account-label");
   const subtitle = document.querySelector("#account-subtitle");
@@ -11861,21 +12584,48 @@ function authUi() {
   const signout = document.querySelector("#signout-button");
   const passwordChange = document.querySelector("#password-change-button");
   const forgotPassword = document.querySelector("#forgot-password");
+  const authTitle = document.querySelector("#auth-title");
   const authSubtitle = document.querySelector("#auth-subtitle");
+  const authHeadMeta = document.querySelector("#auth-head-meta");
+  const authDeviceCount = document.querySelector("#auth-device-count");
+  const authRefreshBtn = document.querySelector("#auth-devices-refresh-btn");
   const signedCard = document.querySelector("#auth-signed-card");
   const signedEmail = document.querySelector("#auth-signed-email");
   if (session) {
-    label.textContent = session.user.email; subtitle.textContent = "云端同步已开启";
+    const devCount = userDevicesLoaded && !userDevicesTableMissing ? Math.max(1, userDevices.length) : 0;
+    label.textContent = session.user.email;
+    subtitle.textContent = devCount ? `云端同步 · ${devCount} 台设备` : "云端同步已开启";
     document.querySelector("#privacy-copy").textContent = "你的内容已登录保护";
-    setSyncLabel("已连接云端"); signout.hidden = false;
-    if (authSubtitle) authSubtitle.textContent = "已开启云端实时同步，各设备数据自动保持一致";
-    if (signedEmail) signedEmail.textContent = session.user.email || "已登录云端";
+    setSyncLabel("已连接云端");
+    signout.hidden = false;
+    if (authTitle) authTitle.textContent = "账号与设备";
+    if (authSubtitle) authSubtitle.hidden = true;
+    if (authHeadMeta) authHeadMeta.hidden = false;
+    if (authRefreshBtn) authRefreshBtn.hidden = false;
+    if (signedEmail) {
+      signedEmail.textContent = session.user.email || "已登录云端";
+      signedEmail.title = session.user.email || "";
+    }
+    if (authDeviceCount) {
+      authDeviceCount.textContent = devCount ? `· ${devCount} 台` : "";
+      authDeviceCount.hidden = !devCount;
+    }
+    syncAuthHeadSyncChip();
   } else {
     const cloudCached = configured() && localStorage.getItem(MODE_KEY) === "cloud";
-    label.textContent = "本地空间"; subtitle.textContent = configured() ? "本机保存 · 云同步" : "本机保存 · 设置";
+    label.textContent = "本地空间";
+    subtitle.textContent = configured() ? "本机保存 · 云同步" : "本机保存 · 设置";
     document.querySelector("#privacy-copy").textContent = configured() ? "内容保存在当前设备" : "当前为本机保存模式";
-    setSyncLabel(cloudCached ? "正在连接云端…" : "本机保存", cloudCached ? "busy" : "ok"); signout.hidden = true;
-    if (authSubtitle) authSubtitle.textContent = "使用你在 Supabase 后台创建的邮箱和密码登录";
+    setSyncLabel(cloudCached ? "正在连接云端…" : "本机保存", cloudCached ? "busy" : "ok");
+    signout.hidden = true;
+    if (authTitle) authTitle.textContent = "连接云端同步";
+    if (authSubtitle) {
+      authSubtitle.hidden = false;
+      authSubtitle.textContent = "使用你在 Supabase 后台创建的邮箱和密码登录";
+    }
+    if (authHeadMeta) authHeadMeta.hidden = true;
+    if (authDeviceCount) authDeviceCount.hidden = true;
+    if (authRefreshBtn) authRefreshBtn.hidden = true;
   }
   if (signedCard) signedCard.hidden = !session;
   document.querySelector("#auth-form").hidden = Boolean(session);
@@ -11892,7 +12642,23 @@ async function connectCloud() {
     const { data } = await cloud.auth.getSession();
     if (data.session) await activateSession(data.session);
     else await recoverInterruptedNoteDrafts();
-    cloud.auth.onAuthStateChange((_event, newSession) => { if (newSession) activateSession(newSession); else { session = null; authUi(); } });
+    cloud.auth.onAuthStateChange((event, newSession) => {
+      if (newSession) {
+        void activateSession(newSession);
+      } else {
+        const hadCloudSession = Boolean(session || localStorage.getItem(MODE_KEY) === "cloud");
+        if (event === "SIGNED_OUT" && hadCloudSession && !voluntarySignoutRunning && !forcedRemoteSignoutRunning) {
+          wipeLocalCloudSessionState({ removeDeviceId: true });
+          render();
+          authUi();
+          closeModal("auth-modal");
+          showToast("登录状态已失效，本机账号缓存已清除");
+          return;
+        }
+        session = null;
+        authUi();
+      }
+    });
   } catch (error) {
     showToast(`云端连接初始化失败：${error.message}`);
     await recoverInterruptedNoteDrafts();
@@ -12034,6 +12800,13 @@ async function subscribeCloudRealtime() {
     refreshAllNoteTagPickers();
     renderTagManager();
     if (currentView === "notes") render();
+  }).on("postgres_changes", { event: "*", schema: "public", table: "user_devices", filter: `user_id=eq.${session.user.id}` }, async (payload) => {
+    const selfId = getCurrentDeviceIdIfAny();
+    if (selfId && payload?.new?.device_id === selfId && payload?.new?.revoked_at) {
+      void handleRemotelyRevokedDevice();
+      return;
+    }
+    await registerOrRefreshUserDevices({ touchHeartbeat: false, silent: true });
   }).subscribe();
 }
 async function handleAppResume(force = false) {
@@ -12043,13 +12816,17 @@ async function handleAppResume(force = false) {
   if (force || channelDead || Date.now() - lastCloudSyncAt > 3000) {
     await syncCloudEntries({ silent: true, includeTags: true });
   }
+  if (force || channelDead || Date.now() - lastDeviceHeartbeatAt >= DEVICE_HEARTBEAT_INTERVAL_MS) {
+    void registerOrRefreshUserDevices({ touchHeartbeat: true, silent: true });
+  }
 }
-async function activateSession(newSession) {
+async function activateSession(newSession, { isFreshLogin = false } = {}) {
   const alreadyActive = session?.user?.id === newSession?.user?.id;
   session = newSession;
   authUi();
   if (alreadyActive) {
     await subscribeCloudRealtime();
+    if (isFreshLogin) void registerOrRefreshUserDevices({ touchHeartbeat: true, silent: true, isFreshLogin: true });
     return !cloudReadIncomplete && lastCloudSyncAt > 0;
   }
   if (passwordSetupPending) showModal("password-modal");
@@ -12074,9 +12851,49 @@ async function activateSession(newSession) {
   setSyncLabel("已同步");
   checkTodoReminders();
   await subscribeCloudRealtime();
+  void registerOrRefreshUserDevices({ touchHeartbeat: true, silent: true, isFreshLogin });
   return true;
 }
-document.querySelector("#account-button").addEventListener("click", () => { document.querySelector("#auth-error").textContent = ""; document.querySelector("#auth-title").textContent = session ? "云端账号" : "连接云端同步"; showModal("auth-modal"); });
+document.querySelector("#account-button").addEventListener("click", () => {
+  document.querySelector("#auth-error").textContent = "";
+  authUi();
+  if (session) {
+    renderAuthDevicesPanel();
+    void registerOrRefreshUserDevices({ touchHeartbeat: true, silent: true });
+  }
+  showModal("auth-modal");
+});
+document.querySelector("#auth-devices-refresh-btn")?.addEventListener("click", () => {
+  if (!cloud || !session) return;
+  void registerOrRefreshUserDevices({ touchHeartbeat: true, silent: false }).then((ok) => {
+    if (ok) showToast("已刷新登录设备状态");
+  });
+});
+document.querySelector("#auth-devices-container")?.addEventListener("click", (event) => {
+  const renameBtn = event.target.closest("[data-auth-device-rename]");
+  if (renameBtn) {
+    event.stopPropagation();
+    void renameUserDevice(renameBtn.dataset.authDeviceRename);
+    return;
+  }
+  const kickBtn = event.target.closest("[data-auth-device-kick]");
+  if (kickBtn) {
+    event.stopPropagation();
+    void kickSingleUserDevice(kickBtn.dataset.authDeviceKick);
+    return;
+  }
+  if (event.target.closest("#auth-kick-all-btn")) {
+    event.stopPropagation();
+    void kickAllOtherUserDevices();
+    return;
+  }
+  const toggleBtn = event.target.closest("[data-auth-device-toggle]");
+  if (toggleBtn) {
+    const id = toggleBtn.dataset.authDeviceToggle;
+    expandedAuthDeviceId = expandedAuthDeviceId === id ? "" : id;
+    renderAuthDevicesPanel();
+  }
+});
 document.querySelector("#auth-form").addEventListener("submit", async (event) => {
   event.preventDefault(); if (!cloud) return;
   const email = event.currentTarget.elements.email.value.trim(); const password = event.currentTarget.elements.password.value;
@@ -12084,7 +12901,7 @@ document.querySelector("#auth-form").addEventListener("submit", async (event) =>
   const { data, error } = await cloud.auth.signInWithPassword({ email, password });
   document.querySelector("#auth-submit").disabled = false; document.querySelector("#auth-submit").textContent = "登录并同步";
   if (error) { document.querySelector("#auth-error").textContent = error.message; return; }
-  await activateSession(data.session);
+  await activateSession(data.session, { isFreshLogin: true });
   const ok = await (cloudSyncPromise || !cloudReadIncomplete);
   closeModal("auth-modal");
   showToast(ok && !pendingRecordCount() && !storageFailures.size ? "已连接云端，内容同步完成" : "已登录，请检查同步状态");
@@ -12093,22 +12910,33 @@ document.querySelector("#signout-button").addEventListener("click", async () => 
   if (!cloud) return;
   flushScheduledPersist();
   flushKnowledgeSaves();
-  if (pendingRecordCount() || storageFailures.size) {
-    const leave = await showConfirmDialog({
-      title: "仍有未同步内容", desc: "退出会清除本机缓存，未上传的修改可能丢失。建议先完成同步，或导出包含密码的备份。",
-      confirmText: "仍然退出", danger: true
-    });
-    if (!leave) return;
+  const hasUnsynced = Boolean(pendingRecordCount() || storageFailures.size);
+  const leave = await showConfirmDialog({
+    title: hasUnsynced ? "仍有未同步内容，确认退出？" : "退出当前设备账号？",
+    desc: hasUnsynced
+      ? "退出后将从本设备中全部移除当前账号数据，未上传的修改将丢失。建议先完成同步或导出备份，再退出当前设备。"
+      : "退出后，当前账号的本地缓存数据将从本设备中全部移除，不留痕迹（适用于临时设备或公共电脑登录；云端与其他设备上的数据不受影响）。",
+    confirmText: hasUnsynced ? "仍然退出并移除" : "退出并移除本机数据",
+    danger: true
+  });
+  if (!leave) return;
+  voluntarySignoutRunning = true;
+  try {
+    const owner = session?.user?.id;
+    const currentId = getCurrentDeviceIdIfAny();
+    if (owner && currentId && !userDevicesTableMissing) {
+      try { await cloud.from("user_devices").delete().eq("user_id", owner).eq("device_id", currentId); } catch {}
+    }
+    try { await cloud.auth.signOut({ scope: "local" }); } catch {}
+    wipeLocalCloudSessionState({ removeDeviceId: true });
+    render();
+    authUi();
+    closeModal("auth-modal");
+    showToast("已退出当前设备，本机账号数据已全部移除");
+  } finally {
+    voluntarySignoutRunning = false;
   }
-  cancelKnowledgeSaves();
-  await cloud.auth.signOut();
-  lastCloudSyncAt = 0;
-  cloudReadIncomplete = false;
-  volatilePending.clear();
-  remoteWrites.clear();
-  storageFailures.clear();
-  localStorage.removeItem(PENDING_DELETE_KEY);
-  session = null; entries = []; noteTagsPendingRemoteSync = false; noteTagsMutationSeq += 1; inlineNoteDraft = ""; inlineNoteTags = []; activeModalNoteState = null; todoListScope = "all"; pendingStoredTodoListScope = ""; todoView = "all"; todoTagFilterId = ""; pendingStoredTodoTagFilterId = ""; localStorage.removeItem(STORAGE_KEY); localStorage.removeItem(NOTE_DRAFT_KEY); localStorage.removeItem(NOTE_PENDING_SYNC_KEY); localStorage.removeItem(TODO_LIST_SCOPE_KEY); localStorage.removeItem(TODO_VIEW_KEY); localStorage.removeItem(TODO_TAG_FILTER_KEY); localStorage.setItem(MODE_KEY, "local"); render(); authUi(); closeModal("auth-modal"); showToast("已退出云端账号"); });
+});
 document.querySelector("#password-change-button").addEventListener("click", () => { document.querySelector("#password-form").reset(); document.querySelector("#password-error").textContent = ""; showModal("password-modal"); });
 document.querySelector("#forgot-password").addEventListener("click", async () => {
   const email = document.querySelector("#auth-form").elements.email.value.trim();

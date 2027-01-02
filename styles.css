@@ -7775,14 +7775,503 @@ html.tz-ime-active #todo-modal.todo-sheet-mode .todo-dialog,
 .auth-sheet-backdrop .auth-error:empty{
   display:none
 }
-.auth-signed-card .password-change-button,
-.auth-signed-card .signout-link{
-  margin:0;
-  width:100%;
-  border-radius:0;
+.auth-head-actions{
+  flex:none;
+  display:inline-flex;
+  align-items:center;
+  gap:6px
+}
+.auth-head-icon-btn{
+  flex:none;
+  width:30px;
+  height:30px;
+  border:0;
+  border-radius:50%;
+  background:#eaebe4;
+  color:#5c635c;
+  display:grid;
+  place-items:center;
+  padding:0;
+  cursor:pointer;
+  transition:background-color 140ms ease,color 140ms ease,transform 120ms ease
+}
+.auth-head-icon-btn[hidden]{
+  display:none
+}
+.auth-head-icon-btn:hover{
+  background:#dfe2d8;
+  color:#1f2421
+}
+.auth-head-icon-btn:active{
+  transform:scale(.94)
+}
+.auth-head-icon-btn.is-spinning svg{
+  animation:tzDeviceSpin .65s linear infinite
+}
+@keyframes tzDeviceSpin{
+  to{transform:rotate(360deg)}
+}
+.auth-head-meta{
+  margin-top:5px;
+  display:flex;
+  align-items:center;
+  gap:7px;
+  min-width:0;
+  max-width:100%
+}
+.auth-head-meta[hidden]{
+  display:none
+}
+.auth-head-email{
+  font:400 12px/1.35 "DM Sans","Noto Sans SC",sans-serif;
+  color:#7c837b;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+  min-width:0
+}
+.auth-head-sync-chip{
+  flex:none;
+  display:inline-flex;
+  align-items:center;
+  gap:4.5px;
+  padding:2.5px 8px;
+  border-radius:999px;
+  background:#edf3ee;
+  color:#284638;
+  font:600 11px/1.25 "Noto Sans SC",sans-serif;
+  white-space:nowrap
+}
+.auth-head-sync-chip.is-warn{
+  background:#f8efe4;
+  color:#9e632f
+}
+.auth-sync-dot{
+  width:6px;
+  height:6px;
+  border-radius:50%;
+  background:#4e8c63;
+  flex:none
+}
+.auth-head-sync-chip.is-warn .auth-sync-dot{
+  background:#c88757
+}
+.auth-signed-panel{
+  display:flex;
+  flex-direction:column;
+  gap:12px;
+  min-width:0
+}
+.auth-signed-panel[hidden]{
+  display:none
+}
+.auth-devices-notice{
+  padding:9px 12px;
+  border-radius:12px;
+  background:#f9f2e7;
+  border:1px solid #eadcc6;
+  color:#825629;
+  font:500 12px/1.55 "Noto Sans SC",sans-serif;
+  display:flex;
+  align-items:flex-start;
+  gap:8px;
+  min-width:0;
+  overflow-wrap:anywhere
+}
+.auth-devices-notice[hidden]{
+  display:none
+}
+.auth-devices-notice svg{
+  flex:none;
+  margin-top:2px;
+  color:#b57738
+}
+.auth-devices-container{
+  display:flex;
+  flex-direction:column;
+  gap:14px;
+  min-width:0
+}
+.auth-device-section{
+  display:flex;
+  flex-direction:column;
+  gap:7px;
+  min-width:0
+}
+.auth-device-group-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  padding:2px 4px 0
+}
+.auth-device-group-label{
+  font:600 12px/1.3 "Noto Sans SC",sans-serif;
+  color:#8c9188
+}
+.auth-group-danger-btn{
   border:0;
   background:transparent;
-  text-align:left
+  padding:2px 7px;
+  border-radius:6px;
+  font:600 11.5px/1.25 "Noto Sans SC",sans-serif;
+  color:#b84a39;
+  cursor:pointer;
+  transition:background-color 140ms ease
+}
+.auth-group-danger-btn[hidden]{
+  display:none
+}
+.auth-group-danger-btn:hover{
+  background:#fbf0ee
+}
+.auth-device-current-card{
+  border-color:#d7e2d9;
+  background:linear-gradient(180deg,#fafcfa 0%,#ffffff 100%)
+}
+.auth-device-list{
+  display:flex;
+  flex-direction:column;
+  min-width:0
+}
+.auth-device-item-wrap{
+  overflow:hidden;
+  max-height:280px;
+  transition:max-height 240ms ease-out,opacity 220ms ease-out,transform 240ms ease-out
+}
+.auth-device-item-wrap.is-collapsing{
+  max-height:0!important;
+  opacity:0;
+  transform:scale(.97)
+}
+.auth-device-item{
+  position:relative;
+  min-width:0
+}
+.auth-device-item-wrap+.auth-device-item-wrap .auth-device-item::before{
+  content:"";
+  position:absolute;
+  left:58px;
+  right:15px;
+  top:0;
+  height:1px;
+  background:#efefea;
+  pointer-events:none
+}
+.auth-device-row{
+  width:100%;
+  border:0;
+  background:transparent;
+  padding:13px 14px;
+  display:flex;
+  align-items:center;
+  gap:12px;
+  text-align:left;
+  cursor:pointer;
+  min-width:0;
+  transition:background-color 140ms ease
+}
+.auth-device-row:hover{
+  background:rgba(242,245,240,.58)
+}
+.auth-device-row:active{
+  background:#eff3ee
+}
+.auth-device-item.is-expanded .auth-device-row{
+  padding-bottom:10px
+}
+.auth-device-ico{
+  width:36px;
+  height:36px;
+  flex:none;
+  border-radius:11px;
+  background:#f3f4ef;
+  color:#4f5c52;
+  display:grid;
+  place-items:center
+}
+.auth-device-item.is-current .auth-device-ico{
+  background:#edf3ee;
+  color:#284638
+}
+.auth-device-item.is-stale .auth-device-ico{
+  background:#f7f1e8;
+  color:#9e6b37
+}
+.auth-device-main{
+  flex:1;
+  min-width:0
+}
+.auth-device-name-line{
+  display:flex;
+  align-items:center;
+  gap:6px;
+  min-width:0
+}
+.auth-device-name{
+  font:600 14px/1.35 "Noto Sans SC",sans-serif;
+  color:#1f2421;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+  min-width:0
+}
+.auth-device-tag{
+  flex:none;
+  font:600 10.5px/1.15 "Noto Sans SC",sans-serif;
+  padding:2.5px 7px;
+  border-radius:999px;
+  background:#edf3ee;
+  color:#284638
+}
+.auth-device-tag.is-android{
+  background:#eef3f0;
+  color:#3d5a4b
+}
+.auth-device-tag.is-stale{
+  background:#f8efe4;
+  color:#a1642b
+}
+.auth-device-meta{
+  margin-top:3px;
+  font:400 11.5px/1.4 "Noto Sans SC",sans-serif;
+  color:#8b9088;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap
+}
+.auth-device-meta .is-online{
+  color:#3e6b4f;
+  font-weight:500
+}
+.auth-device-meta .is-warn{
+  color:#a8672b;
+  font-weight:500
+}
+.auth-device-chev{
+  flex:none;
+  width:22px;
+  height:22px;
+  display:grid;
+  place-items:center;
+  color:#a8ada5;
+  transition:transform 190ms ease,color 140ms ease
+}
+.auth-device-item.is-expanded .auth-device-chev{
+  transform:rotate(90deg);
+  color:#284638
+}
+.auth-device-expand-panel{
+  display:grid;
+  grid-template-rows:0fr;
+  transition:grid-template-rows 210ms cubic-bezier(.22,1,.36,1)
+}
+.auth-device-item.is-expanded .auth-device-expand-panel{
+  grid-template-rows:1fr
+}
+.auth-device-expand-inner{
+  overflow:hidden
+}
+.auth-device-expand-body{
+  padding:0 14px 13px 62px;
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+  min-width:0
+}
+.auth-device-kv-list{
+  display:flex;
+  flex-direction:column;
+  gap:6px;
+  padding-top:8px;
+  border-top:1px solid #ecece4;
+  min-width:0
+}
+.auth-device-kv-row{
+  display:flex;
+  align-items:baseline;
+  justify-content:space-between;
+  gap:12px;
+  font:400 12px/1.45 "Noto Sans SC",sans-serif;
+  min-width:0
+}
+.auth-device-kv-key{
+  color:#8c9188;
+  flex:none
+}
+.auth-device-kv-val{
+  color:#323934;
+  font-weight:500;
+  text-align:right;
+  font-variant-numeric:tabular-nums;
+  min-width:0;
+  overflow-wrap:anywhere
+}
+.auth-device-expand-btns{
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:8px;
+  min-width:0
+}
+.auth-device-expand-btns.is-single{
+  grid-template-columns:minmax(0,1fr)
+}
+.auth-dev-soft-btn{
+  height:34px;
+  border:0;
+  border-radius:9.5px;
+  padding:0 12px;
+  background:#eceee8;
+  color:#2f3b34;
+  font:600 12.5px/1 "Noto Sans SC",sans-serif;
+  cursor:pointer;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:5.5px;
+  white-space:nowrap;
+  transition:background-color 140ms ease,color 140ms ease,transform 120ms ease
+}
+.auth-dev-soft-btn:hover{
+  background:#e2e8e1;
+  color:#284638
+}
+.auth-dev-soft-btn:active{
+  transform:scale(.98)
+}
+.auth-dev-soft-btn.is-danger{
+  background:#f8ebe8;
+  color:#b84a39
+}
+.auth-dev-soft-btn.is-danger:hover{
+  background:#f3ddd8;
+  color:#9b3728
+}
+.auth-dev-soft-btn:disabled{
+  opacity:.5;
+  cursor:not-allowed
+}
+.auth-device-empty{
+  padding:16px;
+  text-align:center;
+  background:#fff;
+  border:1px dashed #d9dcd3;
+  border-radius:14px;
+  color:#7c847c;
+  font:400 12px/1.55 "Noto Sans SC",sans-serif
+}
+.auth-device-empty strong{
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  gap:6px;
+  color:#284638;
+  font-weight:600;
+  font-size:13px;
+  margin-bottom:3px
+}
+.auth-device-loading{
+  padding:18px 16px;
+  text-align:center;
+  color:#8b9088;
+  font:400 12.5px/1.4 "Noto Sans SC",sans-serif
+}
+.auth-sec-bottom{
+  margin-top:2px;
+  padding-top:10px;
+  border-top:1px solid #e7e7df;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  gap:5px
+}
+.auth-sec-links-row{
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:6px;
+  flex-wrap:wrap
+}
+.auth-sec-link{
+  margin:0;
+  border:0;
+  background:transparent;
+  padding:6px 11px;
+  border-radius:999px;
+  font:500 12.5px/1.2 "Noto Sans SC",sans-serif;
+  color:#535c55;
+  cursor:pointer;
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  transition:background-color 140ms ease,color 140ms ease
+}
+.auth-sec-link[hidden]{
+  display:none
+}
+.auth-sec-link:hover{
+  background:#e9ece6;
+  color:#284638
+}
+.auth-sec-link.is-danger{
+  color:#b84a39
+}
+.auth-sec-link.is-danger:hover{
+  background:#fbf0ee
+}
+.auth-sec-dot{
+  color:#cfd2c9;
+  font-size:11px;
+  user-select:none
+}
+.auth-sec-hint{
+  margin:0;
+  font:400 11px/1.45 "Noto Sans SC",sans-serif;
+  color:#939890;
+  text-align:center
+}
+.device-rename-form{
+  display:flex;
+  flex-direction:column;
+  gap:14px;
+  margin-top:12px
+}
+.device-rename-form .modal-actions{
+  margin-top:0
+}
+.device-rename-input{
+  width:100%;
+  height:42px;
+  border:1px solid #cfd8cf;
+  border-radius:11px;
+  padding:0 12px;
+  font:500 14px/1.2 "Noto Sans SC",sans-serif;
+  color:#1f2421;
+  background:#fff;
+  outline:0;
+  transition:border-color 140ms ease,box-shadow 140ms ease
+}
+.device-rename-input:focus{
+  border-color:#496c57;
+  box-shadow:0 0 0 3px rgba(73,108,87,.14)
+}
+@media(max-width:700px){
+  .device-rename-input{
+    font-size:16px
+  }
+  .auth-device-expand-body{
+    padding:0 14px 13px 16px
+  }
+}
+@media(prefers-reduced-motion:reduce){
+  .auth-device-item-wrap,
+  .auth-device-expand-panel,
+  .auth-device-chev{
+    transition:none
+  }
+  .auth-head-icon-btn.is-spinning svg{
+    animation:none
+  }
 }
 
 /* Note History Sheet (matching Recycle Bin cards) */
