@@ -1,5 +1,12 @@
 # Agent maintenance instructions
 
+## User communication rule (mandatory — plain Chinese, no code jargon)
+
+- The user is non-technical and does NOT read code. In ALL replies, summaries, worktree introductions, and sync/release reports:
+  - Use **short, plain everyday Chinese** focused on **user-visible features and outcomes**.
+  - **Avoid dumping English code jargon** (no branch slugs, filenames, function/variable names, CSS selectors, SQL table/function names, or commit hashes) unless the user explicitly asks for them.
+  - Only include exact copy-pasteable SQL/commands inside a clearly labeled manual action block when the user truly has to run them, with plain-Chinese step-by-step instructions.
+
 ## Multi-AI & multi-branch parallel collaboration (mandatory, Scheme C)
 
 Multiple AI tools or parallel conversations may edit this repo concurrently. Follow automatically without extra user prompts:
@@ -20,21 +27,21 @@ Check `git branch --show-current`, `git status --short`, and active worktrees (`
 3. **Avoid merge hotspots**: Do **NOT** edit `README.md`, `开发者须知/*`, `?v=`, `APP_WEB_VERSION`, or `version.json`. Worktrees default to `快速模式` (deferring handoff/commit/push until `同步` or `批量合并`). Only when user explicitly opts out of `快速模式`, write `<WT_DIR>/docs/pending/<branch-slug>.md` (replace `/` with `-`: `所属模块`、`改动摘要`、`Bug 复盘草稿`【Bug 必填现象/根因/防错】、`合并与发布注意事项`), explicitly stage & push `-u origin <BRANCH>`.
 4. **Preview & closing**: Serve `<WT_DIR>` on `.wt-port` (`8001–8099`, never `8000`). Report `<WT_DIR>`, `<BRANCH>`, preview URL, and remind user to run `合并上线` / `合并 <BRANCH>` or `批量合并` in `main`.
 
-### 3. Serial & Batch Merge SOP (`合并上线` / `合并 <branch>` / `批量合并` / `同步当前所有 worktree`)
+### 3. Serial & Batch Merge SOP (`合并上线` / `合并 <branch>` / `批量合并` / `同步当前所有 worktree` / `全部同步`)
 
-Triggered in a main-repo `main` conversation (in Mode A separate windows, instruct user to run merge in `main`; Mode B also accepts `合并上线` for its own `<BRANCH>`). Run strictly in order against `<MainRoot>` on `main`:
+Triggered in a main-repo `main` conversation (in Mode A separate windows, instruct user to run merge in `main`; Mode B also accepts `合并上线` for its own `<BRANCH>`). Note: `全部同步` defaults to **merging completed worktrees into live `main`** (if ambiguous with pulling rules down into worktrees, clarify first—never silently skip merging). Run strictly in order against `<MainRoot>` on `main`:
 
-- **Batch pre-check & selection gate** (for `批量合并` / `同步当前所有 worktree` / `合并所有 worktree`, supporting `快速模式` worktrees that skipped `同步`):
-  1. Scan all non-`main` worktrees (`.\scripts\wt.ps1 list`) with uncommitted edits or commits ahead of `main`.
+- **Batch pre-check & selection gate** (for `批量合并` / `同步当前所有 worktree` / `合并所有 worktree` / `全部同步`, supporting `快速模式` worktrees that skipped `同步`):
+  1. Scan all non-`main` worktrees (`.\scripts\wt.ps1 list`) with uncommitted edits or commits ahead of `main`. **Skip and leave untouched any blank or no-code-change worktrees** (do not modify or sync empty/preview-only worktrees).
   2. Flag anomalies / half-finished signs (`node --check` syntax errors on modified `.js`, broken JSON, conflict markers, tiny/incomplete edits, shared-file overlap) AND explicitly surface any external manual actions required (`supabase/schema.sql` SQL Editor execution/seed SQL, `supabase/functions/*` redeploy/Secrets, `android-app/*` Release APK rebuild & reinstall—warning if multiple branches touch native files).
-  3. **STOP and ask user to select/confirm** which worktrees to merge (highlighting any flagged anomalies/half-finished candidates) before locking or modifying Git state.
+  3. **STOP and ask user to select/confirm** which worktrees to merge (presenting a **brief, plain-Chinese feature summary** per worktree—no code jargon—plus any flagged issues or manual actions) before locking or modifying Git state.
 - **Merge & release steps** (single branch or user-selected batch):
   1. **Lock & sync `main`**: Run `.\scripts\wt.ps1 lock -Branch <target-or-batch>` FIRST (if exit code `2`, STOP and report lock holder; ALWAYS `unlock` on exit/abort). Verify clean `main` (never clobber dirty files), then `fetch origin` and `pull --ff-only origin main`.
   2. **Stage & merge**: For each target (shared infra first), if a selected `快速模式` worktree has uncommitted edits, verify no secrets/temp, ensure named branch if detached, explicitly stage intended files, and commit on its branch; then inspect diff + `docs/pending/<branch-slug>.md` (if any) and `git -C "<MainRoot>" merge --no-ff <target>` preserving **both** sides' valid changes.
   3. **Archive docs & Bug Postmortem Gate (once for entire batch)**: Fold all merged changes/pending handoffs into `README.md` and `开发者须知/*` (never skip Bug Postmortem Gate for bug fixes), and `git -C "<MainRoot>" rm` merged pending files.
   4. **Bump `?v=...` & version (once)**: Refresh changed `?v=...` in `index.html`/ES imports, `APP_WEB_VERSION`/`APP_WEB_UPDATED_AT`, and `version.json`.
   5. **Verify (once)**: Run `node --check` on modified `.js`, `version.json` check, `node tests/integrity.mjs` when applicable, and overlay/`z-index` audit if UI/CSS changed.
-  6. **Commit, push, clean, archive & unlock**: Explicitly stage intended files (never `git add .`), commit, and `push origin main`. Stop preview servers; remove merged worktrees & local branches (run `.\scripts\wt.ps1 clean <slug>` for `.worktrees/` or `../2026-wt/` worktrees, and `git worktree remove` + `git branch -d` + `git worktree prune` for clean, fully merged external IDE/Antigravity Worktrees); archive each merged worktree's associated Antigravity conversation via `ConversationService/UpdateConversation` (`{"annotations": {"archived": true}}`, using the `conversations` skill); ALWAYS run `.\scripts\wt.ps1 unlock`. Report summary + `https://2633310.xyz/` + a prominent manual action checklist whenever Supabase SQL / Edge Functions / Android APK steps are required.
+  6. **Commit, push, clean, archive & unlock**: Explicitly stage intended files (never `git add .`), commit, and `push origin main`. Stop preview servers; remove merged worktrees & local branches (run `.\scripts\wt.ps1 clean <slug>` for `.worktrees/` or `../2026-wt/` worktrees, and `git worktree remove` + `git branch -d` + `git worktree prune` for clean, fully merged external IDE/Antigravity Worktrees); archive each merged worktree's associated Antigravity conversation via `ConversationService/UpdateConversation` (`{"annotations": {"archived": true}}`, using the `conversations` skill); ALWAYS run `.\scripts\wt.ps1 unlock`. Report a **brief, plain-Chinese summary** (what features were merged + what actions were executed, no code jargon) + `https://2633310.xyz/` + a prominent manual action checklist whenever Supabase SQL / Edge Functions / Android APK steps are required.
 
 ## Documentation, security & Git rules
 
