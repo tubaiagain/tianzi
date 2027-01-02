@@ -8,7 +8,7 @@
 // - Slide LEFT (`左滑取消`) or tap `×`: cancels cleanly without creating any draft.
 // - Parallelizes WebSocket stream pre-connect with microphone acquisition to reduce cold-start latency.
 
-import { OverlayStore } from "./overlay-store.js?v=voice-asr-1";
+import { OverlayStore } from "./overlay-store.js?v=sync-20270102-2";
 
 export const VOICE_ASR_SETTINGS_KEY = "tianzi.voice-asr.v1";
 export const VOICE_HINT_SEEN_KEY = "tianzi.voice-hint-seen.v1";

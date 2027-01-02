@@ -2,7 +2,7 @@
 
 import { renderPageIconHtml, compressFileToCoverImage } from "./kb-pickers.js?v=knowledge-notion-46";
 import { extractDomain, deriveSiteNameFromDomain, safeMediaUrl } from "./link-rich.js?v=preview-smart-1";
-import { OverlayStore } from "./overlay-store.js?v=voice-asr-1";
+import { OverlayStore } from "./overlay-store.js?v=sync-20270102-2";
 import { generateTotpSync } from "./kb-totp.js?v=account-2fa-1";
 
 export const CARD_STYLES = [

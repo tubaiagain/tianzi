@@ -18,7 +18,7 @@ import {
   compressFileToCoverImage,
   searchOnlineCovers
 } from "./kb-pickers.js?v=knowledge-notion-46";
-import { OverlayStore } from "./overlay-store.js?v=sync-20270101-1";
+import { OverlayStore } from "./overlay-store.js?v=sync-20270102-2";
 import {
   CARD_STYLES,
   NOTE_CARD_TONES,
@@ -28,7 +28,7 @@ import {
   renderCardBlockMarkup,
   renderTotpDisplayHtml,
   openCardEditorPopover
-} from "./kb-cards.js?v=account-2fa-1";
+} from "./kb-cards.js?v=sync-20270102-2";
 import { generateTotpSync, generateTotp } from "./kb-totp.js?v=account-2fa-1";
 import {
   ATOM_THEMES,
