@@ -78,10 +78,10 @@ import {
   saveAiOrganizeConfig,
   buildLocalIsoFromYmdHm,
   organizeWithAI
-} from "./ai-organize.js";
+} from "./ai-organize.js?v=sync-20270103-1";
 
-const APP_WEB_VERSION = "2027.01.02.2";
-const APP_WEB_UPDATED_AT = "2027-01-02 19:15";
+const APP_WEB_VERSION = "2027.01.03.1";
+const APP_WEB_UPDATED_AT = "2027-01-03 00:15";
 const DEFAULT_VIEW_KEY = "tianzi.default-view.v1";
 const NAV_ORDER_KEY = "tianzi.nav-order.v1";
 const MOBILE_BOTTOM_NAV_KEY = "tianzi.mobile-bottom-nav.v2";
