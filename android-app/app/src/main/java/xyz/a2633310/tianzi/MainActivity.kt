@@ -281,6 +281,7 @@ class MainActivity : AppCompatActivity() {
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             allowFileAccess = false
             allowContentAccess = false
+            mediaPlaybackRequiresUserGesture = false
             setSupportZoom(false)
             builtInZoomControls = false
             displayZoomControls = false

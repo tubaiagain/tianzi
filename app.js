@@ -10511,6 +10511,22 @@ function initVoiceCapture() {
     getSupabaseUrl: () => SUPABASE_URL,
     getSupabaseKey: () => SUPABASE_PUBLISHABLE_KEY,
     getAccessToken: () => session?.access_token || "",
+    refreshAccessToken: async () => {
+      try {
+        if (!cloud?.auth) return session?.access_token || "";
+        const { data } = await cloud.auth.getSession();
+        if (data?.session?.access_token) {
+          session = data.session;
+          return data.session.access_token;
+        }
+        const refreshed = await cloud.auth.refreshSession();
+        if (refreshed?.data?.session?.access_token) {
+          session = refreshed.data.session;
+          return refreshed.data.session.access_token;
+        }
+      } catch { /* ignore */ }
+      return session?.access_token || "";
+    },
     onTranscript: (targetView, text, { mode = "send" } = {}) => {
       if (mode === "edit") {
         if (targetView === "todos") {

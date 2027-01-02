@@ -122,22 +122,33 @@ const LOCKED_SOFT_MAX_SEGMENT_MS = 14000;
 const LOCKED_SOFT_DIP_MS = 220;
 const LOCKED_HARD_MAX_SEGMENT_MS = 22000;
 const UNTRIGGERED_BUFFER_MAX_MS = 25000;
+const UNTRIGGERED_SAFETY_FLUSH_MS = 10000;
+const UNTRIGGERED_SAFETY_PEAK_AMP = 0.0025;
 const STREAM_CHUNK_SEND_MS = 160;
 const STREAM_FALLBACK_MAX_MS = 60000;
+const STREAM_REPLAY_MAX_MS = 15000;
 const STREAM_ROTATE_MS = 125000;
 const STREAM_FINISH_WAIT_MS = 5000;
+const STREAM_MAX_RECONNECTS = 3;
+const STREAM_MAX_SILENCE_RESTARTS = 6;
+const STREAM_RECONNECT_DELAYS_MS = [320, 750, 1400];
 const TRANSCRIBE_TIMEOUT_MS = 25000;
 const FINISH_FLUSH_WAIT_MS = 15000;
 const MIN_AUDIO_BYTES = 500;
 const MIN_PCM_DURATION_SEC = 0.2;
 const MIN_VALID_PEAK_AMP = 0.00025;
-const PCM_WATCHDOG_MS = 850;
+const AUDIO_CTX_RESUME_TIMEOUT_MS = 420;
+const PCM_RETRY_MS = 1000;
+const PCM_WATCHDOG_MS = 2800;
 const NOISE_FLOOR_INIT = 0.002;
 const NOISE_FLOOR_MIN = 0.0006;
-const NOISE_FLOOR_MAX = 0.008;
+const NOISE_FLOOR_MAX = 0.0055;
 const NORM_TARGET_RMS = 0.1;
 const NORM_TARGET_PEAK = 0.78;
 const NORM_MAX_GAIN = 16.0;
+const STREAM_AGC_TARGET_RMS = 0.09;
+const STREAM_AGC_TARGET_PEAK = 0.78;
+const STREAM_AGC_MAX_GAIN = 10.0;
 
 async function requestMicrophoneStream() {
   try {
@@ -559,13 +570,74 @@ export function prepareWavBlobFromPcmChunks(chunks, inputSampleRate, { trimSilen
   return encodePcm16ToWavBlob(encoded.int16, TARGET_SAMPLE_RATE);
 }
 
-export function encodePcmChunksToStreamBytes(chunks, inputSampleRate) {
+export function createStreamGainState() {
+  return { gain: 1.5 };
+}
+
+export function updateAdaptiveNoiseFloor(currentFloor, rms) {
+  const safeFloor = Number.isFinite(currentFloor) ? currentFloor : NOISE_FLOOR_INIT;
+  if (rms < safeFloor) {
+    return Math.min(NOISE_FLOOR_MAX, Math.max(NOISE_FLOOR_MIN, safeFloor * 0.88 + rms * 0.12));
+  }
+  const sample = Math.min(rms, NOISE_FLOOR_MAX);
+  return Math.min(NOISE_FLOOR_MAX, Math.max(NOISE_FLOOR_MIN, safeFloor * 0.992 + sample * 0.008));
+}
+
+export function encodePcmChunksToStreamBytes(chunks, inputSampleRate, gainState = null) {
   const downsampled = downsampleToFloat32(chunks, inputSampleRate, TARGET_SAMPLE_RATE);
   if (!downsampled.length) return null;
-  const int16 = new Int16Array(downsampled.length);
+
+  let sum = 0;
+  for (let i = 0; i < downsampled.length; i += 1) sum += downsampled[i];
+  const mean = sum / downsampled.length;
+  const removeDc = Math.abs(mean) > 0.0005;
+
+  let peak = 0;
+  let sumSq = 0;
   for (let i = 0; i < downsampled.length; i += 1) {
-    const s = Math.max(-1, Math.min(1, downsampled[i]));
-    int16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+    const s = removeDc ? (downsampled[i] - mean) : downsampled[i];
+    const a = s < 0 ? -s : s;
+    if (a > peak) peak = a;
+    sumSq += s * s;
+  }
+  const rms = Math.sqrt(sumSq / downsampled.length);
+
+  let startGain = 1.0;
+  let endGain = 1.0;
+  if (gainState && typeof gainState === "object") {
+    const prevGain = Number.isFinite(gainState.gain) && gainState.gain >= 1.0 ? gainState.gain : 1.5;
+    startGain = prevGain;
+    if (peak < 0.0015) {
+      const targetFloorGain = Math.min(prevGain, 2.0);
+      endGain = Math.max(1.0, prevGain * 0.85 + targetFloorGain * 0.15);
+    } else {
+      const rmsGain = rms > 1e-4 ? (STREAM_AGC_TARGET_RMS / rms) : 1.0;
+      const peakGain = peak > 1e-4 ? (STREAM_AGC_TARGET_PEAK / peak) : 1.0;
+      const desiredGain = Math.max(1.0, Math.min(rmsGain, peakGain, STREAM_AGC_MAX_GAIN));
+      if (desiredGain < prevGain) {
+        const safeCap = peak > 1e-4 ? (0.95 / peak) : desiredGain;
+        startGain = Math.max(1.0, Math.min(prevGain, peak > 1e-4 ? (1.2 / peak) : prevGain));
+        endGain = Math.max(1.0, Math.min(prevGain * 0.35 + desiredGain * 0.65, safeCap));
+      } else {
+        endGain = Math.max(1.0, prevGain * 0.4 + desiredGain * 0.6);
+      }
+    }
+    gainState.gain = endGain;
+  }
+
+  const int16 = new Int16Array(downsampled.length);
+  const denom = downsampled.length > 1 ? (downsampled.length - 1) : 1;
+  for (let i = 0; i < downsampled.length; i += 1) {
+    const raw = removeDc ? (downsampled[i] - mean) : downsampled[i];
+    const g = startGain === endGain ? endGain : (startGain + ((endGain - startGain) * i) / denom);
+    let v = raw * g;
+    if (v > 0.95) {
+      v = 0.95 + 0.05 * Math.tanh((v - 0.95) / 0.05);
+    } else if (v < -0.95) {
+      v = -0.95 - 0.05 * Math.tanh((-v - 0.95) / 0.05);
+    }
+    const clamped = Math.max(-1, Math.min(1, v));
+    int16[i] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
   }
   return new Uint8Array(int16.buffer);
 }
@@ -653,6 +725,7 @@ export function createVoiceCaptureController({
   getSupabaseUrl,
   getSupabaseKey,
   getAccessToken,
+  refreshAccessToken,
   onTranscript,
   onOpenSettings,
   showToast
@@ -677,6 +750,7 @@ export function createVoiceCaptureController({
 
   // Reusable gesture-unlocked AudioContext + exclusive ScriptProcessor / MediaRecorder fallback
   let sharedAudioCtx = null;
+  let audioCtxUnlocked = false;
   let mediaStream = null;
   let keepAliveAudioEl = null;
   let mediaSourceNode = null;
@@ -685,6 +759,7 @@ export function createVoiceCaptureController({
   let silentGainNode = null;
   let pcmFrameCount = 0;
   let pcmAnySignalFrameCount = 0;
+  let pcmRetryTimer = 0;
   let pcmWatchdogTimer = 0;
   let backupRecorder = null;
   let backupChunks = [];
@@ -746,8 +821,16 @@ export function createVoiceCaptureController({
   let liveStreamSampleBatchMs = 0;
   let liveStreamFallbackFrames = [];
   let liveStreamFallbackSamples = 0;
+  let liveStreamReconnectFrames = [];
+  let liveStreamReconnectSamples = 0;
   let liveStreamStartedAt = 0;
   let liveStreamRotating = false;
+  let liveStreamReconnecting = false;
+  let liveStreamReconnectTimer = 0;
+  let liveStreamReconnectAttempts = 0;
+  let liveStreamSilenceRestarts = 0;
+  let liveStreamAuthRefreshed = false;
+  let liveStreamGainState = createStreamGainState();
   let liveStreamFinishWaiters = [];
 
   // Elevated minimal voice modal DOM helpers (Scheme A1-a)
@@ -769,17 +852,88 @@ export function createVoiceCaptureController({
   const centerLockedSendLabelEl = () => document.getElementById("voice-capture-locked-send-label");
   const centerActionsEl = () => document.getElementById("voice-capture-actions");
 
-  function primeAudioContextInGesture() {
+  function primeAudioContextInGesture({ suspendAfterUnlock = false } = {}) {
     try {
       const Ctx = window.AudioContext || window.webkitAudioContext;
       if (!Ctx) return;
       if (!sharedAudioCtx || sharedAudioCtx.state === "closed") {
         sharedAudioCtx = new Ctx();
       }
+      if (sharedAudioCtx.state === "running") {
+        audioCtxUnlocked = true;
+        if (suspendAfterUnlock && phase === "idle") {
+          void sharedAudioCtx.suspend().catch(() => {});
+        }
+        return;
+      }
       if (sharedAudioCtx.state === "suspended") {
-        void sharedAudioCtx.resume().catch(() => {});
+        const ctxRef = sharedAudioCtx;
+        void ctxRef.resume().then(() => {
+          if (ctxRef.state === "running") {
+            audioCtxUnlocked = true;
+            if (suspendAfterUnlock && phase === "idle" && sharedAudioCtx === ctxRef) {
+              void ctxRef.suspend().catch(() => {});
+            }
+          }
+        }).catch(() => {});
       }
     } catch { /* ignore */ }
+  }
+
+  function resumeAudioCtxWithTimeout(ctx, timeoutMs = AUDIO_CTX_RESUME_TIMEOUT_MS) {
+    if (!ctx) return Promise.resolve(false);
+    if (ctx.state === "running") {
+      audioCtxUnlocked = true;
+      return Promise.resolve(true);
+    }
+    if (ctx.state === "closed") return Promise.resolve(false);
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (ok) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(t);
+        if (ok) audioCtxUnlocked = true;
+        resolve(ok);
+      };
+      const t = setTimeout(() => done(ctx.state === "running"), timeoutMs);
+      try {
+        Promise.resolve(ctx.resume()).then(
+          () => done(ctx.state === "running"),
+          () => done(ctx.state === "running")
+        );
+      } catch {
+        done(ctx.state === "running");
+      }
+    });
+  }
+
+  async function ensureRunningAudioContext({ forceRecreate = false } = {}) {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return null;
+    if (forceRecreate && sharedAudioCtx) {
+      const oldCtx = sharedAudioCtx;
+      sharedAudioCtx = null;
+      try { void oldCtx.close?.().catch?.(() => {}); } catch { /* ignore */ }
+    }
+    if (!sharedAudioCtx || sharedAudioCtx.state === "closed") {
+      sharedAudioCtx = new Ctx();
+    }
+    if (await resumeAudioCtxWithTimeout(sharedAudioCtx)) {
+      return sharedAudioCtx;
+    }
+    // Android WebView can wedge a previously suspended AudioContext across background transitions;
+    // recreate once and attempt a fresh resume.
+    if (!forceRecreate) {
+      const staleCtx = sharedAudioCtx;
+      sharedAudioCtx = null;
+      try { void staleCtx.close?.().catch?.(() => {}); } catch { /* ignore */ }
+      try {
+        sharedAudioCtx = new Ctx();
+        await resumeAudioCtxWithTimeout(sharedAudioCtx);
+      } catch { /* ignore */ }
+    }
+    return sharedAudioCtx;
   }
 
   function setButtonTouchDownUi(el, down) {
@@ -900,6 +1054,8 @@ export function createVoiceCaptureController({
         phEl.textContent = "准备中…";
       } else if (isLocked && isPaused) {
         phEl.textContent = "已暂停，点右侧继续说话…";
+      } else if (!usingPcmPipeline && backupRecorder) {
+        phEl.textContent = "录音中，松手或发送后自动转文字…";
       } else {
         phEl.textContent = "请开始说话…";
       }
@@ -1012,6 +1168,7 @@ export function createVoiceCaptureController({
   function stopAudioHardware() {
     if (waveRaf) { cancelAnimationFrame(waveRaf); waveRaf = 0; }
     if (timerInterval) { clearInterval(timerInterval); timerInterval = 0; }
+    if (pcmRetryTimer) { clearTimeout(pcmRetryTimer); pcmRetryTimer = 0; }
     if (pcmWatchdogTimer) { clearTimeout(pcmWatchdogTimer); pcmWatchdogTimer = 0; }
     releaseWakeLock();
     disconnectWebAudioNodes();
@@ -1048,13 +1205,32 @@ export function createVoiceCaptureController({
     });
   }
 
-  function closeLiveStreamSocket({ cancel = false } = {}) {
+  function clearLiveStreamReconnectTimer() {
+    if (liveStreamReconnectTimer) {
+      clearTimeout(liveStreamReconnectTimer);
+      liveStreamReconnectTimer = 0;
+    }
+    liveStreamReconnecting = false;
+  }
+
+  function resetLiveStreamReconnectFrames() {
+    liveStreamReconnectFrames = [];
+    liveStreamReconnectSamples = 0;
+  }
+
+  function closeLiveStreamSocket({ cancel = false, preservePending = false } = {}) {
+    if (!preservePending) {
+      clearLiveStreamReconnectTimer();
+    }
     const ws = liveStreamWs;
     liveStreamWs = null;
     liveStreamReady = false;
-    liveStreamPendingBytes = [];
-    liveStreamSampleBatch = [];
-    liveStreamSampleBatchMs = 0;
+    if (!preservePending) {
+      liveStreamPendingBytes = [];
+      liveStreamSampleBatch = [];
+      liveStreamSampleBatchMs = 0;
+      resetLiveStreamReconnectFrames();
+    }
     liveStreamStartedAt = 0;
     if (ws) {
       try {
@@ -1072,11 +1248,14 @@ export function createVoiceCaptureController({
         }
       } catch { /* ignore */ }
     }
-    resolveLiveStreamWaiters();
+    if (!preservePending) {
+      resolveLiveStreamWaiters();
+    }
   }
 
   function resetLiveStreamState({ cancel = true } = {}) {
-    closeLiveStreamSocket({ cancel });
+    clearLiveStreamReconnectTimer();
+    closeLiveStreamSocket({ cancel, preservePending: false });
     liveStreamActive = false;
     liveStreamReceivedText = false;
     liveStreamEverUsed = false;
@@ -1084,7 +1263,12 @@ export function createVoiceCaptureController({
     liveStreamCurrentText = "";
     liveStreamFallbackFrames = [];
     liveStreamFallbackSamples = 0;
+    resetLiveStreamReconnectFrames();
     liveStreamRotating = false;
+    liveStreamReconnectAttempts = 0;
+    liveStreamSilenceRestarts = 0;
+    liveStreamAuthRefreshed = false;
+    liveStreamGainState = createStreamGainState();
   }
 
   function shouldUseLiveStream(avail) {
@@ -1105,12 +1289,48 @@ export function createVoiceCaptureController({
     updateModalUi();
   }
 
+  function isActiveStreamingPhase() {
+    return (phase === "holding" || phase === "canceling" || phase === "locked") && !isPaused;
+  }
+
+  function isAuthStreamError(code, errText = "") {
+    return Number(code) === 401 || /登录会话已失效|请先登录/.test(String(errText || ""));
+  }
+
+  function isFatalConfigStreamError(code, errText = "") {
+    return Number(code) === 503 || /尚未配置/.test(String(errText || ""));
+  }
+
+  function encodeFramesIntoStreamChunks(frames, sampleRate, gainState) {
+    if (!frames || !frames.length) return [];
+    const sr = sampleRate || 48000;
+    const chunkSamples = Math.max(1, Math.round((sr * STREAM_CHUNK_SEND_MS) / 1000));
+    const encoded = [];
+    let batch = [];
+    let batchLen = 0;
+    for (let i = 0; i < frames.length; i += 1) {
+      batch.push(frames[i]);
+      batchLen += frames[i].length;
+      if (batchLen >= chunkSamples) {
+        const bytes = encodePcmChunksToStreamBytes(batch, sr, gainState);
+        if (bytes && bytes.byteLength) encoded.push(bytes);
+        batch = [];
+        batchLen = 0;
+      }
+    }
+    if (batch.length) {
+      const bytes = encodePcmChunksToStreamBytes(batch, sr, gainState);
+      if (bytes && bytes.byteLength) encoded.push(bytes);
+    }
+    return encoded;
+  }
+
   function flushLiveStreamAudioBatch(sampleRate) {
     if (!liveStreamSampleBatch.length) return false;
     const batch = liveStreamSampleBatch;
     liveStreamSampleBatch = [];
     liveStreamSampleBatchMs = 0;
-    const pcmBytes = encodePcmChunksToStreamBytes(batch, sampleRate || 48000);
+    const pcmBytes = encodePcmChunksToStreamBytes(batch, sampleRate || 48000, liveStreamGainState);
     if (!pcmBytes || !pcmBytes.byteLength) return false;
     lastSentBytes += pcmBytes.byteLength;
     lastSentExt = "pcm";
@@ -1120,46 +1340,170 @@ export function createVoiceCaptureController({
         liveStreamWs.send(pcmBytes);
         return true;
       } catch {
-        return false;
+        // Queue for reconnect/fallback if socket just dropped mid-send
       }
     }
-    if (liveStreamWs && liveStreamPendingBytes.length < 180) {
+    if ((liveStreamWs || liveStreamReconnecting) && liveStreamPendingBytes.length < 180) {
       liveStreamPendingBytes.push(pcmBytes);
       return true;
     }
     return false;
   }
 
-  function fallbackLiveStreamToHttp(reasonError = "") {
+  function fallbackLiveStreamToHttp(reasonError = "", { fatal = false } = {}) {
     if (!liveStreamActive) return;
-    closeLiveStreamSocket({ cancel: true });
+    const reconnectFrames = liveStreamReconnectFrames.length ? [...liveStreamReconnectFrames] : [];
+    const fallbackFrames = !liveStreamReceivedText && liveStreamFallbackFrames.length
+      ? [...liveStreamFallbackFrames]
+      : [];
+    clearLiveStreamReconnectTimer();
+    closeLiveStreamSocket({ cancel: true, preservePending: false });
     liveStreamActive = false;
-    const fallbackFrames = liveStreamFallbackFrames;
     liveStreamFallbackFrames = [];
     liveStreamFallbackSamples = 0;
-    if (fallbackFrames.length > 0 && usingPcmPipeline && sharedAudioCtx) {
+    resetLiveStreamReconnectFrames();
+
+    const framesToRecover = fallbackFrames.length ? fallbackFrames : reconnectFrames;
+    if (framesToRecover.length > 0 && usingPcmPipeline && sharedAudioCtx) {
       const sr = sharedAudioCtx.sampleRate || 48000;
-      segmentFrames = [...fallbackFrames, ...segmentFrames];
+      segmentFrames = [...framesToRecover, ...segmentFrames];
       segmentTotalMs = (segmentFrames.reduce((n, f) => n + f.length, 0) / sr) * 1000;
       if (sessionPeakAmp >= MIN_VALID_PEAK_AMP) {
         segmentHasSpeech = true;
         segmentSpeechMs = Math.max(segmentSpeechMs, MIN_SPEECH_ACTIVE_MS);
         segmentPeakAmp = Math.max(segmentPeakAmp, sessionPeakAmp);
       }
-      // Clear stream error so HTTP Doubao Flash fallback can succeed cleanly
-      if (reasonError) lastAsrError = "";
-    } else if (phase === "preparing") {
-      // Pre-connect handshake failed before mic audio arrived; let PCM pipeline fall back cleanly to HTTP
+      if (reasonError && !fatal) lastAsrError = "";
+    } else if (phase === "preparing" && !fatal) {
       if (reasonError) lastAsrError = "";
     } else if (reasonError) {
       lastAsrError = reasonError;
     }
+
+    if (fatal && reasonError) {
+      lastAsrError = reasonError;
+      const now = Date.now();
+      if (now - shownChunkErrorToastAt > 4000) {
+        shownChunkErrorToastAt = now;
+        showToast(reasonError);
+      }
+    }
     updateModalUi();
   }
 
-  function openLiveStreamSocket(myToken, avail) {
+  function scheduleLiveStreamReconnect(myToken, {
+    reason = "disconnect",
+    errorText = "",
+    replayMode = "pending" // "pending" | "preroll" | "fallback"
+  } = {}) {
+    if (myToken !== activeSessionToken || !liveStreamActive || isPaused || liveStreamRotating) return;
+    if (phase !== "preparing" && !isActiveStreamingPhase()) return;
+
+    const isSilenceRestart = reason === "silence";
+    if (isSilenceRestart) {
+      liveStreamSilenceRestarts += 1;
+      if (liveStreamSilenceRestarts > STREAM_MAX_SILENCE_RESTARTS) {
+        fallbackLiveStreamToHttp(errorText);
+        return;
+      }
+    } else {
+      liveStreamReconnectAttempts += 1;
+      if (liveStreamReconnectAttempts > STREAM_MAX_RECONNECTS) {
+        fallbackLiveStreamToHttp(errorText || "流式连接已断开");
+        return;
+      }
+    }
+
+    const sr = sharedAudioCtx?.sampleRate || 48000;
+    let replayFrames = null;
+    if (replayMode === "fallback" && !liveStreamReceivedText && liveStreamFallbackFrames.length) {
+      replayFrames = collectTailFrames(liveStreamFallbackFrames, sr, STREAM_REPLAY_MAX_MS).frames;
+    } else if (replayMode === "preroll" && liveStreamFallbackFrames.length) {
+      const tail = collectTailFrames(liveStreamFallbackFrames, sr, PRE_ROLL_MS);
+      liveStreamFallbackFrames = [...tail.frames];
+      liveStreamFallbackSamples = tail.samples;
+      replayFrames = tail.frames;
+    }
+
+    const preservePending = replayMode === "pending";
+    closeLiveStreamSocket({ cancel: false, preservePending });
+    liveStreamReconnecting = true;
+
+    const delayMs = isSilenceRestart
+      ? 180
+      : STREAM_RECONNECT_DELAYS_MS[Math.min(liveStreamReconnectAttempts - 1, STREAM_RECONNECT_DELAYS_MS.length - 1)];
+
+    if (liveStreamReconnectTimer) clearTimeout(liveStreamReconnectTimer);
+    liveStreamReconnectTimer = setTimeout(() => {
+      liveStreamReconnectTimer = 0;
+      if (myToken !== activeSessionToken || !liveStreamActive || isPaused || liveStreamRotating) {
+        liveStreamReconnecting = false;
+        return;
+      }
+      if (phase !== "preparing" && !isActiveStreamingPhase()) {
+        liveStreamReconnecting = false;
+        return;
+      }
+      const nextAvail = checkAsrAvailability();
+      if (!shouldUseLiveStream(nextAvail)) {
+        liveStreamReconnecting = false;
+        fallbackLiveStreamToHttp(errorText || nextAvail.reason || "流式连接不可用");
+        return;
+      }
+      openLiveStreamSocket(myToken, nextAvail, {
+        preservePending,
+        replayFrames,
+        sampleRate: sr
+      });
+    }, delayMs);
+  }
+
+  async function tryRecoverAuthAndReconnect(myToken, errText) {
+    if (liveStreamAuthRefreshed || typeof refreshAccessToken !== "function") {
+      fallbackLiveStreamToHttp(errText, { fatal: true });
+      return;
+    }
+    liveStreamAuthRefreshed = true;
+    const sr = sharedAudioCtx?.sampleRate || 48000;
+    const replayFrames = !liveStreamReceivedText && liveStreamFallbackFrames.length
+      ? collectTailFrames(liveStreamFallbackFrames, sr, STREAM_REPLAY_MAX_MS).frames
+      : null;
+    closeLiveStreamSocket({ cancel: false, preservePending: Boolean(liveStreamReceivedText) });
+    liveStreamReconnecting = true;
+    try {
+      const freshToken = await refreshAccessToken();
+      if (myToken !== activeSessionToken || !liveStreamActive || isPaused) {
+        liveStreamReconnecting = false;
+        return;
+      }
+      const nextAvail = checkAsrAvailability();
+      if (freshToken && nextAvail.ok && shouldUseLiveStream(nextAvail)) {
+        openLiveStreamSocket(myToken, { ...nextAvail, token: freshToken }, {
+          preservePending: Boolean(liveStreamReceivedText),
+          replayFrames,
+          sampleRate: sr
+        });
+        return;
+      }
+    } catch { /* ignore */ }
+    liveStreamReconnecting = false;
+    fallbackLiveStreamToHttp(errText, { fatal: true });
+  }
+
+  function openLiveStreamSocket(myToken, avail, {
+    preservePending = false,
+    replayFrames = null,
+    sampleRate = 48000
+  } = {}) {
     if (!shouldUseLiveStream(avail)) return false;
-    closeLiveStreamSocket({ cancel: false });
+    clearLiveStreamReconnectTimer();
+    closeLiveStreamSocket({ cancel: false, preservePending });
+    if (replayFrames && replayFrames.length) {
+      const replayed = encodeFramesIntoStreamChunks(replayFrames, sampleRate, createStreamGainState());
+      if (replayed.length) {
+        liveStreamPendingBytes = [...replayed, ...liveStreamPendingBytes].slice(-180);
+      }
+    }
     const wsUrl = buildLiveStreamWsUrl(avail.supaUrl);
     let ws;
     try {
@@ -1194,6 +1538,7 @@ export function createVoiceCaptureController({
         while (liveStreamPendingBytes.length > 0 && ws.readyState === WebSocket.OPEN) {
           ws.send(liveStreamPendingBytes.shift());
         }
+        resetLiveStreamReconnectFrames();
         updateModalUi();
       } catch (err) {
         fallbackLiveStreamToHttp(err?.message || "流式握手失败");
@@ -1214,6 +1559,8 @@ export function createVoiceCaptureController({
         const cleaned = cleanAsrTranscript(msg.text || "");
         if (cleaned) {
           liveStreamReceivedText = true;
+          liveStreamReconnectAttempts = 0;
+          liveStreamSilenceRestarts = 0;
           liveStreamFallbackFrames = [];
           liveStreamFallbackSamples = 0;
         }
@@ -1225,37 +1572,66 @@ export function createVoiceCaptureController({
         const finalPiece = cleanAsrTranscript(msg.text || liveStreamCurrentText);
         if (finalPiece) {
           liveStreamReceivedText = true;
+          liveStreamReconnectAttempts = 0;
+          liveStreamSilenceRestarts = 0;
           liveStreamConfirmedText = joinVoiceTranscriptText(liveStreamConfirmedText, finalPiece);
         }
         liveStreamCurrentText = "";
         syncLiveStreamTranscriptUi();
+        // If user is STILL preparing or actively recording (e.g. Doubao closed early on initial silence 20000003),
+        // seamlessly start a fresh streaming turn instead of leaving liveStreamActive=true with ws=null!
+        if (liveStreamActive && !liveStreamRotating && (phase === "preparing" || isActiveStreamingPhase())) {
+          const isSilence = msg.reason === "silence" || (!finalPiece && !liveStreamReceivedText);
+          scheduleLiveStreamReconnect(myToken, {
+            reason: isSilence ? "silence" : "early_done",
+            replayMode: isSilence ? "preroll" : "pending"
+          });
+          return;
+        }
         closeLiveStreamSocket({ cancel: false });
         return;
       }
       if (type === "error") {
         const errText = String(msg.error || "豆包流式识别失败");
-        if (!liveStreamReceivedText && (phase === "preparing" || phase === "holding" || phase === "canceling" || phase === "locked")) {
-          fallbackLiveStreamToHttp(errText);
-        } else {
-          lastAsrError = errText;
-          if (liveStreamCurrentText) {
-            liveStreamConfirmedText = joinVoiceTranscriptText(liveStreamConfirmedText, liveStreamCurrentText);
-            liveStreamCurrentText = "";
-            syncLiveStreamTranscriptUi();
+        const errCode = Number(msg.code || 0);
+        if (liveStreamCurrentText) {
+          liveStreamConfirmedText = joinVoiceTranscriptText(liveStreamConfirmedText, liveStreamCurrentText);
+          liveStreamCurrentText = "";
+          syncLiveStreamTranscriptUi();
+        }
+        if (isAuthStreamError(errCode, errText)) {
+          void tryRecoverAuthAndReconnect(myToken, errText);
+          return;
+        }
+        if (isFatalConfigStreamError(errCode, errText)) {
+          fallbackLiveStreamToHttp(errText, { fatal: true });
+          return;
+        }
+        if (phase === "preparing" || isActiveStreamingPhase()) {
+          if (!liveStreamReceivedText) {
+            fallbackLiveStreamToHttp(errText);
+          } else {
+            scheduleLiveStreamReconnect(myToken, {
+              reason: "error",
+              errorText: errText,
+              replayMode: "pending"
+            });
           }
-          closeLiveStreamSocket({ cancel: false });
-          const now = Date.now();
-          if (now - shownChunkErrorToastAt > 4000) {
-            shownChunkErrorToastAt = now;
-            showToast(errText);
-          }
+          return;
+        }
+        lastAsrError = errText;
+        closeLiveStreamSocket({ cancel: false });
+        const now = Date.now();
+        if (now - shownChunkErrorToastAt > 4000) {
+          shownChunkErrorToastAt = now;
+          showToast(errText);
         }
       }
     };
 
     ws.onerror = () => {
       if (myToken !== activeSessionToken || ws !== liveStreamWs) return;
-      if (!liveStreamReceivedText && (phase === "preparing" || phase === "holding" || phase === "canceling" || phase === "locked")) {
+      if (!liveStreamReceivedText && (phase === "preparing" || isActiveStreamingPhase())) {
         fallbackLiveStreamToHttp("流式连接失败");
       }
     };
@@ -1271,13 +1647,14 @@ export function createVoiceCaptureController({
       liveStreamReady = false;
       resolveLiveStreamWaiters();
       if (myToken === activeSessionToken && liveStreamActive && !isPaused && !liveStreamRotating) {
-        if (!liveStreamReceivedText && (phase === "preparing" || phase === "holding" || phase === "canceling" || phase === "locked")) {
+        if (phase === "preparing") {
           fallbackLiveStreamToHttp("流式连接已断开");
-        } else if (phase === "locked" && liveStreamReceivedText) {
-          const nextAvail = checkAsrAvailability();
-          if (shouldUseLiveStream(nextAvail)) {
-            openLiveStreamSocket(myToken, nextAvail);
-          }
+        } else if (isActiveStreamingPhase()) {
+          scheduleLiveStreamReconnect(myToken, {
+            reason: "close",
+            errorText: "流式连接已断开",
+            replayMode: liveStreamReceivedText ? "pending" : "fallback"
+          });
         }
       }
     };
@@ -1286,6 +1663,7 @@ export function createVoiceCaptureController({
   }
 
   function finalizeLiveStreamTurn({ waitMs = STREAM_FINISH_WAIT_MS } = {}) {
+    clearLiveStreamReconnectTimer();
     if (sharedAudioCtx) {
       flushLiveStreamAudioBatch(sharedAudioCtx.sampleRate || 48000);
     }
@@ -1455,7 +1833,7 @@ export function createVoiceCaptureController({
     return { ok: true, cfg, token, supaUrl };
   }
 
-  async function transcribeAudioBlob(blob, ext) {
+  async function transcribeAudioBlob(blob, ext, { retriedAuth = false } = {}) {
     const avail = checkAsrAvailability();
     if (!avail.ok) throw new Error(avail.reason);
     const { cfg } = avail;
@@ -1545,6 +1923,12 @@ export function createVoiceCaptureController({
       });
       const rawText = await res.text();
       if (!res.ok) {
+        if (res.status === 401 && cfg.mode === "cloud" && !retriedAuth && typeof refreshAccessToken === "function") {
+          const freshToken = await refreshAccessToken();
+          if (freshToken && freshToken !== avail.token) {
+            return await transcribeAudioBlob(blob, ext, { retriedAuth: true });
+          }
+        }
         let msg = "";
         try {
           const parsed = JSON.parse(rawText);
@@ -1692,8 +2076,7 @@ export function createVoiceCaptureController({
   }
 
   function updateNoiseFloor(rms) {
-    const sample = Math.min(rms, NOISE_FLOOR_MAX);
-    noiseFloor = Math.min(NOISE_FLOOR_MAX, Math.max(NOISE_FLOOR_MIN, noiseFloor * 0.94 + sample * 0.06));
+    noiseFloor = updateAdaptiveNoiseFloor(noiseFloor, rms);
   }
 
   function processPcmAudioFrame(inputData, sampleRate, isOwned = false) {
@@ -1715,14 +2098,18 @@ export function createVoiceCaptureController({
     lastLiveRms = rms;
     if (rms > sessionPeakRms) sessionPeakRms = rms;
     if (framePeak > sessionPeakAmp) sessionPeakAmp = framePeak;
-    if (framePeak > 1e-6) pcmAnySignalFrameCount += 1;
+    if (framePeak > 1e-6) {
+      pcmAnySignalFrameCount += 1;
+      if (pcmRetryTimer) { clearTimeout(pcmRetryTimer); pcmRetryTimer = 0; }
+      if (pcmWatchdogTimer) { clearTimeout(pcmWatchdogTimer); pcmWatchdogTimer = 0; }
+    }
 
     const frameCopy = isOwned ? inputData : new Float32Array(inputData);
     const sr = sampleRate || 48000;
     const frameMs = (len / sr) * 1000;
 
-    const speechThreshold = Math.max(0.003, noiseFloor * 1.9);
-    const continueThreshold = Math.max(0.0018, noiseFloor * 1.35);
+    const speechThreshold = Math.max(0.0024, noiseFloor * 1.75);
+    const continueThreshold = Math.max(0.0015, noiseFloor * 1.3);
     const isSpeech = segmentHasSpeech ? (rms >= continueThreshold) : (rms >= speechThreshold);
 
     // True word-by-word WebSocket streaming path (Doubao Streaming 2.0)
@@ -1739,13 +2126,30 @@ export function createVoiceCaptureController({
           liveStreamFallbackSamples -= dropped.length;
         }
       }
+      if (liveStreamReconnecting || !liveStreamReady) {
+        liveStreamReconnectFrames.push(frameCopy);
+        liveStreamReconnectSamples += len;
+        const maxReconnectSamples = Math.round((sr * STREAM_REPLAY_MAX_MS) / 1000);
+        while (liveStreamReconnectSamples > maxReconnectSamples && liveStreamReconnectFrames.length > 1) {
+          const dropped = liveStreamReconnectFrames.shift();
+          liveStreamReconnectSamples -= dropped.length;
+        }
+      }
       if (liveStreamSampleBatchMs >= STREAM_CHUNK_SEND_MS) {
         flushLiveStreamAudioBatch(sr);
+      }
+      if (!liveStreamWs && !liveStreamReconnecting && !liveStreamRotating && isActiveStreamingPhase()) {
+        // Hard invariant guard: never allow liveStreamActive=true with no socket and no pending reconnect.
+        scheduleLiveStreamReconnect(activeSessionToken, {
+          reason: "invariant",
+          replayMode: liveStreamReceivedText ? "pending" : "fallback"
+        });
       }
       if (
         phase === "locked"
         && liveStreamStartedAt
         && !liveStreamRotating
+        && !liveStreamReconnecting
         && (Date.now() - liveStreamStartedAt >= STREAM_ROTATE_MS)
         && (!isSpeech || Date.now() - liveStreamStartedAt >= STREAM_ROTATE_MS + 10000)
       ) {
@@ -1815,6 +2219,10 @@ export function createVoiceCaptureController({
         segmentPeakAmp = framePeak;
       } else {
         updateNoiseFloor(rms);
+        const untriggeredMs = (untriggeredSamples / sr) * 1000;
+        if (untriggeredMs >= UNTRIGGERED_SAFETY_FLUSH_MS && untriggeredPeakAmp >= UNTRIGGERED_SAFETY_PEAK_AMP) {
+          flushPcmSegment({ force: true, keepOverlap: true });
+        }
       }
       return;
     }
@@ -1872,11 +2280,34 @@ export function createVoiceCaptureController({
     }
   }
 
-  function startAudioPipeline(stream, myToken) {
+  function attachWebAudioNodes(stream, ctx) {
+    disconnectWebAudioNodes();
+    if (!ctx || typeof ctx.createScriptProcessor !== "function") return false;
+    mediaSourceNode = ctx.createMediaStreamSource(stream);
+    analyser = ctx.createAnalyser();
+    analyser.fftSize = 256;
+    mediaSourceNode.connect(analyser);
+
+    pcmProcessor = ctx.createScriptProcessor(2048, 1, 1);
+    silentGainNode = ctx.createGain();
+    silentGainNode.gain.value = 0;
+    pcmProcessor.onaudioprocess = (ev) => {
+      const ch = ev.inputBuffer?.getChannelData?.(0);
+      if (ch) processPcmAudioFrame(ch, sharedAudioCtx?.sampleRate || 48000, false);
+    };
+    mediaSourceNode.connect(pcmProcessor);
+    pcmProcessor.connect(silentGainNode);
+    silentGainNode.connect(ctx.destination);
+    return true;
+  }
+
+  async function startAudioPipeline(stream, myToken) {
     mediaStream = stream;
     usingPcmPipeline = false;
     pcmFrameCount = 0;
     pcmAnySignalFrameCount = 0;
+    if (pcmRetryTimer) { clearTimeout(pcmRetryTimer); pcmRetryTimer = 0; }
+    if (pcmWatchdogTimer) { clearTimeout(pcmWatchdogTimer); pcmWatchdogTimer = 0; }
 
     // Attach a muted Audio sink to prevent Chromium/Android WebView silent MediaStreamSource bug
     try {
@@ -1890,55 +2321,52 @@ export function createVoiceCaptureController({
     } catch { /* ignore */ }
 
     // IMPORTANT: Never run MediaRecorder and WebAudio concurrently on the same raw MediaStream on Android WebView.
-    // Start WebAudio ScriptProcessor exclusively first; only switch exclusively to MediaRecorder if watchdog detects zero signal.
+    // Start WebAudio ScriptProcessor exclusively first; attempt gentle in-place AudioContext recovery at 1s,
+    // and only switch exclusively to MediaRecorder if still zero non-zero signal after 2.8s.
     try {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (Ctx) {
-        if (!sharedAudioCtx || sharedAudioCtx.state === "closed") {
-          sharedAudioCtx = new Ctx();
-        }
-        if (sharedAudioCtx.state === "suspended") {
-          void sharedAudioCtx.resume().catch(() => {});
-        }
-        mediaSourceNode = sharedAudioCtx.createMediaStreamSource(stream);
-        analyser = sharedAudioCtx.createAnalyser();
-        analyser.fftSize = 256;
-        mediaSourceNode.connect(analyser);
+      const ctx = await ensureRunningAudioContext();
+      if (myToken !== activeSessionToken || !mediaStream) return;
+      if (ctx && attachWebAudioNodes(stream, ctx)) {
+        usingPcmPipeline = true;
 
-        if (typeof sharedAudioCtx.createScriptProcessor === "function") {
-          pcmProcessor = sharedAudioCtx.createScriptProcessor(2048, 1, 1);
-          silentGainNode = sharedAudioCtx.createGain();
-          silentGainNode.gain.value = 0;
-          pcmProcessor.onaudioprocess = (ev) => {
-            const ch = ev.inputBuffer?.getChannelData?.(0);
-            if (ch) processPcmAudioFrame(ch, sharedAudioCtx?.sampleRate || 48000, false);
-          };
-          mediaSourceNode.connect(pcmProcessor);
-          pcmProcessor.connect(silentGainNode);
-          silentGainNode.connect(sharedAudioCtx.destination);
-          usingPcmPipeline = true;
-
-          pcmWatchdogTimer = setTimeout(() => {
-            pcmWatchdogTimer = 0;
-            if (myToken !== activeSessionToken || !mediaStream || isPaused) return;
-            if (pcmAnySignalFrameCount === 0) {
-              if (liveStreamActive) {
-                resetLiveStreamState({ cancel: true });
+        pcmRetryTimer = setTimeout(() => {
+          pcmRetryTimer = 0;
+          if (myToken !== activeSessionToken || !mediaStream || isPaused || !usingPcmPipeline) return;
+          if (pcmAnySignalFrameCount > 0) return;
+          try { void keepAliveAudioEl?.play?.().catch?.(() => {}); } catch { /* ignore */ }
+          if (pcmFrameCount === 0 || (sharedAudioCtx && sharedAudioCtx.state !== "running")) {
+            void ensureRunningAudioContext({ forceRecreate: pcmFrameCount === 0 }).then((freshCtx) => {
+              if (myToken !== activeSessionToken || !mediaStream || isPaused || !usingPcmPipeline) return;
+              if (pcmAnySignalFrameCount > 0) return;
+              if (freshCtx) {
+                try { attachWebAudioNodes(mediaStream, freshCtx); } catch { /* ignore */ }
               }
-              usingPcmPipeline = false;
-              disconnectWebAudioNodes();
-              startBackupMediaRecorder(mediaStream);
+            }).catch(() => {});
+          }
+        }, PCM_RETRY_MS);
+
+        pcmWatchdogTimer = setTimeout(() => {
+          pcmWatchdogTimer = 0;
+          if (myToken !== activeSessionToken || !mediaStream || isPaused || !usingPcmPipeline) return;
+          if (pcmAnySignalFrameCount === 0) {
+            if (liveStreamActive) {
+              resetLiveStreamState({ cancel: true });
             }
-          }, PCM_WATCHDOG_MS);
-        }
+            usingPcmPipeline = false;
+            disconnectWebAudioNodes();
+            startBackupMediaRecorder(mediaStream);
+            updateModalUi();
+          }
+        }, PCM_WATCHDOG_MS);
       }
     } catch {
       usingPcmPipeline = false;
       disconnectWebAudioNodes();
     }
 
-    if (!usingPcmPipeline) {
+    if (!usingPcmPipeline && myToken === activeSessionToken && mediaStream) {
       startBackupMediaRecorder(stream);
+      updateModalUi();
     }
   }
 
@@ -2035,6 +2463,10 @@ export function createVoiceCaptureController({
         const resumeAvail = checkAsrAvailability();
         if (shouldUseLiveStream(resumeAvail)) {
           liveStreamActive = true;
+          liveStreamReconnectAttempts = 0;
+          liveStreamSilenceRestarts = 0;
+          liveStreamGainState = createStreamGainState();
+          resetLiveStreamReconnectFrames();
           openLiveStreamSocket(activeSessionToken, resumeAvail);
         }
       }
@@ -2098,6 +2530,11 @@ export function createVoiceCaptureController({
     sessionPeakAmp = 0;
     activeSpeakingMsTotal = 0;
     noiseFloor = NOISE_FLOOR_INIT;
+    liveStreamReconnectAttempts = 0;
+    liveStreamSilenceRestarts = 0;
+    liveStreamAuthRefreshed = false;
+    liveStreamGainState = createStreamGainState();
+    resetLiveStreamReconnectFrames();
     pendingQueue = [];
     completedMap.clear();
     triggerHaptic("longPress");
@@ -2150,7 +2587,8 @@ export function createVoiceCaptureController({
       return;
     }
 
-    startAudioPipeline(stream, myToken);
+    await startAudioPipeline(stream, myToken);
+    if (myToken !== activeSessionToken) return;
     if (!usingPcmPipeline && liveStreamActive) {
       resetLiveStreamState({ cancel: true });
     }
@@ -2214,7 +2652,9 @@ export function createVoiceCaptureController({
 
     let flushedAny = false;
     const wasLiveStreaming = liveStreamActive;
+    const hadOpenStreamSocket = Boolean(liveStreamWs && (liveStreamWs.readyState === WebSocket.OPEN || liveStreamWs.readyState === WebSocket.CONNECTING));
     const fallbackFramesSnapshot = liveStreamFallbackFrames.length ? [...liveStreamFallbackFrames] : [];
+    const reconnectFramesSnapshot = liveStreamReconnectFrames.length ? [...liveStreamReconnectFrames] : [];
     const fallbackSampleRate = sharedAudioCtx?.sampleRate || 48000;
 
     if (wasLiveStreaming) {
@@ -2229,11 +2669,16 @@ export function createVoiceCaptureController({
       if (myToken !== activeSessionToken) return;
 
       // Zero-loss safety net: if WS produced no text (e.g. fast release before handshake or WS blocked),
-      // seamlessly fall back to HTTP Doubao Flash 2.0 using the captured PCM buffer.
+      // or user finished during a brief reconnect window, seamlessly fall back to HTTP using captured PCM.
       if (!sessionTranscript.trim() && !liveStreamReceivedText && fallbackFramesSnapshot.length && sessionPeakAmp >= MIN_VALID_PEAK_AMP) {
         const wavBlob = prepareWavBlobFromPcmChunks(fallbackFramesSnapshot, fallbackSampleRate, { trimSilence: true });
         if (wavBlob) {
           lastAsrError = "";
+          flushedAny = enqueueAudioForAsr(wavBlob, "wav");
+        }
+      } else if (!hadOpenStreamSocket && reconnectFramesSnapshot.length && sessionPeakAmp >= MIN_VALID_PEAK_AMP) {
+        const wavBlob = prepareWavBlobFromPcmChunks(reconnectFramesSnapshot, fallbackSampleRate, { trimSilence: true });
+        if (wavBlob) {
           flushedAny = enqueueAudioForAsr(wavBlob, "wav");
         }
       }
@@ -2358,9 +2803,8 @@ export function createVoiceCaptureController({
       clearTimeout(holdTimer);
       holdTimer = 0;
       activeButtonEl = null;
-      if (sharedAudioCtx && sharedAudioCtx.state === "running") {
-        try { void sharedAudioCtx.suspend().catch(() => {}); } catch { /* ignore */ }
-      }
+      // Use the trusted touchend gesture to finish unlocking AudioContext before suspending it while idle.
+      primeAudioContextInGesture({ suspendAfterUnlock: true });
       if (!isCancelEvent && !movedTooFar && tappedBtn) {
         tappedBtn.click();
       }
@@ -2424,6 +2868,22 @@ export function createVoiceCaptureController({
     }
   }
 
+  function onGlobalGestureUnlockAudio() {
+    if (audioCtxUnlocked && sharedAudioCtx && sharedAudioCtx.state !== "closed") return;
+    if (phase !== "idle") {
+      primeAudioContextInGesture({ suspendAfterUnlock: false });
+      return;
+    }
+    const view = getView?.();
+    const isVoiceMobileContext = window.matchMedia?.("(max-width: 700px)")?.matches && (view === "notes" || view === "todos");
+    if (!sharedAudioCtx && !isVoiceMobileContext) return;
+    primeAudioContextInGesture({ suspendAfterUnlock: true });
+  }
+
+  window.addEventListener("touchend", onGlobalGestureUnlockAudio, { passive: true, capture: true });
+  window.addEventListener("pointerup", onGlobalGestureUnlockAudio, { passive: true, capture: true });
+  window.addEventListener("click", onGlobalGestureUnlockAudio, { passive: true, capture: true });
+  window.addEventListener("keydown", onGlobalGestureUnlockAudio, { passive: true, capture: true });
   window.addEventListener("touchmove", onGlobalTouchMove, { passive: false });
   window.addEventListener("touchend", onGlobalTouchEndOrCancel, { passive: true });
   window.addEventListener("touchcancel", onGlobalTouchEndOrCancel, { passive: true });
