@@ -12472,3 +12472,789 @@ form.search-box{
     transition-duration:1ms!important
   }
 }
+
+
+/* ── AI Smart Organize, Minimal Note/Todo Composer, Single-Row Priority & T1 Time Drawer ── */
+.ai-organize-btn,
+.note-rich-toolbar button.ai-organize-btn,
+#modal-note-toolbar #note-ai-organize-btn{
+  flex:none;
+  width:auto;
+  min-width:0;
+  height:32px;
+  padding:0 11px;
+  border:1px solid #c4d8c7;
+  border-radius:999px;
+  background:#edf4ee;
+  color:#284638;
+  font:600 12.5px/1 "Noto Sans SC",sans-serif;
+  display:inline-flex;
+  flex-direction:row;
+  align-items:center;
+  justify-content:center;
+  gap:4.5px;
+  cursor:pointer;
+  white-space:nowrap;
+  transition:background .15s ease,border-color .15s ease,color .15s ease,transform .12s ease
+}
+.ai-organize-btn:hover,
+.note-rich-toolbar button.ai-organize-btn:hover,
+#modal-note-toolbar #note-ai-organize-btn:hover{
+  background:#e1ede3;
+  border-color:#a5c4ab;
+  color:#284638
+}
+.ai-organize-btn:active,
+.note-rich-toolbar button.ai-organize-btn:active{
+  transform:scale(.96)
+}
+.ai-organize-btn.is-busy,
+.note-rich-toolbar button.ai-organize-btn.is-busy,
+#modal-note-toolbar #note-ai-organize-btn.is-busy{
+  background:#3d5a4b;
+  border-color:#3d5a4b;
+  color:#fff;
+  pointer-events:none
+}
+.note-rich-toolbar button.ai-organize-btn.is-inline-desktop{
+  margin-left:auto;
+  height:28px;
+  padding:0 10px;
+  font-size:12px
+}
+
+/* Refined minimal AI undo bar (borderless whisper style) */
+.ai-inline-bar{
+  flex:none;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  padding:0 2px 8px;
+  margin-bottom:6px;
+  border-bottom:1px solid #efefea;
+  font:400 12px/1.3 "Noto Sans SC",sans-serif;
+  color:#5b7163
+}
+.ai-inline-bar[hidden]{
+  display:none!important
+}
+.ai-inline-bar-status{
+  min-width:0;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap
+}
+.ai-inline-bar-actions{
+  flex:none;
+  display:flex;
+  align-items:center;
+  gap:4px
+}
+.ai-ghost-link{
+  border:0;
+  background:transparent;
+  color:#6c766f;
+  padding:3px 7px;
+  border-radius:7px;
+  font:500 12px/1.2 "Noto Sans SC",sans-serif;
+  display:inline-flex;
+  align-items:center;
+  gap:3.5px;
+  cursor:pointer;
+  transition:background .14s ease,color .14s ease
+}
+.ai-ghost-link:hover{
+  background:#eef3ee;
+  color:#284638
+}
+.ai-ghost-link.is-accent{
+  color:#284638;
+  font-weight:600
+}
+.note-rich-editor.is-ai-shimmer{
+  opacity:.62;
+  transition:opacity .2s ease
+}
+
+/* Hide mobile-only note toolbar triggers on desktop */
+.note-sheet-tool-toggle,
+.note-mobile-selected-tags{
+  display:none
+}
+#modal-note-toolbar #note-ai-organize-btn{
+  margin-left:auto
+}
+
+/* Desktop todo dialog AI & custom time button */
+.todo-desktop-title-row{
+  display:flex;
+  align-items:flex-end;
+  gap:10px
+}
+.todo-desktop-time-btn{
+  width:100%;
+  min-height:38px;
+  padding:7px 11px;
+  border:1px solid #e2e3db;
+  border-radius:10px;
+  background:#fafaf7;
+  color:#242a27;
+  font:400 13px/1.3 "Noto Sans SC",sans-serif;
+  display:inline-flex;
+  align-items:center;
+  gap:7px;
+  cursor:pointer;
+  text-align:left
+}
+.todo-desktop-time-btn:hover{
+  border-color:#b6cab9;
+  background:#f4f8f4
+}
+
+/* Todo sheet updated toolbar & active chips */
+.todo-sheet-chips[hidden]{
+  display:none!important
+}
+.todo-sheet-toolbar-right{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  flex:none
+}
+.todo-sheet-meta-chip.is-group{
+  background:#f1f2ec;
+  color:#36473c;
+  border:1px solid #dfe4dc
+}
+
+/* Single-Row Priority Popover ("高 · 中 · 低") */
+.todo-prio-inline-popover{
+  min-width:0!important;
+  width:auto!important;
+  padding:5px!important;
+  border-radius:999px!important
+}
+.todo-prio-row{
+  display:flex;
+  align-items:center;
+  flex-wrap:nowrap;
+  gap:4px
+}
+.todo-prio-pill{
+  flex:none;
+  white-space:nowrap;
+  border:0;
+  border-radius:999px;
+  padding:6px 12px;
+  background:transparent;
+  color:#2b322d;
+  font:600 12.5px/1.2 "Noto Sans SC",sans-serif;
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  cursor:pointer;
+  transition:background .14s ease,color .14s ease
+}
+.todo-prio-pill:hover{
+  background:#f2f3ee
+}
+.todo-prio-pill.is-active[data-prio-level="3"]{
+  background:#f9ebe8;
+  color:#b84a39
+}
+.todo-prio-pill.is-active[data-prio-level="2"]{
+  background:#f9f0e6;
+  color:#a86b37
+}
+.todo-prio-pill.is-active[data-prio-level="1"]{
+  background:#eaf2ec;
+  color:#3d5a4b
+}
+.todo-prio-pill.is-clear{
+  color:#858d86;
+  font-weight:500;
+  padding:6px 9px
+}
+
+/* Redesigned T1 Warm-Paper Time Drawer & Group Sheet (Portal L3) */
+@keyframes todo-sheet-rise{
+  from{transform:translate3d(0,22px,0)}
+  to{transform:translate3d(0,0,0)}
+}
+.todo-time-sheet,
+.todo-group-sheet{
+  position:fixed;
+  z-index:var(--z-l3-modal);
+  background:#fbfaf6;
+  color:#242a27;
+  opacity:1;
+  font-family:"DM Sans","Noto Sans SC",sans-serif;
+  box-sizing:border-box
+}
+.todo-time-sheet.is-floating-card,
+.todo-group-sheet.is-floating-card{
+  background:#fff;
+  border:1px solid #e4e5dc;
+  border-radius:18px;
+  padding:14px;
+  box-shadow:0 14px 36px rgba(20,30,24,.18)
+}
+.todo-time-sheet.is-bottom-sheet,
+.todo-group-sheet.is-bottom-sheet{
+  animation:todo-sheet-rise 180ms cubic-bezier(.22,1,.36,1);
+  border-radius:22px 22px 0 0;
+  border-top:1px solid #e3e4db;
+  padding:10px 16px calc(16px + env(safe-area-inset-bottom));
+  box-shadow:0 -14px 44px rgba(20,30,24,.22);
+  max-height:86dvh;
+  overflow-y:auto;
+  overscroll-behavior:contain
+}
+.todo-t1-handle{
+  display:flex;
+  justify-content:center;
+  padding-bottom:8px
+}
+.todo-t1-handle span{
+  width:36px;
+  height:4px;
+  border-radius:999px;
+  background:#d7d8cf
+}
+.todo-t1-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  margin-bottom:11px
+}
+.todo-t1-head h4{
+  margin:0;
+  font:700 15px/1.25 "Noto Sans SC",sans-serif;
+  color:#1f2521
+}
+.todo-t1-close{
+  width:28px;
+  height:28px;
+  border:0;
+  border-radius:50%;
+  background:#f1f2ec;
+  color:#5d665f;
+  font-size:16px;
+  line-height:1;
+  display:grid;
+  place-items:center;
+  cursor:pointer
+}
+.todo-t1-quick-grid{
+  display:grid;
+  grid-template-columns:repeat(4,minmax(0,1fr));
+  gap:6px;
+  margin-bottom:11px
+}
+.todo-t1-quick-btn{
+  border:1px solid #e6e7df;
+  background:#faf9f5;
+  border-radius:12px;
+  padding:8px 4px;
+  text-align:center;
+  cursor:pointer;
+  transition:border-color .14s ease,background .14s ease
+}
+.todo-t1-quick-btn strong{
+  display:block;
+  font:600 12.5px/1.2 "Noto Sans SC",sans-serif;
+  color:#242a27
+}
+.todo-t1-quick-btn small{
+  display:block;
+  font:400 10.5px/1.2 "Noto Sans SC",sans-serif;
+  color:#848c85;
+  margin-top:3px
+}
+.todo-t1-quick-btn.is-active{
+  background:#e8f0e9;
+  border-color:#3d5a4b
+}
+.todo-t1-quick-btn.is-active strong,
+.todo-t1-quick-btn.is-active small{
+  color:#284638
+}
+.todo-t1-cal-box{
+  background:#faf9f5;
+  border:1px solid #ebebdf;
+  border-radius:14px;
+  padding:10px 10px 8px;
+  margin-bottom:10px
+}
+.todo-t1-cal-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  padding:0 4px 8px;
+  font:700 13px/1.2 "Noto Sans SC",sans-serif;
+  color:#1f2521
+}
+.todo-t1-cal-nav{
+  display:flex;
+  gap:5px
+}
+.todo-t1-cal-nav button{
+  width:26px;
+  height:26px;
+  border:0;
+  border-radius:8px;
+  background:#efefe7;
+  color:#525d55;
+  font-size:15px;
+  line-height:1;
+  cursor:pointer
+}
+.todo-t1-weekdays,
+.todo-t1-days{
+  display:grid;
+  grid-template-columns:repeat(7,minmax(0,1fr));
+  text-align:center;
+  gap:2px
+}
+.todo-t1-weekdays span{
+  font-size:11px;
+  color:#929992;
+  padding-bottom:4px
+}
+.todo-t1-day{
+  height:32px;
+  border:1px solid transparent;
+  border-radius:9px;
+  background:transparent;
+  font:500 12.5px/1 "Noto Sans SC",sans-serif;
+  color:#242a27;
+  display:grid;
+  place-items:center;
+  cursor:pointer
+}
+.todo-t1-day.is-muted{
+  color:#c5cac4;
+  cursor:default
+}
+.todo-t1-day.is-today{
+  border-color:#9ab7a2;
+  color:#284638;
+  font-weight:700
+}
+.todo-t1-day.is-selected{
+  background:#3d5a4b;
+  border-color:#3d5a4b;
+  color:#fff;
+  font-weight:700
+}
+.todo-t1-time-bar{
+  display:flex;
+  align-items:center;
+  gap:6px;
+  overflow-x:auto;
+  scrollbar-width:none;
+  padding:2px 0 10px
+}
+.todo-t1-time-bar::-webkit-scrollbar{
+  display:none
+}
+.todo-t1-time-pill{
+  flex:none;
+  border:1px solid #e2e3da;
+  background:#faf9f5;
+  border-radius:999px;
+  padding:5.5px 11px;
+  font:500 12px/1.2 "Noto Sans SC",sans-serif;
+  color:#465049;
+  cursor:pointer
+}
+.todo-t1-time-pill.is-active{
+  background:#3d5a4b;
+  border-color:#3d5a4b;
+  color:#fff
+}
+.todo-t1-custom-row{
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  gap:8px;
+  background:#faf9f5;
+  border:1px solid #ebebdf;
+  border-radius:12px;
+  padding:8px 10px;
+  margin-bottom:10px
+}
+.todo-t1-custom-row[hidden]{
+  display:none!important
+}
+.todo-t1-custom-lbl{
+  font-size:12px;
+  color:#6c756d;
+  margin-right:auto
+}
+.todo-t1-stepper{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  background:#fff;
+  border:1px solid #e2e3da;
+  border-radius:9px;
+  padding:2px 4px
+}
+.todo-t1-stepper button{
+  width:24px;
+  height:24px;
+  border:0;
+  border-radius:6px;
+  background:#f2f3ee;
+  color:#2b322d;
+  font-size:13px;
+  cursor:pointer
+}
+.todo-t1-stepper span{
+  min-width:22px;
+  text-align:center;
+  font:700 13px/1 "DM Sans",sans-serif;
+  font-variant-numeric:tabular-nums
+}
+.todo-t1-colon{
+  font-weight:700;
+  color:#6b746d
+}
+.todo-t1-footer{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  padding-top:9px;
+  border-top:1px solid #f0f0e8
+}
+.todo-t1-preview{
+  font:600 12.5px/1.25 "Noto Sans SC",sans-serif;
+  color:#284638
+}
+.todo-t1-foot-actions{
+  display:flex;
+  align-items:center;
+  gap:7px
+}
+.todo-t1-btn-quiet{
+  border:1px solid #e0e1d8;
+  background:#fff;
+  color:#677068;
+  border-radius:999px;
+  padding:6px 13px;
+  font:600 12px/1.2 "Noto Sans SC",sans-serif;
+  cursor:pointer
+}
+.todo-t1-btn-primary{
+  border:0;
+  background:#284638;
+  color:#fff;
+  border-radius:999px;
+  padding:6.5px 17px;
+  font:600 12.5px/1.2 "Noto Sans SC",sans-serif;
+  cursor:pointer
+}
+
+/* Todo Group Picker Sheet */
+.todo-group-list{
+  display:flex;
+  flex-direction:column;
+  gap:6px;
+  max-height:220px;
+  overflow-y:auto;
+  margin-bottom:10px
+}
+.todo-group-opt{
+  width:100%;
+  border:1px solid #ecece4;
+  background:#fafaf7;
+  border-radius:12px;
+  padding:10px 12px;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  cursor:pointer;
+  transition:border-color .14s ease,background .14s ease
+}
+.todo-group-opt.is-active{
+  background:#edf4ee;
+  border-color:#3d5a4b
+}
+.todo-group-opt-left{
+  display:inline-flex;
+  align-items:center;
+  gap:8px;
+  font:600 13.5px/1.25 "Noto Sans SC",sans-serif;
+  color:#242a27
+}
+.todo-group-opt-right{
+  font-size:12px;
+  color:#858d86;
+  display:inline-flex;
+  align-items:center
+}
+.todo-group-opt-check{
+  color:#284638;
+  display:inline-flex
+}
+.todo-group-empty{
+  margin:6px 0 12px;
+  font-size:12.5px;
+  color:#8b918b;
+  text-align:center
+}
+.todo-group-create-row{
+  display:flex;
+  gap:7px
+}
+.todo-group-create-row input{
+  flex:1;
+  min-width:0;
+  border:1px solid #e1e2da;
+  border-radius:10px;
+  background:#fafaf7;
+  padding:8px 11px;
+  font:400 14px/1.3 "Noto Sans SC",sans-serif;
+  color:#242a27
+}
+.todo-group-create-row button{
+  flex:none;
+  border:0;
+  border-radius:10px;
+  background:#3d5a4b;
+  color:#fff;
+  padding:0 14px;
+  font:600 13px/1 "Noto Sans SC",sans-serif;
+  cursor:pointer
+}
+
+/* Settings AI Toggle Switch */
+.app-sheet-switch{
+  width:38px;
+  height:22px;
+  border-radius:999px;
+  background:#d6d9d2;
+  position:relative;
+  flex:none;
+  transition:background .18s ease
+}
+.app-sheet-switch::after{
+  content:"";
+  position:absolute;
+  top:2px;
+  left:2px;
+  width:18px;
+  height:18px;
+  border-radius:50%;
+  background:#fff;
+  box-shadow:0 1px 3px rgba(0,0,0,.18);
+  transition:transform .18s ease
+}
+.app-sheet-switch.is-on{
+  background:#3d5a4b
+}
+.app-sheet-switch.is-on::after{
+  transform:translateX(16px)
+}
+
+/* Mobile Note Tag Combobox built-in search bar */
+.note-tag-pop-search-wrap{
+  display:flex;
+  align-items:center;
+  gap:7px;
+  padding:9px 12px;
+  border-bottom:1px solid #efefea;
+  background:#faf9f5;
+  color:#7e867f
+}
+.note-tag-pop-search-input{
+  flex:1;
+  min-width:0;
+  border:0;
+  outline:0;
+  background:transparent;
+  font:400 16px/1.3 "Noto Sans SC",sans-serif;
+  color:#242a27;
+  caret-color:#3d5a4b
+}
+.note-tag-pop-search-input::placeholder{
+  color:#959c95;
+  font-size:13.5px
+}
+.note-tag-pop-search-clear{
+  width:22px;
+  height:22px;
+  border:0;
+  border-radius:50%;
+  background:#e8e9e2;
+  color:#5b645d;
+  font-size:14px;
+  display:grid;
+  place-items:center;
+  cursor:pointer
+}
+.note-tag-pop-body-box{
+  display:flex;
+  flex-direction:column;
+  min-height:0;
+  flex:1;
+  overflow:hidden
+}
+
+/* ── Mobile Note Sheet (<= 700px): Remove Old Tag Row + In-place Aa Format Toggle + Compact AI ── */
+@media(max-width:700px){
+  #entry-modal.note-sheet-mode #note-tags-field{
+    display:none!important
+  }
+  #entry-modal.note-sheet-mode #note-ai-undo-bar{
+    order:0
+  }
+  #entry-modal.note-sheet-mode .note-mobile-selected-tags{
+    order:2;
+    flex:none;
+    display:flex;
+    flex-wrap:wrap;
+    align-items:center;
+    gap:6px;
+    margin-top:10px
+  }
+  #entry-modal.note-sheet-mode .note-mobile-selected-tags[hidden]{
+    display:none!important
+  }
+  .note-mobile-tag-chip{
+    display:inline-flex;
+    align-items:center;
+    gap:4px;
+    border:0;
+    border-radius:999px;
+    padding:3.5px 9px;
+    background:#e8efea;
+    color:#2e4e3c;
+    font:500 12px/1.25 "Noto Sans SC",sans-serif;
+    cursor:pointer
+  }
+  .note-mobile-tag-chip-x{
+    opacity:.65;
+    font-size:13px
+  }
+  #entry-modal.note-sheet-mode #modal-note-toolbar{
+    justify-content:flex-start;
+    gap:6px;
+    padding:10px 0 0;
+    margin-top:8px;
+    border-top:1px solid #f0f0e8
+  }
+  #entry-modal.note-sheet-mode .note-sheet-tool-toggle{
+    display:inline-flex;
+    align-items:center;
+    justify-content:center;
+    gap:3px;
+    height:34px;
+    min-width:34px;
+    padding:0 8px;
+    border:0;
+    border-radius:9px;
+    background:transparent;
+    color:#677068;
+    font:600 14px/1 "Noto Sans SC",sans-serif;
+    cursor:pointer;
+    flex:none;
+    transition:background .14s ease,color .14s ease
+  }
+  #entry-modal.note-sheet-mode .note-sheet-tool-toggle:hover,
+  #entry-modal.note-sheet-mode .note-sheet-tool-toggle.is-active{
+    background:#e8efea;
+    color:#284638
+  }
+  #entry-modal.note-sheet-mode #note-fmt-toggle-btn{
+    order:0
+  }
+  #entry-modal.note-sheet-mode #note-fmt-toggle-btn.is-close-fmt{
+    width:28px;
+    min-width:28px;
+    height:28px;
+    padding:0;
+    border-radius:50%;
+    background:#efefea;
+    color:#58615a;
+    font-size:15px
+  }
+  #entry-modal.note-sheet-mode #note-tag-trigger-btn{
+    order:1
+  }
+  #entry-modal.note-sheet-mode .note-tag-trigger-count{
+    font-size:10.5px;
+    font-weight:700;
+    color:#284638
+  }
+  #entry-modal.note-sheet-mode:not(.is-fmt-open) #modal-note-toolbar button[data-note-format]{
+    display:none!important
+  }
+  #entry-modal.note-sheet-mode #modal-note-toolbar #note-ai-organize-btn{
+    order:98;
+    margin-left:auto
+  }
+  #entry-modal.note-sheet-mode.is-new-note #entry-submit-button{
+    order:99;
+    margin-left:6px
+  }
+  #entry-modal.note-sheet-mode.is-fmt-open #modal-note-toolbar{
+    --note-fmt-gap:6px;
+    --note-tag-extra-gap:4.8px;
+    gap:var(--note-fmt-gap)
+  }
+  #entry-modal.note-sheet-mode.is-fmt-open #modal-note-toolbar.is-tight-fmt{
+    --note-fmt-gap:3px;
+    --note-tag-extra-gap:0px;
+    justify-content:space-between
+  }
+  #entry-modal.note-sheet-mode.is-fmt-open #modal-note-toolbar.is-tight-fmt #note-ai-organize-btn,
+  #entry-modal.note-sheet-mode.is-fmt-open #modal-note-toolbar.is-tight-fmt #entry-submit-button{
+    margin-left:0
+  }
+  #entry-modal.note-sheet-mode.is-fmt-open #modal-note-toolbar button[data-note-format]{
+    min-width:30px;
+    width:30px;
+    height:32px
+  }
+  #entry-modal.note-sheet-mode.is-fmt-open #modal-note-toolbar.is-tight-fmt button[data-note-format]{
+    min-width:27px;
+    width:27px;
+    height:31px
+  }
+  #entry-modal.note-sheet-mode.is-fmt-open #note-tag-trigger-btn{
+    order:9;
+    margin-left:var(--note-tag-extra-gap);
+    min-width:30px;
+    padding:0 5px
+  }
+  #entry-modal.note-sheet-mode.is-fmt-open #modal-note-toolbar.is-tight-fmt #note-tag-trigger-btn{
+    min-width:27px;
+    padding:0 3px
+  }
+  #entry-modal.note-sheet-mode.is-fmt-open #modal-note-toolbar #note-ai-organize-btn{
+    order:98;
+    margin-left:auto
+  }
+  #entry-modal.note-sheet-mode.is-fmt-open #modal-note-toolbar.is-compact-ai #note-ai-organize-btn{
+    width:32px;
+    min-width:32px;
+    height:32px;
+    padding:0;
+    border-radius:10px
+  }
+  #entry-modal.note-sheet-mode.is-fmt-open #modal-note-toolbar.is-compact-ai #note-ai-organize-btn .ai-organize-btn-label{
+    display:none
+  }
+  #entry-modal.note-sheet-mode:not(.is-new-note).is-fmt-open #modal-note-toolbar{
+    overflow-x:auto;
+    scrollbar-width:none
+  }
+  #entry-modal.note-sheet-mode:not(.is-new-note).is-fmt-open #modal-note-toolbar::-webkit-scrollbar{
+    display:none
+  }
+}
