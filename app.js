@@ -10699,9 +10699,11 @@ function getCustomBindableViews() {
 
 function normalizeMobileNavConfig(raw) {
   const showCenterPlus = raw?.showCenterPlus !== false;
+  const hand = raw?.hand === "left" ? "left" : "right";
+  const collapsed = Boolean(raw?.collapsed);
   const rawSlots = Array.isArray(raw?.slots) ? raw.slots : null;
   if (!rawSlots) {
-    return { slots: [...MOBILE_BOTTOM_NAV_DEFAULT_SLOTS], showCenterPlus };
+    return { slots: [...MOBILE_BOTTOM_NAV_DEFAULT_SLOTS], showCenterPlus, hand, collapsed };
   }
   const slots = [];
   const usedViews = new Set();
@@ -10723,9 +10725,9 @@ function normalizeMobileNavConfig(raw) {
   }
   const hasVisibleView = (showCenterPlus ? [0, 1, 3, 4] : [0, 1, 2, 3, 4]).some((i) => Boolean(slots[i]));
   if (!hasVisibleView) {
-    return { slots: [...MOBILE_BOTTOM_NAV_DEFAULT_SLOTS], showCenterPlus };
+    return { slots: [...MOBILE_BOTTOM_NAV_DEFAULT_SLOTS], showCenterPlus, hand, collapsed };
   }
-  return { slots, showCenterPlus };
+  return { slots, showCenterPlus, hand, collapsed };
 }
 
 function readMobileNavConfig() {
@@ -10746,6 +10748,8 @@ const MOBILE_NAV_LOCK_SVG = `<svg viewBox="0 0 16 16" width="12" height="12" fil
 const MOBILE_NAV_CHECK_SVG = `<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4.5 10.5 3.6 3.6 7.4-7.8"/></svg>`;
 const MOBILE_NAV_BAN_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M6.2 6.2 17.8 17.8"/></svg>`;
 const MOBILE_NAV_PLUS_SVG = `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true"><path d="M12 5.2v13.6M5.2 12h13.6"/></svg>`;
+const MOBILE_NAV_COLLAPSE_SVG = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>`;
+const MOBILE_NAV_ORB_SVG = `<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="8" cy="8" r="1.75" fill="currentColor"/><circle cx="16" cy="8" r="1.75" fill="currentColor"/><circle cx="8" cy="16" r="1.75" fill="currentColor"/><circle cx="16" cy="16" r="1.75" fill="currentColor"/></svg>`;
 
 const MOBILE_NAV_CENTER_ADD_ICONS = {
   notes: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4.5H7.2A2.7 2.7 0 0 0 4.5 7.2v9.6a2.7 2.7 0 0 0 2.7 2.7h9.6a2.7 2.7 0 0 0 2.7-2.7V12"/><path d="M18.4 3.6a1.9 1.9 0 0 1 2.7 2.7l-8.1 8.1-3.4.7.7-3.4Z"/></svg>`,
@@ -10858,12 +10862,130 @@ function openMobileBottomNavSettingsPanel(slotIndex = 2) {
   }, 160);
 }
 
+let mobileNavFanOpen = false;
+let mobileNavScrollTucked = false;
+let mobileNavScrollIdleTimer = 0;
+let mobileNavScrollListenerBound = false;
+const mobileNavLastScrollTopMap = new WeakMap();
+
+function getMobileBottomNavVisibleSlotEntries() {
+  const indices = mobileNavConfig.showCenterPlus ? [0, 1, 3, 4] : [0, 1, 2, 3, 4];
+  return indices.map((slotIndex) => {
+    const viewId = mobileNavConfig.slots[slotIndex] || "";
+    return {
+      slotIndex,
+      viewId,
+      meta: getMobileNavSlotMeta(viewId)
+    };
+  });
+}
+
+function syncMobileBottomNavStateClasses() {
+  const nav = document.querySelector("#mobile-bottom-nav");
+  const isLeft = mobileNavConfig.hand === "left";
+  const isCollapsed = Boolean(mobileNavConfig.collapsed);
+  const hasFab = Boolean(mobileNavConfig.showCenterPlus);
+  document.body.classList.toggle("mobile-center-plus-on", hasFab);
+  document.body.classList.toggle("mobile-bnav-left-hand", isLeft);
+  document.body.classList.toggle("mobile-bnav-collapsed", isCollapsed);
+  if (!nav) return;
+  nav.classList.toggle("has-fab", hasFab);
+  nav.classList.toggle("is-left-hand", isLeft);
+  nav.classList.toggle("is-collapsed", isCollapsed);
+  nav.classList.toggle("is-fan-open", Boolean(mobileNavFanOpen));
+  nav.classList.toggle("is-scroll-tucked", Boolean(isCollapsed && mobileNavScrollTucked && !mobileNavFanOpen));
+}
+
+function clearMobileBottomNavTether() {
+  const svg = document.querySelector("#mobile-bnav-tether-svg");
+  if (svg) svg.innerHTML = "";
+}
+
+function drawMobileBottomNavTether(fromX, fromY, toX, toY) {
+  const svg = document.querySelector("#mobile-bnav-tether-svg");
+  if (!svg) return;
+  svg.innerHTML = `<line x1="${fromX.toFixed(1)}" y1="${fromY.toFixed(1)}" x2="${toX.toFixed(1)}" y2="${toY.toFixed(1)}" stroke="#3d5a4b" stroke-width="2" stroke-dasharray="4 4" stroke-linecap="round" opacity="0.42"/><circle cx="${toX.toFixed(1)}" cy="${toY.toFixed(1)}" r="6.5" fill="#3d5a4b" opacity="0.22"/>`;
+}
+
+function setMobileBottomNavScrollTucked(tucked) {
+  const next = Boolean(tucked && mobileNavConfig.collapsed && !mobileNavFanOpen);
+  if (mobileNavScrollTucked === next) return;
+  mobileNavScrollTucked = next;
+  syncMobileBottomNavStateClasses();
+}
+
+function setMobileBottomNavCollapsed(nextCollapsed, { persist = true } = {}) {
+  mobileNavConfig.collapsed = Boolean(nextCollapsed);
+  mobileNavFanOpen = false;
+  mobileNavScrollTucked = false;
+  window.clearTimeout(mobileNavScrollIdleTimer);
+  clearMobileBottomNavTether();
+  document.querySelectorAll("#mobile-bottom-nav .mobile-bnav-fan-item.is-hovered").forEach((el) => {
+    el.classList.remove("is-hovered");
+  });
+  if (persist) persistMobileNavConfig();
+  syncMobileBottomNavStateClasses();
+}
+
+function ensureMobileBottomNavScrollBound() {
+  if (mobileNavScrollListenerBound) return;
+  mobileNavScrollListenerBound = true;
+
+  const handleScrollEvent = (event) => {
+    if (window.innerWidth > 700) return;
+    if (!mobileNavConfig.collapsed || mobileNavFanOpen) return;
+    if (document.body.classList.contains("mobile-sheet-open")) return;
+    if (typeof OverlayStore !== "undefined" && OverlayStore.hasModal?.()) return;
+
+    const target = event.target;
+    let scrollTop = 0;
+    let keyObj = window;
+
+    if (target === document || target === window || target === document.documentElement || target === document.body) {
+      scrollTop = window.scrollY || document.documentElement.scrollTop || 0;
+      keyObj = window;
+    } else if (target instanceof Element) {
+      if (target.closest("#overlay-portal, .sidebar, #mobile-bottom-nav")) return;
+      if (target.scrollHeight <= target.clientHeight + 10) return;
+      scrollTop = target.scrollTop;
+      keyObj = target;
+    } else {
+      return;
+    }
+
+    const prevTop = mobileNavLastScrollTopMap.has(keyObj) ? mobileNavLastScrollTopMap.get(keyObj) : scrollTop;
+    mobileNavLastScrollTopMap.set(keyObj, scrollTop);
+    const deltaY = scrollTop - prevTop;
+
+    if (deltaY > 10 && scrollTop > 24) {
+      setMobileBottomNavScrollTucked(true);
+    } else if (deltaY < -8 || scrollTop <= 14) {
+      setMobileBottomNavScrollTucked(false);
+    }
+
+    window.clearTimeout(mobileNavScrollIdleTimer);
+    mobileNavScrollIdleTimer = window.setTimeout(() => {
+      if (mobileNavScrollTucked && !mobileNavFanOpen) {
+        setMobileBottomNavScrollTucked(false);
+      }
+    }, 1600);
+  };
+
+  document.addEventListener("scroll", handleScrollEvent, { capture: true, passive: true });
+  window.addEventListener("scroll", handleScrollEvent, { passive: true });
+}
+
 function updateMobileBottomNavActive() {
   const nav = document.querySelector("#mobile-bottom-nav");
   if (!nav) return;
   nav.querySelectorAll(".mobile-bottom-nav-item").forEach((btn) => {
     const isMatch = Boolean(btn.dataset.bnavView && btn.dataset.bnavView === currentView);
     btn.classList.toggle("active", isMatch);
+    btn.setAttribute("aria-current", isMatch ? "page" : "false");
+  });
+  nav.querySelectorAll(".mobile-bnav-fan-item").forEach((btn) => {
+    const isMatch = Boolean(btn.dataset.bnavView && btn.dataset.bnavView === currentView);
+    btn.classList.toggle("is-current", isMatch);
     btn.setAttribute("aria-current", isMatch ? "page" : "false");
   });
   const plusBtn = nav.querySelector("[data-bnav-center-add]");
@@ -10884,43 +11006,216 @@ function updateMobileBottomNavActive() {
 function renderMobileBottomNav() {
   const nav = document.querySelector("#mobile-bottom-nav");
   if (!nav) return;
-  document.body.classList.toggle("mobile-center-plus-on", Boolean(mobileNavConfig.showCenterPlus));
-  nav.innerHTML = mobileNavConfig.slots.map((viewId, slotIndex) => {
-    if (mobileNavConfig.showCenterPlus && slotIndex === 2) {
-      const addLabel = getMobileQuickAddLabel();
-      return `<div class="mobile-bottom-nav-slot is-center-plus" data-bnav-slot-wrap="center-plus">
-        <button type="button" class="mobile-bottom-nav-plus" data-bnav-center-add="1" data-bnav-add-icon-view="${esc(currentView)}" aria-label="${esc(addLabel)}" title="${esc(addLabel)}">${getMobileQuickAddIcon(currentView)}</button>
-      </div>`;
-    }
-    const meta = getMobileNavSlotMeta(viewId);
-    return `<div class="mobile-bottom-nav-slot" data-bnav-slot-wrap="${slotIndex}">
+  mobileNavFanOpen = false;
+  const entries = getMobileBottomNavVisibleSlotEntries();
+  const isLeft = mobileNavConfig.hand === "left";
+  const hasFab = Boolean(mobileNavConfig.showCenterPlus);
+  const addLabel = getMobileQuickAddLabel();
+
+  const tabsHtml = entries.map(({ slotIndex, meta }) => `
+    <div class="mobile-bottom-nav-slot" data-bnav-slot-wrap="${slotIndex}">
       <button type="button" class="mobile-bottom-nav-item${meta.isUnbound ? " is-unbound" : ""}" data-bnav-slot-index="${slotIndex}" data-bnav-slot="${meta.isUnbound ? "custom" : esc(meta.id)}" data-bnav-view="${esc(meta.view)}" aria-label="${esc(meta.fullLabel)}">
         <span class="mobile-bottom-nav-icon" aria-hidden="true"><span class="bnav-ico-outline">${meta.icon}</span><span class="bnav-ico-active">${meta.activeIcon}</span></span>
         <span class="mobile-bottom-nav-label">${esc(meta.label)}</span>
       </button>
-    </div>`;
+    </div>
+  `).join("");
+
+  const fanAngles = entries.length === 5
+    ? [182, 203.5, 225, 246.5, 268]
+    : [186, 212, 238, 264];
+  const fanRadius = entries.length === 5 ? 134 : 120;
+  const flipX = isLeft ? -1 : 1;
+
+  const fanItemsHtml = entries.map(({ slotIndex, meta }, idx) => {
+    const rad = (fanAngles[idx] * Math.PI) / 180;
+    const tx = Math.round(Math.cos(rad) * fanRadius) * flipX;
+    const ty = Math.round(Math.sin(rad) * fanRadius);
+    const delayMs = idx * 22;
+    return `<button type="button" class="mobile-bnav-fan-item${meta.isUnbound ? " is-unbound" : ""}" data-bnav-fan-item="1" data-bnav-slot-index="${slotIndex}" data-bnav-view="${esc(meta.view)}" style="--fan-tx:${tx}px;--fan-ty:${ty}px;transition-delay:${delayMs}ms" aria-label="${esc(meta.fullLabel)}" tabindex="-1">
+      <span class="bnav-ico-outline" aria-hidden="true">${meta.icon}</span><span class="bnav-ico-active" aria-hidden="true">${meta.activeIcon}</span>
+    </button>`;
   }).join("");
+
+  const plusHtml = hasFab
+    ? `<button type="button" class="mobile-bottom-nav-plus" data-bnav-center-add="1" data-bnav-add-icon-view="${esc(currentView)}" aria-label="${esc(addLabel)}" title="${esc(addLabel)}">${getMobileQuickAddIcon(currentView)}</button>`
+    : "";
+
+  nav.innerHTML = `
+    <div class="mobile-bnav-fan-scrim" aria-hidden="true"></div>
+    <svg class="mobile-bnav-tether-svg" id="mobile-bnav-tether-svg" aria-hidden="true"></svg>
+    <div class="mobile-bnav-bar-shell" id="mobile-bnav-bar-shell">
+      <div class="mobile-bnav-row-inner">
+        <div class="mobile-bnav-tabs-grid" style="--bnav-cols:${entries.length}">${tabsHtml}</div>
+        <span class="mobile-bnav-divider" aria-hidden="true"></span>
+        <button type="button" class="mobile-bnav-collapse-btn" id="mobile-bnav-collapse-btn" aria-label="收起底部栏" title="收起底部栏">${MOBILE_NAV_COLLAPSE_SVG}</button>
+      </div>
+      <button type="button" class="mobile-bnav-orb-face" id="mobile-bnav-orb-face" aria-label="轻点恢复底部栏，按住往外拖动快速切换页面" title="轻点恢复 · 拖动切页">${MOBILE_NAV_ORB_SVG}</button>
+    </div>
+    <div class="mobile-bnav-fab-wrap">
+      ${fanItemsHtml}
+      ${plusHtml}
+    </div>
+  `;
+
   nav.querySelectorAll("[data-bnav-center-add]").forEach((btn) => {
     voiceCapture?.attachLongPress(btn);
+    btn.addEventListener("pointerdown", () => {
+      if (mobileNavScrollTucked) setMobileBottomNavScrollTucked(false);
+    });
     btn.addEventListener("click", (event) => {
       event.stopPropagation();
       if (voiceCapture?.shouldSuppressClick()) { event.preventDefault(); return; }
       triggerMobileQuickAdd();
     });
   });
+
   nav.querySelectorAll(".mobile-bottom-nav-item").forEach((btn) => {
     btn.addEventListener("click", () => {
       const slotIndex = Number(btn.dataset.bnavSlotIndex);
       const view = btn.dataset.bnavView;
       if (!view) {
         showToast("请选择要绑定到此位置的组件");
-        openMobileBottomNavSettingsPanel(Number.isFinite(slotIndex) ? slotIndex : 2);
+        openMobileBottomNavSettingsPanel(Number.isFinite(slotIndex) ? slotIndex : 4);
         return;
       }
       setView(view);
     });
   });
+
+  const collapseBtn = nav.querySelector("#mobile-bnav-collapse-btn");
+  collapseBtn?.addEventListener("click", (event) => {
+    event.stopPropagation();
+    setMobileBottomNavCollapsed(true);
+  });
+
+  // Outward horizontal swipe on expanded capsule collapses smoothly
+  const barShell = nav.querySelector("#mobile-bnav-bar-shell");
+  if (barShell) {
+    let swipeStart = null;
+    barShell.addEventListener("pointerdown", (event) => {
+      if (mobileNavConfig.collapsed || event.target?.closest?.("#mobile-bnav-collapse-btn")) return;
+      if (event.button !== undefined && event.button !== 0) return;
+      swipeStart = { x: event.clientX, y: event.clientY };
+    });
+    barShell.addEventListener("pointermove", (event) => {
+      if (!swipeStart || mobileNavConfig.collapsed) return;
+      const dx = event.clientX - swipeStart.x;
+      const dy = Math.abs(event.clientY - swipeStart.y);
+      const outward = mobileNavConfig.hand === "left" ? -dx : dx;
+      if (outward > 34 && dy < 26) {
+        swipeStart = null;
+        setMobileBottomNavCollapsed(true);
+      }
+    });
+    const clearSwipe = () => { swipeStart = null; };
+    barShell.addEventListener("pointerup", clearSwipe);
+    barShell.addEventListener("pointercancel", clearSwipe);
+  }
+
+  // Collapsed mini orb: tap to expand horizontal bar; press & drag out to arc-switch (pure icons, no labels)
+  const orbBtn = nav.querySelector("#mobile-bnav-orb-face");
+  if (orbBtn) {
+    let dragState = null;
+
+    const hitTestFan = (clientX, clientY) => {
+      const items = [...nav.querySelectorAll(".mobile-bnav-fan-item")];
+      let bestEl = null;
+      let bestDist = 56;
+      items.forEach((el) => {
+        const rect = el.getBoundingClientRect();
+        const d = Math.hypot(clientX - (rect.left + rect.width / 2), clientY - (rect.top + rect.height / 2));
+        if (d < bestDist) {
+          bestDist = d;
+          bestEl = el;
+        }
+      });
+      items.forEach((el) => el.classList.toggle("is-hovered", el === bestEl));
+      return bestEl;
+    };
+
+    orbBtn.addEventListener("pointerdown", (event) => {
+      if (!mobileNavConfig.collapsed) return;
+      if (event.button !== undefined && event.button !== 0) return;
+      event.stopPropagation();
+      if (mobileNavScrollTucked) setMobileBottomNavScrollTucked(false);
+      try { orbBtn.setPointerCapture(event.pointerId); } catch {}
+      dragState = {
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        dragged: false,
+        hoveredEl: null
+      };
+    });
+
+    orbBtn.addEventListener("pointermove", (event) => {
+      if (!dragState || event.pointerId !== dragState.pointerId) return;
+      const dist = Math.hypot(event.clientX - dragState.startX, event.clientY - dragState.startY);
+      if (!dragState.dragged && dist >= 13) {
+        dragState.dragged = true;
+        mobileNavFanOpen = true;
+        syncMobileBottomNavStateClasses();
+        if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+          try { navigator.vibrate(8); } catch {}
+        }
+      }
+      if (dragState.dragged) {
+        const orbRect = orbBtn.getBoundingClientRect();
+        drawMobileBottomNavTether(
+          orbRect.left + orbRect.width / 2,
+          orbRect.top + orbRect.height / 2,
+          event.clientX,
+          event.clientY
+        );
+        const hitEl = hitTestFan(event.clientX, event.clientY);
+        if (hitEl !== dragState.hoveredEl) {
+          dragState.hoveredEl = hitEl;
+          if (hitEl && typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+            try { navigator.vibrate(8); } catch {}
+          }
+        }
+      }
+    });
+
+    const finishOrbDrag = (committed) => {
+      if (!dragState) return;
+      const finished = dragState;
+      dragState = null;
+      clearMobileBottomNavTether();
+      nav.querySelectorAll(".mobile-bnav-fan-item.is-hovered").forEach((el) => el.classList.remove("is-hovered"));
+
+      if (finished.dragged) {
+        mobileNavFanOpen = false;
+        syncMobileBottomNavStateClasses();
+        if (committed && finished.hoveredEl) {
+          const targetView = finished.hoveredEl.dataset.bnavView || "";
+          const targetSlotIdx = Number(finished.hoveredEl.dataset.bnavSlotIndex);
+          if (!targetView) {
+            showToast("请选择要绑定到此位置的组件");
+            openMobileBottomNavSettingsPanel(Number.isFinite(targetSlotIdx) ? targetSlotIdx : 4);
+          } else if (targetView !== currentView) {
+            setView(targetView);
+          }
+        }
+      } else if (committed) {
+        setMobileBottomNavCollapsed(false);
+      }
+    };
+
+    orbBtn.addEventListener("pointerup", (event) => {
+      if (!dragState || event.pointerId !== dragState.pointerId) return;
+      finishOrbDrag(true);
+    });
+    orbBtn.addEventListener("pointercancel", (event) => {
+      if (!dragState || event.pointerId !== dragState.pointerId) return;
+      finishOrbDrag(false);
+    });
+  }
+
+  syncMobileBottomNavStateClasses();
   updateMobileBottomNavActive();
+  ensureMobileBottomNavScrollBound();
 }
 
 let customSlotSheetEventsBound = false;
@@ -11057,9 +11352,10 @@ function renderCustomSlotSheet() {
   const currentTarget = mobileNavConfig.slots[slotIndex] || "";
 
   if (titleEl) {
-    titleEl.textContent = slotIndex === 2 && !mobileNavConfig.showCenterPlus
-      ? "中间位置 · 选择组件"
-      : `位置 ${slotIndex + 1} · 选择组件`;
+    const visibleSlots = getMobileBottomNavVisibleSlotEntries();
+    const visualIndex = visibleSlots.findIndex((item) => item.slotIndex === slotIndex);
+    const displayNum = visualIndex >= 0 ? visualIndex + 1 : slotIndex + 1;
+    titleEl.textContent = `位置 ${displayNum} · 选择组件`;
   }
   if (subtitleEl) {
     subtitleEl.textContent = currentTarget
@@ -11252,29 +11548,34 @@ function openCustomSlotSheet(slotIndex = 2, mode = "slot") {
   });
 }
 
+function pulseHandModeValue() {
+  const pill = document.querySelector("#mobile-bnav-hand-value");
+  if (!pill) return;
+  pill.classList.remove("is-updated");
+  void pill.offsetWidth;
+  pill.classList.add("is-updated");
+  window.setTimeout(() => {
+    pill.classList.remove("is-updated");
+  }, 650);
+}
+
 function renderMobileBottomNavSettings() {
   const listEl = document.querySelector("#mobile-bnav-order-list");
   const centerPlusToggle = document.querySelector("#mobile-bnav-center-plus-toggle");
+  const handTextEl = document.querySelector("#mobile-bnav-hand-text");
   if (centerPlusToggle) centerPlusToggle.checked = Boolean(mobileNavConfig.showCenterPlus);
+  if (handTextEl) handTextEl.textContent = mobileNavConfig.hand === "left" ? "左手（左下）" : "右手（右下）";
   syncDefaultViewUI();
   if (listEl) {
-    listEl.innerHTML = mobileNavConfig.slots.map((viewId, slotIndex) => {
-      const isPinned = Boolean(mobileNavConfig.showCenterPlus && slotIndex === 2);
-      if (isPinned) {
-        return `<li class="mobile-bnav-order-item is-pinned" data-bnav-order-index="${slotIndex}" data-bnav-pinned="1">
-          <span class="mobile-bnav-pin-badge" title="固定在中间位置" aria-label="固定在中间位置">${MOBILE_NAV_LOCK_SVG}</span>
-          <span class="mobile-bnav-order-icon" aria-hidden="true">${MOBILE_NAV_PLUS_SVG}</span>
-          <span class="mobile-bnav-order-name">新建「+」</span>
-          <span class="mobile-bnav-pinned-tag">中间固定</span>
-        </li>`;
-      }
+    const entries = getMobileBottomNavVisibleSlotEntries();
+    listEl.innerHTML = entries.map(({ slotIndex, viewId }) => {
       const meta = getMobileNavSlotMeta(viewId, { forSettingsRow: true });
       const pillText = meta.isUnbound ? "未绑定" : "替换";
       return `<li class="mobile-bnav-order-item is-custom-row" data-bnav-order-index="${slotIndex}" data-bnav-pinned="0">
         <button type="button" class="mobile-bnav-drag-handle" data-bnav-drag-handle="${slotIndex}" aria-label="按住拖拽调整${esc(meta.label)}顺序">${MOBILE_NAV_GRIP_SVG}</button>
         <span class="mobile-bnav-order-icon" aria-hidden="true">${meta.icon}</span>
         <span class="mobile-bnav-order-name">${esc(meta.label)}</span>
-        <button type="button" class="mobile-bnav-custom-pill${meta.isUnbound ? "" : " is-bound"}" data-bnav-slot-pill="${slotIndex}" aria-label="选择第${slotIndex + 1}个位置组件，当前${esc(meta.label)}"><span>${esc(pillText)}</span><svg class="mobile-bnav-pill-caret" viewBox="0 0 12 12" width="9" height="9" fill="currentColor" aria-hidden="true"><path d="M2.6 4.2 6 7.9l3.4-3.7Z"/></svg></button>
+        <button type="button" class="mobile-bnav-custom-pill${meta.isUnbound ? "" : " is-bound"}" data-bnav-slot-pill="${slotIndex}" aria-label="选择该位置组件，当前${esc(meta.label)}"><span>${esc(pillText)}</span><svg class="mobile-bnav-pill-caret" viewBox="0 0 12 12" width="9" height="9" fill="currentColor" aria-hidden="true"><path d="M2.6 4.2 6 7.9l3.4-3.7Z"/></svg></button>
       </li>`;
     }).join("");
 
@@ -11302,11 +11603,6 @@ function bindMobileBottomNavOrderDrag(listEl) {
   let startY = 0;
 
   const updateTransforms = (dragDy) => {
-    allRows.forEach((row) => {
-      if (row.dataset.bnavPinned === "1") {
-        row.style.transform = "";
-      }
-    });
     movableRows.forEach((row, mIdx) => {
       if (mIdx === startMovableIndex) {
         row.style.transform = `translate3d(0, ${dragDy}px, 0) scale(1.02)`;
@@ -11318,7 +11614,7 @@ function bindMobileBottomNavOrderDrag(listEl) {
       } else if (startMovableIndex > currentMovableIndex && mIdx >= currentMovableIndex && mIdx < startMovableIndex) {
         targetMIdx = mIdx + 1;
       }
-      const shift = (movablePositions[targetMIdx] - movablePositions[mIdx]) * rowHeight;
+      const shift = (targetMIdx - mIdx) * rowHeight;
       row.style.transform = shift ? `translate3d(0, ${shift}px, 0)` : "";
     });
   };
@@ -11390,15 +11686,7 @@ function bindMobileBottomNavOrderDrag(listEl) {
         const maxDy = (allRows.length - 1 - startVisualIndex) * rowHeight;
         const clampedDy = Math.max(minDy, Math.min(maxDy, rawDy));
         const targetCenterY = startVisualIndex * rowHeight + clampedDy;
-        let nearestMIdx = 0;
-        let nearestDist = Infinity;
-        movablePositions.forEach((vPos, mIdx) => {
-          const dist = Math.abs(targetCenterY - vPos * rowHeight);
-          if (dist < nearestDist) {
-            nearestDist = dist;
-            nearestMIdx = mIdx;
-          }
-        });
+        const nearestMIdx = Math.max(0, Math.min(movableRows.length - 1, Math.round(targetCenterY / rowHeight)));
         currentMovableIndex = nearestMIdx;
         updateTransforms(clampedDy);
       };
@@ -11425,14 +11713,13 @@ function bindMobileBottomNavOrderDrag(listEl) {
 
 function initMobileBottomNavSettings() {
   const centerPlusToggle = document.querySelector("#mobile-bnav-center-plus-toggle");
+  const handBtn = document.querySelector("#mobile-bnav-hand-btn");
   const defaultViewBtn = document.querySelector("#mobile-bnav-default-view-btn");
   const resetBtn = document.querySelector("#mobile-bnav-reset-btn");
   centerPlusToggle?.addEventListener("change", (event) => {
     const nextShowPlus = Boolean(event.target.checked);
     const nextSlots = [...mobileNavConfig.slots];
     if (nextShowPlus && !mobileNavConfig.showCenterPlus) {
-      // 当存在未绑定的「自定义」槽位且中间位置已有模块时，用「+」取代「自定义」，
-      // 并将原中间位置的模块移至原先「自定义」的位置。
       const unboundIdx = nextSlots.findIndex((v, idx) => idx !== 2 && !v);
       if (unboundIdx >= 0 && nextSlots[2]) {
         nextSlots[unboundIdx] = nextSlots[2];
@@ -11444,6 +11731,15 @@ function initMobileBottomNavSettings() {
     ensureDefaultViewInBottomNav();
     renderMobileBottomNav();
     renderMobileBottomNavSettings();
+  });
+  handBtn?.addEventListener("click", () => {
+    const nextHand = mobileNavConfig.hand === "left" ? "right" : "left";
+    mobileNavConfig = normalizeMobileNavConfig({ ...mobileNavConfig, hand: nextHand });
+    persistMobileNavConfig();
+    renderMobileBottomNav();
+    renderMobileBottomNavSettings();
+    pulseHandModeValue();
+    showToast(nextHand === "left" ? "已切换为左手模式（左下）" : "已切换为右手模式（右下）");
   });
   defaultViewBtn?.addEventListener("click", () => {
     openCustomSlotSheet(0, "default-view");
